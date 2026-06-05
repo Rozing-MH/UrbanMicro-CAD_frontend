@@ -15,6 +15,7 @@ import type {
 import type { ODMatrix, VehicleMixConfig } from '@/types/simulation'
 import { DEFAULT_VEHICLE_MIX } from '@/types/simulation'
 import { laneArrowKey, createLanesForSegment, buildHalfEdgesForSegment } from '@/utils/roadGeometry'
+import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
 
 // ============================================================
 // 拓扑重建纯函数 — TopologyData → RoadNetwork (Map 结构)
@@ -43,10 +44,59 @@ export function normalizeLaneRestriction(restriction: LaneRestriction): LaneRest
   }
 }
 
+/** 修复 JSON 反序列化后损坏的路段数据 */
+function sanitizeSegment(seg: RoadSegment, nodes: Map<string, { id: string; position: { x: number; y: number }; elevation: number }>): RoadSegment {
+  // 1. 重建 centerLine：空/缺失时从节点位置生成
+  if (!seg.centerLine || seg.centerLine.length < 2) {
+    const startNode = nodes.get(seg.startNodeId)
+    const endNode = nodes.get(seg.endNodeId)
+    if (startNode && endNode) {
+      seg.centerLine = [startNode.position, endNode.position]
+    }
+  }
+
+  // 2. 修复 profile：缺失或 totalWidth 为 0 时用默认断面
+  if (!seg.profile || !seg.profile.totalWidth || seg.profile.totalWidth <= 0) {
+    seg.profile = DEFAULT_PROFILE
+  }
+
+  // 3. 修复 elevation：缺失时用默认值
+  if (!seg.elevation || typeof seg.elevation.startZ !== 'number') {
+    seg.elevation = { startZ: 0, endZ: 0, mode: 'GROUND' }
+  }
+
+  // 4. 清除损坏的 meshData：JSON 反序列化后 Float32Array 变成普通对象
+  if (seg.meshData) {
+    const { positions, normals, uvs, indices } = seg.meshData
+    if (!(positions instanceof Float32Array) || !(normals instanceof Float32Array)
+      || !(uvs instanceof Float32Array) || !(indices instanceof Uint32Array)
+      || positions.length === 0) {
+      seg.meshData = undefined
+    }
+  }
+
+  // 5. 修复 length：0 或 NaN 时从 centerLine 重算
+  if (!seg.length || !Number.isFinite(seg.length)) {
+    if (seg.centerLine && seg.centerLine.length >= 2) {
+      let len = 0
+      for (let i = 1; i < seg.centerLine.length; i++) {
+        const dx = seg.centerLine[i].x - seg.centerLine[i - 1].x
+        const dy = seg.centerLine[i].y - seg.centerLine[i - 1].y
+        len += Math.hypot(dx, dy)
+      }
+      seg.length = len
+    } else {
+      seg.length = 1
+    }
+  }
+
+  return seg
+}
+
 /** 重建路网 Map 结构（含 auto-heal 缺失车道和半边） */
 export function rebuildTopology(topologyData: TopologyData): RoadNetwork {
   const nodes = new Map(topologyData.nodes.map((n) => [n.id, n]))
-  const segments = new Map(topologyData.segments.map((s) => [s.id, s]))
+  const segments = new Map(topologyData.segments.map((s) => [s.id, sanitizeSegment(s, nodes)]))
   const lanes = new Map(topologyData.lanes.map((l) => [l.id, l]))
   const laneArrows = new Map(
     (topologyData.laneArrows ?? []).map((a) => [laneArrowKey(a), a]),

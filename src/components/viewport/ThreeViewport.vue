@@ -1522,7 +1522,7 @@ function onPointerMove(event: MouseEvent): void {
     return
   }
   const snapped = snapPoint(world)
-  if (editorStore.activeTool === 'ROAD_DRAW' && roadStore.drawingContext.state === 'DRAWING') {
+  if (editorStore.activeTool === 'ROAD_DRAW' && (roadStore.drawingContext.state === 'DRAWING' || roadStore.drawingContext.state === 'PREVIEW')) {
     roadStore.updatePreview(snapped)
     updateSnapVisuals(lastSnapResult.value)
     if (roadStore.drawingContext.startPoint) {
@@ -1578,7 +1578,7 @@ async function handleRoadDraw(point: Point2D, sessionId: HistorySessionId): Prom
     }
     roadStore.startDrawing(ctx.mode, point, found.id)
 
-  } else if (ctx.state === 'DRAWING' && ctx.startNodeId) {
+  } else if ((ctx.state === 'DRAWING' || ctx.state === 'PREVIEW') && ctx.startNodeId) {
     if (ctx.mode === 'CURVE' && !curveEndPoint.value) {
       // CURVE step 2: set endpoint, then mouse controls the Bezier handle
       const found = findOrCreateNode(point)

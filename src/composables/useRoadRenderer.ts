@@ -70,9 +70,14 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
   }
 
   function fallbackSegmentGeometry(seg: RoadSegment): THREE.BufferGeometry {
+    // 防御：centerLine 缺失或不足两点时返回空 geometry（不可见但不崩溃）
+    if (!seg.centerLine || seg.centerLine.length < 2) {
+      return new THREE.BufferGeometry()
+    }
+
     const cl = seg.centerLine
-    const halfWidth = seg.profile.totalWidth / 2
-    const z = seg.elevation.startZ
+    const halfWidth = (seg.profile?.totalWidth ?? 8) / 2
+    const z = seg.elevation?.startZ ?? 0
 
     if (cl.length <= 2) {
       const start = cl[0]
@@ -148,7 +153,11 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       scene.value.remove(existing)
       existing.geometry.dispose()
     }
-    const geo = seg.meshData ? meshDataToGeometry(seg.meshData) : fallbackSegmentGeometry(seg)
+    const geo = seg.meshData
+      && seg.meshData.positions instanceof Float32Array
+      && seg.meshData.positions.length > 0
+      ? meshDataToGeometry(seg.meshData)
+      : fallbackSegmentGeometry(seg)
     const mesh = new THREE.Mesh(geo, roadMaterial)
     mesh.receiveShadow = true
     mesh.userData.segmentId = seg.id
