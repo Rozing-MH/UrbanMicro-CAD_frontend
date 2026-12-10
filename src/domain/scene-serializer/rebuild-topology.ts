@@ -55,9 +55,18 @@ function sanitizeSegment(seg: RoadSegment, nodes: Map<string, { id: string; posi
     }
   }
 
-  // 2. 修复 profile：缺失或 totalWidth 为 0 时用默认断面
-  if (!seg.profile || !seg.profile.totalWidth || seg.profile.totalWidth <= 0) {
+  // 2. 修复 profile：缺失时用默认断面，缺少 totalWidth 时从车道+隔离带+人行道补算
+  if (!seg.profile) {
     seg.profile = DEFAULT_PROFILE
+  } else if (!seg.profile.totalWidth || seg.profile.totalWidth <= 0) {
+    let computedWidth = 0
+    for (const lane of (seg.profile.lanes ?? [])) {
+      computedWidth += lane.width ?? 0
+    }
+    computedWidth += seg.profile.median?.width ?? 0
+    computedWidth += seg.profile.sidewalk?.leftWidth ?? 0
+    computedWidth += seg.profile.sidewalk?.rightWidth ?? 0
+    seg.profile.totalWidth = computedWidth > 0 ? computedWidth : DEFAULT_PROFILE.totalWidth
   }
 
   // 3. 修复 elevation：缺失时用默认值

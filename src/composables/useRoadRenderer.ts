@@ -38,7 +38,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
   }
 
   const roadMaterial = new THREE.MeshStandardMaterial({
-    color: 0x2c2c2c,
+    color: 0x777777,
     roughness: 0.85,
     metalness: 0.1,
   })
@@ -153,11 +153,10 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       scene.value.remove(existing)
       existing.geometry.dispose()
     }
-    const geo = seg.meshData
+    const hasValidMeshData = seg.meshData
       && seg.meshData.positions instanceof Float32Array
       && seg.meshData.positions.length > 0
-      ? meshDataToGeometry(seg.meshData)
-      : fallbackSegmentGeometry(seg)
+    const geo = hasValidMeshData ? meshDataToGeometry(seg.meshData!) : fallbackSegmentGeometry(seg)
     const mesh = new THREE.Mesh(geo, roadMaterial)
     mesh.receiveShadow = true
     mesh.userData.segmentId = seg.id
