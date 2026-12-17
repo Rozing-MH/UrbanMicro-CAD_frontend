@@ -7,29 +7,40 @@ declare module '*.vue' {
 }
 
 declare module 'clipper-lib' {
+  /** clipper-lib 6.x 的整数点对象（不是 5.x 的 [x, y] 数组） */
+  interface ClipperPoint {
+    X: number
+    Y: number
+  }
+  type ClipperPath = ClipperPoint[]
+  type ClipperPaths = ClipperPath[]
+
   const ClipperLib: {
     Clipper: new () => {
-      AddPaths(paths: number[][][], polyType: number, closed: boolean): void
+      AddPath(path: ClipperPath, polyType: number, closed: boolean): void
+      AddPaths(paths: ClipperPaths, polyType: number, closed: boolean): void
       Execute(
         clipType: number,
-        solution: number[][][],
+        solution: ClipperPaths,
         fillType?: number,
         subjFillType?: number
       ): boolean
     }
     ClipperOffset: new () => {
-      AddPaths(paths: number[][][], joinType: number, endType: number): void
-      Execute(solution: number[][][], delta: number): void
+      AddPath(path: ClipperPath, joinType: number, endType: number): void
+      AddPaths(paths: ClipperPaths, joinType: number, endType: number): void
+      Execute(solution: ClipperPaths, delta: number): void
     }
-    Paths: () => number[][][]
     ClipType: { ctUnion: number; ctIntersection: number; ctDifference: number; ctXor: number }
     PolyType: { ptSubject: number; ptClip: number }
     PolyFillType: { pftEvenOdd: number; pftNonZero: number; pftPositive: number; pftNegative: number }
     JoinType: { jtSquare: number; jtRound: number; jtMiter: number }
-    EndType: { etClosedPolygon: number; etOpenSquare: number; etOpenRound: number; etOpenButt: number }
-    JS: {
-      ScaleUpPaths(paths: number[][][], scale: number): number[][][]
-      ScaleDownPaths(paths: number[][][], scale: number): number[][][]
+    EndType: {
+      etClosedPolygon: number
+      etClosedLine: number
+      etOpenButt: number
+      etOpenSquare: number
+      etOpenRound: number
     }
   }
   export = ClipperLib

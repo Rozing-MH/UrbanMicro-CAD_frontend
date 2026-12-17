@@ -41,7 +41,9 @@ export function buildFallbackRoadMesh(
     ])
     return {
       positions,
-      indices: new Uint32Array([0, 1, 2, 2, 1, 3]),
+      // 顶点顺序：0=起点左, 1=起点右, 2=终点左, 3=终点右。
+      // 逆时针（法向朝 +Y）才不会被 FrontSide 背面剔除，路面才可见。
+      indices: new Uint32Array([0, 2, 1, 1, 2, 3]),
       uvs: new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
       normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
     }
@@ -98,7 +100,7 @@ export function buildFallbackRoadMesh(
       const ri = i * 2 + 1
       const nli = (i + 1) * 2
       const nri = (i + 1) * 2 + 1
-      indices.push(li, ri, nli, nli, ri, nri)
+      indices.push(li, nli, ri, ri, nli, nri)
     }
   }
 

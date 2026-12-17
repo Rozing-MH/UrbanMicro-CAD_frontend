@@ -1,6 +1,15 @@
 <template>
-  <div ref="containerRef" class="three-viewport">
+  <div ref="containerRef" class="three-viewport" :style="{ cursor: drawCursorStyle }">
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
+    <div
+      v-if="drawHud"
+      class="draw-hud"
+      :class="{ 'hud-invalid': drawHud.invalid, 'hud-shake': hudShake }"
+    >
+      <div class="hud-line hud-snap">{{ drawHud.snapLabel }}</div>
+      <div v-if="drawHud.metrics" class="hud-line hud-metrics">{{ drawHud.metrics }}</div>
+      <div v-if="drawHud.reason" class="hud-line hud-reason">禁止确认：{{ drawHud.reason }}</div>
+    </div>
     <div v-if="evaluationStore.evalMode !== 'NONE'" class="viewport-legend">
       <div class="legend-title">{{ legendTitle }}</div>
       <template v-if="evaluationStore.evalMode === 'LOS'">
@@ -110,8 +119,26 @@ import {
 import { buildSegmentGeometry, createSegmentFromPoints, rebuildCurvedCenterLine } from '@/utils/roadGeometry'
 import { getProfileById } from '@/utils/roadProfiles'
 import { buildQuadraticCenterLine, approximateCurveLength } from '@/adapters/BezierJsAdapter'
-import { smartSnap, buildViewTransform, type SnapResult, type GuideLine } from '@/services/snapService'
-import { healOnSegmentAdd, recalculateBoundary } from '@/services/topologyHealingService'
+import { smartSnap, buildViewTransform, snapAngle, type SnapResult, type GuideLine } from '@/services/snapService'
+import { healOnSegmentAdd, recalculateBoundary, splitSegmentAtPoint, type SplitResult } from '@/services/topologyHealingService'
+import {
+  adjustElevation,
+  classifyPointerGesture,
+  estimateRoadCost,
+  headingDegrees,
+  polylineLength,
+  resolveDrawSnap,
+  slopePercent,
+  validateSegment,
+  ELEVATION_STEP_COARSE,
+  ELEVATION_STEP_FINE,
+  ELEVATION_WHEEL_COARSE,
+  ELEVATION_WHEEL_FINE,
+  MIN_SEGMENT_LENGTH,
+  SNAP_KIND_LABEL,
+  type DrawSnapTarget,
+  type PointerSample,
+} from '@/services/drawingInteractionService'
 import LaneArrowPicker from '@/components/panels/LaneArrowPicker.vue'
 import type { Lane, LaneConnector, Point2D, Point3D, RoadSegment, RoadNode, CrossSectionProfile, MeshData, TurnDirection, ElevationMode, DrawingMode, AngleAnnotation } from '@/types'
 import { SLOPE_LIMITS } from '@/types/road-network'
@@ -201,10 +228,16 @@ const hint = computed(() => {
   switch (editorStore.activeTool) {
     case 'ROAD_DRAW': {
       const ctx = roadStore.drawingContext
-      if (ctx.mode === 'CURVE' && curveEndPoint.value) return '移动鼠标调整曲线弧度，左键确认，Esc 取消'
-      if (ctx.mode === 'CURVE') return '左键放置曲线终点，Esc 取消'
-      if (ctx.mode === 'FREE') return '左键放置道路节点（自由模式），Esc 结束'
-      return '左键放置道路节点，Esc 结束，Shift 自由模式'
+      if (ctx.mode === 'CURVE' && curveEndPoint.value) return '移动鼠标调整曲线弧度，左键确认，右键取消'
+      if (ctx.mode === 'FREE') {
+        return ctx.state === 'IDLE'
+          ? '按住左键拖拽手绘道路，松开确认，Backspace 删除最后一点'
+          : '松开左键确认手绘段，Backspace 删除最后一点，右键取消'
+      }
+      if (ctx.state !== 'IDLE') {
+        return '左键点击确认终点并连续绘制 · 右键/Esc 取消当前段 · PageUp/PageDown 调整高程 · Shift 角度约束'
+      }
+      return '左键点击设置起点 · 右键/Esc 退出 · Shift 角度约束 · Alt 禁用吸附 · Ctrl 临时切换网格吸附'
     }
     case 'ROAD_UPGRADE': return '点击路段，使用左侧当前断面原位升级'
     case 'PARALLEL_ROAD': return '点击路段，按当前断面宽度生成平行路'
@@ -300,6 +333,12 @@ function updateSnapVisuals(result: SnapResult | null): void {
       snapHighlightMesh.position.set(node.position.x, 0.15, node.position.y)
       scene.add(snapHighlightMesh)
     }
+  } else if (result.snappedToRoad) {
+    // 分段吸附：在投影点显示环形高亮（确认后在此分裂并创建节点）
+    snapHighlightMesh = new THREE.Mesh(snapHighlightGeometry, snapHighlightMaterial)
+    snapHighlightMesh.rotation.x = -Math.PI / 2
+    snapHighlightMesh.position.set(result.point.x, 0.15, result.point.y)
+    scene.add(snapHighlightMesh)
   }
 
   // Draw guide line for angle snap
@@ -325,6 +364,255 @@ function clearSnapVisuals(): void {
     snapHighlightMesh = null
   }
   lastSnapResult.value = null
+}
+
+// ============================================================
+// 画路交互（城市天际线风格）
+// 点击—移动—点击（主模式）/ 按下—拖拽—松开（自由手绘），
+// 吸附优先级：节点 → 分段 → 网格 → 自由地形（12px 进入 / 18px 释放）
+// ============================================================
+
+interface DrawHudState {
+  snapLabel: string
+  metrics: string
+  reason: string | null
+  invalid: boolean
+}
+
+const drawHud = ref<DrawHudState | null>(null)
+const hudShake = ref(false)
+const drawCursor = ref<'crosshair' | 'copy' | 'not-allowed'>('crosshair')
+const drawCursorStyle = computed(() => (
+  editorStore.activeTool === 'ROAD_DRAW' ? drawCursor.value : 'crosshair'
+))
+/** 起点吸附目标：确认前不落地，取消时不留孤儿节点 */
+let pendingStart: DrawSnapTarget | null = null
+/** 最近一次预览目标，用于高程调整后重绘 */
+let lastPreviewTarget: DrawSnapTarget | null = null
+let pointerDownSample: PointerSample | null = null
+const altHeld = ref(false)
+const ctrlHeld = ref(false)
+const freehandCapturing = ref(false)
+const freehandPoints: Point2D[] = []
+let shakeTimer: ReturnType<typeof setTimeout> | null = null
+let flashTimer: ReturnType<typeof setTimeout> | null = null
+const flashMeshes: THREE.Mesh[] = []
+const flashMaterial = new THREE.MeshBasicMaterial({
+  color: 0x8ef7ff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false,
+})
+
+/** 屏幕像素 → 世界单位（吸附半径换算） */
+function drawPixelsToUnits(px: number): number {
+  const cam = cameraRef.value
+  const container = containerRef.value
+  if (!cam || !container || container.clientHeight <= 0) return px * 0.1
+  return buildViewTransform(
+    { position: { x: cam.position.x, y: cam.position.y, z: cam.position.z }, fov: cam.fov },
+    container.clientWidth,
+    container.clientHeight,
+  ).pixelsToWorldUnits(px)
+}
+
+/** 画路专用吸附：Alt 禁用吸附，Ctrl 临时翻转网格吸附 */
+function snapPointForDraw(raw: Point2D): DrawSnapTarget {
+  const target = resolveDrawSnap({
+    raw,
+    nodes: roadStore.nodes,
+    segments: roadStore.segments,
+    pixelsToWorldUnits: drawPixelsToUnits,
+    gridEnabled: editorStore.snapToGrid !== ctrlHeld.value,
+    gridSize: editorStore.gridSize,
+    disableSnap: altHeld.value,
+    previous: lastPreviewTarget,
+  })
+  lastPreviewTarget = target
+  return target
+}
+
+/** Shift 角度约束：优先对齐既有道路切向，其次 15° 整数倍 */
+function constrainByShift(
+  target: DrawSnapTarget,
+  start: Point2D,
+  startNodeId: string | null,
+): { target: DrawSnapTarget; guide: GuideLine } | null {
+  if (target.kind === 'NODE' || target.kind === 'SEGMENT') return null
+  const result = snapAngle(start, target.point, roadStore.segments, roadStore.nodes, startNodeId, false)
+  if (!result.guideLine) return null
+  return { target: { ...target, point: result.end }, guide: result.guideLine }
+}
+
+/**
+ * 把吸附目标解析成节点。
+ * 新建节点此时不落地，交由 DrawRoadCommand 负责入 store/撤销，
+ * 避免确认失败时留下孤儿节点。
+ */
+function materializeDrawNode(target: DrawSnapTarget): { node: RoadNode; created: boolean } | null {
+  if (target.kind === 'NODE' && target.nodeId) {
+    const node = roadStore.getNode(target.nodeId)
+    return node ? { node, created: false } : null
+  }
+  if (target.kind === 'SEGMENT' && target.segmentId) {
+    const newNodeId = splitSegmentAtSnapPoint(target.segmentId, target.point)
+    const node = newNodeId ? roadStore.getNode(newNodeId) : undefined
+    if (!node) {
+      editorStore.showNotification({ type: 'warning', message: '该分段已分裂，请重新选择落点', durationMs: 2500 })
+      return null
+    }
+    return { node, created: false }
+  }
+  const found = findOrCreateNode(target.point)
+  return { node: found.node, created: found.created }
+}
+
+/** 在现有分段的吸附点处分裂并创建节点（与拓扑愈合同为非撤销路径） */
+function splitSegmentAtSnapPoint(segmentId: string, point: Point2D): string | null {
+  const seg = roadStore.getSegment(segmentId)
+  if (!seg) return null
+  const split = splitSegmentAtPoint(seg, point, roadStore.nodes, genId)
+  if (!split) return null
+  roadStore.addNode(split.node)
+  roadRenderer.addNode(split.node)
+  for (const half of [split.seg1, split.seg2]) {
+    roadStore.addSegment(half)
+    roadRenderer.addSegment(half)
+  }
+  roadStore.removeSegment(seg.id)
+  roadRenderer.removeSegment(seg.id)
+  recalculateBoundaryForNode(split.node.id)
+  recalculateBoundaryForNode(seg.startNodeId)
+  recalculateBoundaryForNode(seg.endNodeId)
+  return split.node.id
+}
+
+/** 统计当前预览的 HUD 数据（长度 / 角度 / 坡度 / 成本 / 无效原因） */
+function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile): DrawHudState {
+  const ctx = roadStore.drawingContext
+  const hud: DrawHudState = {
+    snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
+    metrics: '',
+    reason: null,
+    invalid: false,
+  }
+  if (ctx.state === 'IDLE' || !ctx.startPoint) return hud
+  const centerLine = [ctx.startPoint, target.point]
+  const length = polylineLength(centerLine)
+  const slope = slopePercent(ctx.startElevation, ctx.endElevation, length)
+  const cost = estimateRoadCost(length, profile)
+  const relativeHeight = ctx.endElevation - ctx.startElevation
+  const parts = [
+    `${length.toFixed(1)}m`,
+    `${headingDegrees(ctx.startPoint, target.point).toFixed(0)}°`,
+    `${slope.toFixed(1)}%`,
+    `¥${cost.toLocaleString()}`,
+  ]
+  if (ctx.currentElevationMode !== 'GROUND') parts.push(`高差 ${relativeHeight.toFixed(1)}m`)
+  hud.metrics = parts.join(' · ')
+  const validation = validateSegment({
+    centerLine,
+    length,
+    slopePct: slope,
+    slopeLimit: SLOPE_LIMITS[ctx.currentElevationMode],
+    allowSteep: editorStore.allowSteepSlope,
+    existingSegments: roadStore.segments.values(),
+    startNodeId: ctx.startNodeId,
+  })
+  if (!validation.valid) {
+    hud.invalid = true
+    hud.reason = validation.reason
+  }
+  return hud
+}
+
+function clearDrawHud(): void {
+  drawHud.value = null
+  drawCursor.value = 'crosshair'
+  lastPreviewTarget = null
+}
+
+function shakeDrawHud(): void {
+  if (shakeTimer) clearTimeout(shakeTimer)
+  hudShake.value = false
+  hudShake.value = true
+  shakeTimer = setTimeout(() => { hudShake.value = false; shakeTimer = null }, 420)
+}
+
+/** 节点确认闪烁（复用共享材质，仅新建 ring geometry） */
+function flashNode(nodeId: string): void {
+  const scene = sceneRef.value
+  const node = roadStore.getNode(nodeId)
+  if (!scene || !node) return
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.6, 20), flashMaterial)
+  mesh.rotation.x = -Math.PI / 2
+  mesh.position.set(node.position.x, node.elevation + 0.2, node.position.y)
+  scene.add(mesh)
+  flashMeshes.push(mesh)
+  if (flashTimer) clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => {
+    for (const m of flashMeshes) {
+      sceneRef.value?.remove(m)
+      m.geometry.dispose()
+    }
+    flashMeshes.length = 0
+    flashTimer = null
+  }, 700)
+}
+
+/** 生成成功短促提示音（非关键路径，失败静默） */
+function playConfirmTone(): void {
+  try {
+    const audio = new AudioContext()
+    const osc = audio.createOscillator()
+    const gain = audio.createGain()
+    osc.frequency.value = 880
+    gain.gain.value = 0.04
+    osc.connect(gain)
+    gain.connect(audio.destination)
+    osc.start()
+    osc.stop(audio.currentTime + 0.08)
+    osc.onended = () => { void audio.close() }
+  } catch {
+    // 浏览器不支持或自动播放被拦截时忽略
+  }
+}
+
+/** 起点确认：记录吸附目标并进入绘制状态，不立即落地节点 */
+function beginDrawAt(target: DrawSnapTarget): void {
+  const ctx = roadStore.drawingContext
+  pendingStart = target
+  const startNodeId = target.kind === 'NODE' ? (target.nodeId ?? null) : null
+  roadStore.startDrawing(ctx.mode, { ...target.point }, startNodeId)
+  lastPreviewTarget = target
+  if (startNodeId) flashNode(startNodeId)
+  drawHud.value = {
+    snapLabel: target.kind === 'SEGMENT' ? '起点：将在此处创建节点' : `起点：${SNAP_KIND_LABEL[target.kind]}`,
+    metrics: '',
+    reason: null,
+    invalid: false,
+  }
+  drawCursor.value = 'crosshair'
+}
+
+/** 取消未确认段：回到悬停态但保留工具（右键第二下 / 失焦 / Esc 首层） */
+function cancelCurrentSegment(): void {
+  pendingStart = null
+  freehandCapturing.value = false
+  freehandPoints.length = 0
+  resetCurveState()
+  roadStore.cancelDrawing()
+  clearPreview()
+  clearDrawHud()
+  clearSnapVisuals()
+  document.body.style.cursor = ''
+}
+
+/** 把起点连续绘制到已确认的节点 */
+function continueFromNode(nodeId: string): void {
+  const node = roadStore.getNode(nodeId)
+  if (!node) {
+    roadStore.cancelDrawing()
+    return
+  }
+  beginDrawAt({ kind: 'NODE', point: { ...node.position }, nodeId, distancePx: 0 })
 }
 
 interface LaneAnchor {
@@ -406,6 +694,14 @@ const previewSurfaceMaterial = new THREE.MeshBasicMaterial({
   side: THREE.DoubleSide,
   depthWrite: false,
 })
+/** 坡度超限时的路面色（模块级共享，避免每帧新建材质泄漏） */
+const previewSurfaceOverLimitMaterial = new THREE.MeshBasicMaterial({
+  color: 0xcc3333,
+  transparent: true,
+  opacity: 0.5,
+  side: THREE.DoubleSide,
+  depthWrite: false,
+})
 const previewLaneDividerMaterial = new THREE.LineDashedMaterial({
   color: 0xffffff,
   dashSize: 0.5,
@@ -465,33 +761,6 @@ const RESTRICTION_OPTIONS: { value: TurnRestrictionType['restriction']; label: s
   { value: 'NONE', label: '无限制' },
 ]
 const restrictionOpts = RESTRICTION_OPTIONS
-
-function buildFallbackRoadMesh(centerLine: Point2D[], halfWidth: number, elevation: number): MeshData {
-  const start = centerLine[0]
-  const end = centerLine[centerLine.length - 1]
-  const dx = end.x - start.x
-  const dy = end.y - start.y
-  const len = Math.hypot(dx, dy) || 1
-  const nx = -dy / len
-  const ny = dx / len
-  const positions = new Float32Array([
-    start.x + nx * halfWidth, elevation, start.y + ny * halfWidth,
-    start.x - nx * halfWidth, elevation, start.y - ny * halfWidth,
-    end.x + nx * halfWidth, elevation, end.y + ny * halfWidth,
-    end.x - nx * halfWidth, elevation, end.y - ny * halfWidth,
-  ])
-  return {
-    positions,
-    indices: new Uint32Array([0, 1, 2, 2, 1, 3]),
-    uvs: new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
-    normals: new Float32Array([
-      0, 1, 0,
-      0, 1, 0,
-      0, 1, 0,
-      0, 1, 0,
-    ]),
-  }
-}
 
 async function buildRoadMesh(centerLine: Point2D[], profile: CrossSectionProfile, elevation: number): Promise<MeshData> {
   return buildSegmentGeometry(centerLine, profile, elevation)
@@ -873,6 +1142,7 @@ function drawPreviewRoad(
   end: Point2D,
   profile: CrossSectionProfile,
   centerLine?: Point2D[],
+  baseElevation = 0,
 ): void {
   const scene = sceneRef.value
   if (!scene) return
@@ -884,7 +1154,7 @@ function drawPreviewRoad(
   if (length < 0.5) return
 
   const halfWidth = profile.totalWidth / 2
-  const E = 0.15
+  const E = baseElevation + 0.15
 
   const group = new THREE.Group()
 
@@ -894,9 +1164,7 @@ function drawPreviewRoad(
   const elevationMode: ElevationMode = roadStore.drawingContext.currentElevationMode
   const slopeLimit = SLOPE_LIMITS[elevationMode]
   const slopeOverLimit = slopePct > slopeLimit
-  const surfaceMat = slopeOverLimit
-    ? new THREE.MeshBasicMaterial({ color: 0xcc3333, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })
-    : previewSurfaceMaterial
+  const surfaceMat = slopeOverLimit ? previewSurfaceOverLimitMaterial : previewSurfaceMaterial
 
   // Build ribbon surface from centerLine
   const leftEdge = offsetCenterLineLocal(pts, halfWidth)
@@ -1003,34 +1271,118 @@ function offsetCenterLineLocal(centerLine: Point2D[], offset: number): Point2D[]
   return result
 }
 
-function applyTopologyHealing(newSegment: RoadSegment): void {
-  const network = { nodes: roadStore.nodes, segments: roadStore.segments, lanes: roadStore.lanes, laneArrows: roadStore.laneArrows, halfEdges: roadStore.halfEdges }
-  const result = healOnSegmentAdd(newSegment, network, genId)
-  // Remove old half-edges for replaced segments
-  for (const heId of result.removedHalfEdgeIds) {
-    roadStore.removeHalfEdge(heId)
+type NetworkSnapshot = Parameters<typeof roadStore.restoreNetwork>[0]
+
+/**
+ * 拓扑愈合失败后的整体回滚。
+ * 愈合会先删除被交点打断的旧路段（级联删除车道/半边/孤立节点），
+ * 中途失败必须恢复快照，否则旧路段被拆掉却没有替代路段，路网永久损坏。
+ */
+function rollbackTopologyHealing(
+  snapshot: NetworkSnapshot,
+  result: SplitResult,
+  newSegment: RoadSegment,
+): void {
+  roadStore.restoreNetwork(snapshot)
+
+  // 渲染层与恢复后的 store 对齐：只修复本次愈合涉及的对象
+  const touchedSegmentIds = new Set([
+    ...result.removedSegmentIds,
+    ...result.newSegments.map((seg) => seg.id),
+  ])
+  for (const segId of touchedSegmentIds) {
+    const seg = roadStore.segments.get(segId)
+    if (seg) {
+      roadRenderer.addSegment(seg)
+    } else {
+      roadRenderer.removeSegment(segId)
+    }
   }
-  // Remove replaced segments
+
+  const touchedNodeIds = new Set<string>([
+    newSegment.startNodeId,
+    newSegment.endNodeId,
+    ...result.newNodes.map((node) => node.id),
+  ])
   for (const segId of result.removedSegmentIds) {
-    roadStore.removeSegment(segId)
-    roadRenderer.removeSegment(segId)
+    const seg = snapshot.segments.get(segId)
+    if (!seg) continue
+    touchedNodeIds.add(seg.startNodeId)
+    touchedNodeIds.add(seg.endNodeId)
   }
-  // Add new nodes
-  for (const node of result.newNodes) {
-    roadStore.addNode(node)
-    roadRenderer.addNode(node)
+  for (const nodeId of touchedNodeIds) {
+    if (roadStore.nodes.has(nodeId)) {
+      roadRenderer.addNode(roadStore.nodes.get(nodeId)!)
+      recalculateBoundaryForNode(nodeId)
+    } else {
+      roadRenderer.removeNode(nodeId)
+      roadRenderer.updateIntersectionPolygon(nodeId, [])
+    }
   }
-  // Add new segments (addSegment auto-creates half-edges via ensureSegmentHalfEdges)
-  for (const seg of result.newSegments) {
-    roadStore.addSegment(seg)
-    roadRenderer.addSegment(seg)
+}
+
+function applyTopologyHealing(newSegment: RoadSegment): void {
+  // 拓扑愈合/交点边界计算属于增强效果：失败不能阻断画路主流程
+  // 快照在首次变更前采集，失败时整体回滚（含渲染层），保证 store 与场景一致
+  const snapshot: NetworkSnapshot = {
+    nodes: new Map(roadStore.nodes),
+    segments: new Map(roadStore.segments),
+    lanes: new Map(roadStore.lanes),
+    laneArrows: new Map(roadStore.laneArrows),
+    halfEdges: new Map(roadStore.halfEdges),
   }
-  // Recalculate boundary polygons for affected nodes
-  recalculateBoundaryForNode(newSegment.startNodeId)
-  recalculateBoundaryForNode(newSegment.endNodeId)
-  for (const node of result.newNodes) {
-    recalculateBoundaryForNode(node.id)
+  let result: SplitResult | null = null
+  try {
+    const network = { nodes: roadStore.nodes, segments: roadStore.segments, lanes: roadStore.lanes, laneArrows: roadStore.laneArrows, halfEdges: roadStore.halfEdges }
+    result = healOnSegmentAdd(newSegment, network, genId)
+    // Remove old half-edges for replaced segments
+    for (const heId of result.removedHalfEdgeIds) {
+      roadStore.removeHalfEdge(heId)
+    }
+    // Remove replaced segments
+    for (const segId of result.removedSegmentIds) {
+      roadStore.removeSegment(segId)
+      roadRenderer.removeSegment(segId)
+    }
+    // Add new nodes
+    for (const node of result.newNodes) {
+      roadStore.addNode(node)
+      roadRenderer.addNode(node)
+    }
+    // Add new segments (addSegment auto-creates half-edges via ensureSegmentHalfEdges)
+    for (const seg of result.newSegments) {
+      roadStore.addSegment(seg)
+      roadRenderer.addSegment(seg)
+    }
+    // Recalculate boundary polygons for affected nodes
+    recalculateBoundaryForNode(newSegment.startNodeId)
+    recalculateBoundaryForNode(newSegment.endNodeId)
+    for (const node of result.newNodes) {
+      recalculateBoundaryForNode(node.id)
+    }
+  } catch (err) {
+    if (result) {
+      rollbackTopologyHealing(snapshot, result, newSegment)
+    }
+    editorStore.showNotification({
+      type: 'warning',
+      message: '拓扑愈合失败，本次打断已回滚',
+      durationMs: 3000,
+    })
   }
+}
+
+/** 判断两个节点之间是否已存在路段（双向） */
+function hasSegmentBetween(nodeAId: string, nodeBId: string): boolean {
+  for (const seg of roadStore.segments.values()) {
+    if (
+      (seg.startNodeId === nodeAId && seg.endNodeId === nodeBId) ||
+      (seg.startNodeId === nodeBId && seg.endNodeId === nodeAId)
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 function recalculateBoundaryForNode(nodeId: string): void {
@@ -1413,6 +1765,246 @@ function clearPreview(): void {
   }
 }
 
+/** 合成 SnapResult，复用既有吸附高亮/引导线绘制 */
+function toSnapResult(target: DrawSnapTarget, guide: GuideLine | null): SnapResult {
+  return {
+    point: target.point,
+    snappedToNode: target.kind === 'NODE' ? (target.nodeId ?? null) : null,
+    snappedToRoad: target.kind === 'SEGMENT' ? (target.segmentId ?? null) : null,
+    angleSnapped: guide !== null,
+    originalAngle: 0,
+    snappedAngle: 0,
+    guideLine: guide,
+  }
+}
+
+/** 悬停态：显示吸附标签与高亮，不生成任何几何 */
+function updateHoverFeedback(target: DrawSnapTarget): void {
+  drawHud.value = {
+    snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
+    metrics: '',
+    reason: null,
+    invalid: false,
+  }
+  drawCursor.value = target.kind === 'NODE' || target.kind === 'SEGMENT' ? 'copy' : 'crosshair'
+  updateSnapVisuals(toSnapResult(target, null))
+}
+
+/** 绘制态：更新预览几何 + HUD + 光标 */
+function updateDrawFeedback(target: DrawSnapTarget, guide: GuideLine | null, baseElevation: number): void {
+  const ctx = roadStore.drawingContext
+  const profile = getProfileById(editorStore.activeProfileId)
+  if (!ctx.startPoint) return
+  roadStore.updatePreview(target.point, null, ctx.endElevation)
+  updateSnapVisuals(toSnapResult(target, guide))
+  const hud = buildDrawHud(target, profile)
+  drawHud.value = hud
+  drawCursor.value = hud.invalid ? 'not-allowed' : 'crosshair'
+  drawPreviewRoad(ctx.startPoint, target.point, profile, undefined, baseElevation)
+}
+
+/** 指针移动入口（ROAD_DRAW）：自由手绘采集 / 悬停 / 绘制预览 */
+function updateDrawPreview(raw: Point2D): void {
+  const ctx = roadStore.drawingContext
+  if (freehandCapturing.value) {
+    updateFreehandPreview(raw)
+    return
+  }
+  const target = snapPointForDraw(raw)
+  if (ctx.state === 'IDLE' || !ctx.startPoint) {
+    updateHoverFeedback(target)
+    clearPreview()
+    return
+  }
+  const constrained = shiftHeld.value
+    ? constrainByShift(target, ctx.startPoint, ctx.startNodeId)
+    : null
+  updateDrawFeedback(constrained?.target ?? target, constrained?.guide ?? null, ctx.startElevation)
+}
+
+/** 自由手绘：按下采集轨迹起点 */
+function beginFreehandCapture(raw: Point2D): void {
+  const ctx = roadStore.drawingContext
+  if (ctx.state === 'IDLE' || !ctx.startPoint) beginDrawAt(snapPointForDraw(raw))
+  freehandPoints.length = 0
+  const startPoint = roadStore.drawingContext.startPoint
+  if (startPoint) freehandPoints.push({ ...startPoint })
+  freehandCapturing.value = true
+  drawHud.value = { snapLabel: '自由手绘中…', metrics: '', reason: null, invalid: false }
+}
+
+/** 自由手绘：拖拽实时追加控制点（0.5m 内不重复采点） */
+function updateFreehandPreview(raw: Point2D): void {
+  const ctx = roadStore.drawingContext
+  if (!ctx.startPoint) return
+  const last = freehandPoints[freehandPoints.length - 1]
+  if (last) {
+    const dx = raw.x - last.x
+    const dy = raw.y - last.y
+    if (Math.hypot(dx, dy) < 0.5) return
+  }
+  freehandPoints.push({ ...raw })
+  const profile = getProfileById(editorStore.activeProfileId)
+  const hud = buildDrawHud({ kind: 'FREE', point: raw, distancePx: 0 }, profile)
+  drawHud.value = hud
+  drawCursor.value = hud.invalid ? 'not-allowed' : 'crosshair'
+  roadStore.updatePreview(raw, null, ctx.endElevation)
+  drawPreviewRoad(ctx.startPoint, raw, profile, [...freehandPoints], ctx.startElevation)
+}
+
+/** 自由手绘：松开确认（少于 2 点视为无效，保持悬停态） */
+async function finishFreehandCapture(sessionId: HistorySessionId): Promise<void> {
+  freehandCapturing.value = false
+  const points = [...freehandPoints]
+  freehandPoints.length = 0
+  const ctx = roadStore.drawingContext
+  if (!ctx.startPoint || points.length < 2) {
+    cancelCurrentSegment()
+    return
+  }
+  const target = snapPointForDraw(points[points.length - 1])
+  await confirmDrawSegment(target, sessionId, points)
+}
+
+/** 起点点击：记录吸附目标，进入绘制态 */
+async function handleDrawClick(raw: Point2D, sessionId: HistorySessionId): Promise<void> {
+  const ctx = roadStore.drawingContext
+  const target = snapPointForDraw(raw)
+  if (ctx.state === 'IDLE' || !ctx.startPoint) {
+    beginDrawAt(target)
+    return
+  }
+  await confirmDrawSegment(target, sessionId)
+}
+
+/** 终点确认：校验 → 落地节点 → 建段入历史 → 连续绘制 */
+async function confirmDrawSegment(
+  target: DrawSnapTarget,
+  sessionId: HistorySessionId,
+  freehandLine?: Point2D[],
+): Promise<void> {
+  const ctx = roadStore.drawingContext
+  const startPoint = ctx.startPoint
+  if (!startPoint) return
+
+  const constrained = shiftHeld.value ? constrainByShift(target, startPoint, ctx.startNodeId) : null
+  const finalTarget = constrained?.target ?? target
+  const profile = getProfileById(editorStore.activeProfileId)
+  const hud = buildDrawHud(finalTarget, profile)
+  drawHud.value = hud
+  if (hud.invalid) {
+    shakeDrawHud()
+    return
+  }
+
+  const endResolved = materializeDrawNode(finalTarget)
+  if (!endResolved) return
+  const startResolved = pendingStart ? materializeDrawNode(pendingStart) : null
+  if (!startResolved) {
+    editorStore.showNotification({ type: 'warning', message: '起点已失效，请重新点击起点', durationMs: 2500 })
+    cancelCurrentSegment()
+    return
+  }
+  if (startResolved.node.id === endResolved.node.id) {
+    drawHud.value = { snapLabel: hud.snapLabel, metrics: hud.metrics, reason: '起点与终点重合', invalid: true }
+    shakeDrawHud()
+    return
+  }
+
+  const centerLine: Point2D[] = freehandLine && freehandLine.length >= 2
+    ? [...freehandLine.slice(0, -1), { ...finalTarget.point }]
+    : [{ ...startResolved.node.position }, { ...finalTarget.point }]
+  const elevation = { startZ: ctx.startElevation, endZ: ctx.endElevation, mode: ctx.currentElevationMode }
+  const meshData = await buildRoadMesh(centerLine, profile, elevation.startZ)
+  if (!isCurrentHistorySession(sessionId)) return
+
+  const segment = createSegmentFromPoints({
+    id: genId(),
+    startNodeId: startResolved.node.id,
+    endNodeId: endResolved.node.id,
+    centerLine,
+    profile,
+    elevation,
+    isCurved: centerLine.length > 2,
+    meshData,
+  })
+  const cmd = new DrawRoadCommand(
+    segment, startResolved.node, endResolved.node, startResolved.created, endResolved.created,
+  )
+  await executeHistoryCommand(cmd, sessionId)
+  if (!isCurrentHistorySession(sessionId)) return
+
+  if (startResolved.created) roadRenderer.addNode(startResolved.node)
+  if (endResolved.created) roadRenderer.addNode(endResolved.node)
+  roadRenderer.addSegment(segment)
+  applyTopologyHealing(segment)
+  clearPreview()
+  clearDrawHud()
+  playConfirmTone()
+  flashNode(endResolved.node.id)
+  if (editorStore.continuousDrawing) {
+    continueFromNode(endResolved.node.id)
+  } else {
+    pendingStart = null
+    roadStore.cancelDrawing()
+  }
+}
+
+/** 高程步进：夹紧后刷新预览与 HUD */
+function applyElevationDelta(delta: number): void {
+  const ctx = roadStore.drawingContext
+  if (ctx.state === 'IDLE' || !ctx.startPoint) return
+  const nextEnd = adjustElevation((ctx.endElevation ?? 0) + delta, ctx.currentElevationMode, delta)
+  const endPoint = lastPreviewTarget?.point ?? ctx.previewEndPoint ?? ctx.startPoint
+  roadStore.updatePreview(endPoint, null, nextEnd)
+  const profile = getProfileById(editorStore.activeProfileId)
+  const target = lastPreviewTarget ?? { kind: 'FREE' as const, point: endPoint, distancePx: 0 }
+  drawHud.value = buildDrawHud(target, profile)
+  drawPreviewRoad(ctx.startPoint, endPoint, profile, undefined, ctx.startElevation)
+}
+
+/** 自由手绘中退格删除最后一个临时控制点 */
+function popFreehandPoint(): void {
+  if (freehandPoints.length <= 1) return
+  freehandPoints.pop()
+  const ctx = roadStore.drawingContext
+  if (!ctx.startPoint) return
+  const last = freehandPoints[freehandPoints.length - 1]
+  const profile = getProfileById(editorStore.activeProfileId)
+  roadStore.updatePreview(last, null, ctx.endElevation)
+  drawPreviewRoad(ctx.startPoint, last, profile, [...freehandPoints], ctx.startElevation)
+}
+
+/** 工具切换/失焦：丢弃未确认段，保留工具状态 */
+function clearDrawInteraction(): void {
+  if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value || pointerDownSample) {
+    cancelCurrentSegment()
+  }
+  pointerDownSample = null
+  freehandPoints.length = 0
+}
+
+/** 滚轮调整终点高程（捕获阶段拦截，避免触发相机缩放） */
+function onWheel(event: WheelEvent): void {
+  if (editorStore.activeTool !== 'ROAD_DRAW') return
+  if (roadStore.drawingContext.state === 'IDLE') return
+  event.preventDefault()
+  event.stopPropagation()
+  const step = event.shiftKey ? ELEVATION_WHEEL_FINE : ELEVATION_WHEEL_COARSE
+  applyElevationDelta(event.deltaY > 0 ? -step : step)
+}
+
+/** 鼠标离开视口 / 窗口失焦：取消未确认段，不退出工具 */
+function onPointerLeave(): void {
+  if (editorStore.activeTool !== 'ROAD_DRAW') return
+  if (roadStore.drawingContext.state === 'IDLE') {
+    clearDrawHud()
+    clearSnapVisuals()
+    return
+  }
+  cancelCurrentSegment()
+}
+
 function onPointerMove(event: MouseEvent): void {
   const world = screenToWorld(event)
   if (!world) return
@@ -1521,6 +2113,10 @@ function onPointerMove(event: MouseEvent): void {
     }
     return
   }
+  if (editorStore.activeTool === 'ROAD_DRAW' && roadStore.drawingContext.mode !== 'CURVE') {
+    updateDrawPreview(world)
+    return
+  }
   const snapped = snapPoint(world)
   if (editorStore.activeTool === 'ROAD_DRAW' && (roadStore.drawingContext.state === 'DRAWING' || roadStore.drawingContext.state === 'PREVIEW')) {
     roadStore.updatePreview(snapped)
@@ -1567,6 +2163,18 @@ function findOrCreateNode(point: Point2D): { id: string; created: boolean; node:
   }
 }
 
+/** 拒绝重复路段：同一对节点之间已存在路段时提示并跳过，避免状态机卡在 PREVIEW */
+function rejectDuplicateSegment(startNodeId: string, endNodeId: string): boolean {
+  if (startNodeId === endNodeId) return true
+  if (!hasSegmentBetween(startNodeId, endNodeId)) return false
+  editorStore.showNotification({
+    type: 'warning',
+    message: '这两个节点之间已存在路段',
+    durationMs: 2500,
+  })
+  return true
+}
+
 async function handleRoadDraw(point: Point2D, sessionId: HistorySessionId): Promise<void> {
   const ctx = roadStore.drawingContext
 
@@ -1595,6 +2203,11 @@ async function handleRoadDraw(point: Point2D, sessionId: HistorySessionId): Prom
       // CURVE step 3: set control point and create the curved segment
       const startNode = roadStore.getNode(ctx.startNodeId)
       if (!startNode) return
+      if (rejectDuplicateSegment(ctx.startNodeId, curveEndNodeId.value!)) {
+        clearPreview()
+        resetCurveState()
+        return
+      }
       const profile = getProfileById(editorStore.activeProfileId)
       const curveCenterLine = buildQuadraticCenterLine(
         ctx.startPoint!,
@@ -1635,6 +2248,10 @@ async function handleRoadDraw(point: Point2D, sessionId: HistorySessionId): Prom
       // STRAIGHT mode: two-click create segment
       const found = findOrCreateNode(point)
       if (found.id === ctx.startNodeId) return
+      if (!found.created && rejectDuplicateSegment(ctx.startNodeId, found.id)) {
+        clearPreview()
+        return
+      }
       const startNode = roadStore.getNode(ctx.startNodeId)
       if (!startNode) return
       if (found.created) {
@@ -1761,7 +2378,29 @@ function rebuildSegmentsForNode(nodeId: string): void {
   updateAngleAnnotations()
 }
 
-function onPointerUp(): void {
+function onPointerUp(event: MouseEvent): void {
+  // 画路：自由手绘松开确认 / 主模式点击与拖拽判定
+  if (editorStore.activeTool === 'ROAD_DRAW') {
+    const mode = roadStore.drawingContext.mode
+    if (mode === 'FREE' && freehandCapturing.value) {
+      const sessionId = editorStore.historySessionId
+      if (sessionId !== null) void finishFreehandCapture(sessionId)
+      return
+    }
+    if (mode === 'STRAIGHT' && pointerDownSample) {
+      const down = pointerDownSample
+      pointerDownSample = null
+      const sessionId = editorStore.historySessionId
+      if (sessionId === null) return
+      const up = { x: event.clientX, y: event.clientY, time: performance.now() }
+      // 主模式拖拽不生成道路，仅点击确认
+      if (classifyPointerGesture(down, up) === 'CLICK') {
+        const world = screenToWorld(event)
+        if (world) void handleDrawClick(world, sessionId)
+      }
+      return
+    }
+  }
   // Box selection for BULLDOZER batch delete
   if (boxSelectActive.value && boxSelectStart.value && boxSelectEnd.value) {
     const dx = Math.abs(boxSelectEnd.value.x - boxSelectStart.value.x)
@@ -2261,9 +2900,20 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
   if (sessionId === null) return
   const world = screenToWorld(event)
   if (!world) return
-  const snapped = snapPoint(world)
-  if (editorStore.activeTool === 'ROAD_DRAW') await handleRoadDraw(snapped, sessionId)
-  else if (editorStore.activeTool === 'SELECT') handleSelect(event)
+  if (editorStore.activeTool === 'ROAD_DRAW') {
+    const mode = roadStore.drawingContext.mode
+    // 曲线模式保留旧的三步点击流程
+    if (mode === 'CURVE') {
+      await handleRoadDraw(snapPoint(world), sessionId)
+    } else if (mode === 'FREE') {
+      beginFreehandCapture(world)
+    } else {
+      // 主模式：按下只记录采样点，由 pointerup 判定点击/拖拽
+      pointerDownSample = { x: event.clientX, y: event.clientY, time: performance.now() }
+    }
+    return
+  }
+  if (editorStore.activeTool === 'SELECT') handleSelect(event)
   else if (editorStore.activeTool === 'ROAD_UPGRADE') await handleRoadUpgrade(event, sessionId)
   else if (editorStore.activeTool === 'PARALLEL_ROAD') await handleParallelRoad(event, sessionId)
   else if (editorStore.activeTool === 'BULLDOZER') {
@@ -2341,6 +2991,16 @@ async function onMeshRebuildNeeded(): Promise<void> {
 
 function onContextMenu(event: MouseEvent): void {
   event.preventDefault()
+  // 画路：绘制中取消当前段回 Hover，Hover 态退出工具
+  if (editorStore.activeTool === 'ROAD_DRAW') {
+    if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value) {
+      cancelCurrentSegment()
+    } else {
+      clearDrawInteraction()
+      editorStore.setActiveTool('SELECT')
+    }
+    return
+  }
   roadStore.cancelDrawing()
   resetCurveState()
   clearPreview()
@@ -2353,7 +3013,6 @@ function onContextMenu(event: MouseEvent): void {
   boxSelectedSegmentIds.value = new Set()
 }
 
-const ELEVATION_STEP = 1
 const RESTRICTION_LABEL_MAP: Record<string, string> = {
   NO_LEFT: '禁左',
   NO_RIGHT: '禁右',
@@ -2393,7 +3052,25 @@ function onKeyDown(event: KeyboardEvent): void {
     shiftHeld.value = true
     return
   }
+  if (event.key === 'Alt') {
+    altHeld.value = true
+    return
+  }
+  if (event.key === 'Control' || event.key === 'Meta') {
+    ctrlHeld.value = true
+    return
+  }
   if (event.key === 'Escape') {
+    // 画路：先取消未确认段（回 Hover），再次 Esc 退出工具
+    if (editorStore.activeTool === 'ROAD_DRAW') {
+      if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value) {
+        cancelCurrentSegment()
+      } else {
+        clearDrawInteraction()
+        editorStore.setActiveTool('SELECT')
+      }
+      return
+    }
     if (isDragging.value && dragNodeId.value && dragStartNodePos.value) {
       roadStore.updateNode(dragNodeId.value, { position: dragStartNodePos.value })
       rebuildSegmentsForNode(dragNodeId.value)
@@ -2431,6 +3108,13 @@ function onKeyDown(event: KeyboardEvent): void {
     boxSelectedSegmentIds.value = new Set()
   } else if ((event.ctrlKey || event.metaKey) && event.key === 'z' && !event.shiftKey) {
     event.preventDefault()
+    // 画路：先取消未确认段，未确认段不存在时才撤销上一段
+    if (editorStore.activeTool === 'ROAD_DRAW') {
+      if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value) {
+        cancelCurrentSegment()
+        return
+      }
+    }
     const sessionId = editorStore.historySessionId
     if (sessionId === null) return
     void historyStack.undo(sessionId).catch((err: unknown) => {
@@ -2449,12 +3133,15 @@ function onKeyDown(event: KeyboardEvent): void {
   } else if (event.key === 'F1') {
     event.preventDefault()
     roadStore.setElevationMode('GROUND')
+    applyElevationDelta(0)
   } else if (event.key === 'F2') {
     event.preventDefault()
     roadStore.setElevationMode('BRIDGE')
+    applyElevationDelta(0)
   } else if (event.key === 'F3') {
     event.preventDefault()
     roadStore.setElevationMode('TUNNEL')
+    applyElevationDelta(0)
   } else if (event.ctrlKey && event.shiftKey && (event.key === 'a' || event.key === 'A')) {
     event.preventDefault()
     roadStore.setElevationMode('ANARCHY')
@@ -2469,18 +3156,19 @@ function onKeyDown(event: KeyboardEvent): void {
     editorStore.toggleGrid()
   } else if (event.key === 'PageUp' && editorStore.activeTool === 'ROAD_DRAW') {
     event.preventDefault()
-    const ctx = roadStore.drawingContext
-    const newEndZ = (ctx.endElevation ?? 0) + ELEVATION_STEP
-    roadStore.updatePreview(ctx.previewEndPoint ?? ctx.startPoint ?? { x: 0, y: 0 }, ctx.controlPoint, newEndZ)
+    applyElevationDelta(event.shiftKey ? ELEVATION_STEP_FINE : ELEVATION_STEP_COARSE)
   } else if (event.key === 'PageDown' && editorStore.activeTool === 'ROAD_DRAW') {
     event.preventDefault()
-    const ctx = roadStore.drawingContext
-    const newEndZ = (ctx.endElevation ?? 0) - ELEVATION_STEP
-    roadStore.updatePreview(ctx.previewEndPoint ?? ctx.startPoint ?? { x: 0, y: 0 }, ctx.controlPoint, newEndZ)
+    applyElevationDelta(event.shiftKey ? -ELEVATION_STEP_FINE : -ELEVATION_STEP_COARSE)
   } else if ((event.key === 'c' || event.key === 'C') && editorStore.activeTool === 'ROAD_DRAW') {
     event.preventDefault()
     const nextMode: Record<DrawingMode, DrawingMode> = { STRAIGHT: 'CURVE', CURVE: 'FREE', FREE: 'STRAIGHT' }
     roadStore.setDrawingMode(nextMode[roadStore.drawingContext.mode])
+  } else if (event.key === 'Backspace' && editorStore.activeTool === 'ROAD_DRAW') {
+    // 画路：Backspace 仅用于自由手绘回退临时控制点
+    event.preventDefault()
+    if (freehandCapturing.value) popFreehandPoint()
+    return
   } else if ((event.key === 'Delete' || event.key === 'Backspace') && !isEditableTarget(event)) {
     // Delete selected segment
     event.preventDefault()
@@ -2529,6 +3217,10 @@ function onKeyDown(event: KeyboardEvent): void {
 function onKeyUp(event: KeyboardEvent): void {
   if (event.key === 'Shift') {
     shiftHeld.value = false
+  } else if (event.key === 'Alt') {
+    altHeld.value = false
+  } else if (event.key === 'Control' || event.key === 'Meta') {
+    ctrlHeld.value = false
   }
 }
 
@@ -2594,6 +3286,8 @@ watch(
 watch(
   () => [editorStore.activeTool, roadStore.selectedSegmentIds.size],
   () => {
+    // 切换工具时立即丢弃未确认段
+    if (editorStore.activeTool !== 'ROAD_DRAW') clearDrawInteraction()
     if (editorStore.activeTool !== 'LANE_CONNECTOR') clearLaneConnectorState()
     if (editorStore.activeTool !== 'NODE_ADJUST') clearNodeAdjustState()
     updateLaneAnchorMeshes()
@@ -2678,8 +3372,12 @@ onMounted(() => {
   containerRef.value?.addEventListener('pointerdown', onPointerDown)
   containerRef.value?.addEventListener('pointerup', onPointerUp)
   containerRef.value?.addEventListener('contextmenu', onContextMenu)
+  containerRef.value?.addEventListener('pointerleave', onPointerLeave)
+  // 滚轮调整高程：捕获阶段拦截，避免相机缩放抢先处理
+  containerRef.value?.addEventListener('wheel', onWheel, { capture: true, passive: false })
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp)
+  window.addEventListener('blur', onPointerLeave)
   storeEventBus.on('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
   syncRendererWithStore()
   renderer.startRenderLoop(() => {
@@ -2770,9 +3468,30 @@ onBeforeUnmount(() => {
   containerRef.value?.removeEventListener('pointerdown', onPointerDown)
   containerRef.value?.removeEventListener('pointerup', onPointerUp)
   containerRef.value?.removeEventListener('contextmenu', onContextMenu)
+  containerRef.value?.removeEventListener('pointerleave', onPointerLeave)
+  containerRef.value?.removeEventListener('wheel', onWheel, { capture: true })
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
+  window.removeEventListener('blur', onPointerLeave)
   storeEventBus.off('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
+  // 画路交互临时资源：计时器、闪烁环、共享材质
+  if (shakeTimer) { clearTimeout(shakeTimer); shakeTimer = null }
+  if (flashTimer) { clearTimeout(flashTimer); flashTimer = null }
+  const flashScene = sceneRef.value
+  for (const mesh of flashMeshes) {
+    flashScene?.remove(mesh)
+    mesh.geometry.dispose()
+  }
+  flashMeshes.length = 0
+  flashMaterial.dispose()
+  // 画路预览：先移除场景节点并释放 geometry，再释放共享材质
+  clearPreview()
+  previewSurfaceMaterial.dispose()
+  previewSurfaceOverLimitMaterial.dispose()
+  previewLaneDividerMaterial.dispose()
+  previewCenterLineMaterial.dispose()
+  previewCenterLineDashedMaterial.dispose()
+  previewEdgeMaterial.dispose()
   clearSnapVisuals()
   snapHighlightGeometry.dispose()
   snapHighlightMaterial.dispose()
@@ -2834,6 +3553,53 @@ onBeforeUnmount(() => {
   font-size: 13px;
   pointer-events: none;
   z-index: 10;
+}
+.draw-hud {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 14px;
+  background: rgba(18, 22, 30, 0.85);
+  border: 1px solid rgba(110, 180, 255, 0.35);
+  border-radius: 8px;
+  color: #dbe4f0;
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 12;
+  max-width: 60%;
+}
+.draw-hud.hud-invalid {
+  border-color: rgba(231, 76, 60, 0.9);
+  background: rgba(40, 18, 18, 0.88);
+}
+.hud-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hud-snap {
+  color: #6cb6ff;
+  font-weight: 600;
+}
+.hud-metrics {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+.hud-reason {
+  color: #ff7b6b;
+}
+.hud-shake {
+  animation: hud-shake 0.4s ease-in-out;
+}
+@keyframes hud-shake {
+  0%, 100% { transform: translateX(-50%); }
+  20% { transform: translateX(calc(-50% - 6px)); }
+  40% { transform: translateX(calc(-50% + 6px)); }
+  60% { transform: translateX(calc(-50% - 4px)); }
+  80% { transform: translateX(calc(-50% + 4px)); }
 }
 .viewport-legend {
   position: absolute;

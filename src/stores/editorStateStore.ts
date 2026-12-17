@@ -66,6 +66,8 @@ export const useEditorStateStore = defineStore('editorState', () => {
   const showMeasurements = ref(false)
   const showNodeIds = ref(false)
   const continuousDrawing = ref(true)
+  /** 允许陡坡：关闭时坡度超限的路段禁止确认（FR1 高程交互） */
+  const allowSteepSlope = ref(false)
   const activeProfileId = ref('default-2lane')
   const renderLOD = ref<'HIGH' | 'MEDIUM' | 'LOW'>('HIGH')
 
@@ -161,6 +163,10 @@ export const useEditorStateStore = defineStore('editorState', () => {
     continuousDrawing.value = !continuousDrawing.value
   }
 
+  function toggleAllowSteepSlope(): void {
+    allowSteepSlope.value = !allowSteepSlope.value
+  }
+
   function toggleGrid(): void {
     showGrid.value = !showGrid.value
   }
@@ -178,12 +184,12 @@ export const useEditorStateStore = defineStore('editorState', () => {
     activeTool, viewMode, cameraPosition, cameraTarget, zoomLevel,
     panelState, isLoading, loadingMessage, notification, errorMessage,
     snapToGrid, snapToRoad, gridSize, showGrid, showMeasurements, showNodeIds,
-    continuousDrawing, activeProfileId, renderLOD,
+    continuousDrawing, allowSteepSlope, activeProfileId, renderLOD,
     historyPointer, historyLength, historySessionId, canUndo, canRedo,
     setActiveTool, setViewMode, updateCamera, setZoom, setPanelState,
     setLoading, showNotification, dismissNotification, setError, clearError,
     toggleSnap, toggleRoadSnap, setGridSize, setActiveProfile,
-    toggleContinuousDrawing, toggleGrid,
+    toggleContinuousDrawing, toggleAllowSteepSlope, toggleGrid,
     updateHistoryState, setHistorySession,
   }
 })

@@ -11,6 +11,9 @@ import { buildRoadPolygon, unionPolygons } from '@/adapters/Clipper2DAdapter'
 // All methods are pure functions returning mutation descriptors.
 // ============================================================
 
+/** 旧数据缺少断面时的默认总宽度（米），与默认双车道断面一致 */
+const DEFAULT_TOTAL_WIDTH = 8
+
 export interface SplitResult {
   newNodes: RoadNode[]
   newSegments: RoadSegment[]
@@ -207,7 +210,8 @@ export function recalculateBoundary(
   for (const segId of node.connectedSegmentIds) {
     const seg = segments.get(segId)
     if (!seg) continue
-    const halfWidth = seg.profile.totalWidth / 2
+    // 从快照/模板加载的旧数据可能缺少 profile，退化为默认双车道宽度
+    const halfWidth = (seg.profile?.totalWidth ?? DEFAULT_TOTAL_WIDTH) / 2
     if (seg.centerLine.length < 2) continue
     const polygon = buildRoadPolygon(seg.centerLine, halfWidth)
     if (polygon.length >= 3) {
@@ -273,7 +277,7 @@ function findIntersections(
 // Split Segment at Point
 // ============================================================
 
-function splitSegmentAtPoint(
+export function splitSegmentAtPoint(
   segment: RoadSegment,
   point: Point2D,
   nodes: Map<string, RoadNode>,
@@ -333,6 +337,8 @@ function splitSegmentAtPoint(
     endNodeId: newNodeId,
     centerLine: cl1,
     length: len1,
+    // 拆分后的半段不能用原路段 meshData（几何完全不符），交由渲染层用 fallback 重建
+    meshData: undefined,
     elevation: { startZ: segment.elevation.startZ, endZ: newNode.elevation, mode: segment.elevation.mode },
   }
   const seg2: RoadSegment = {
@@ -341,6 +347,7 @@ function splitSegmentAtPoint(
     startNodeId: newNodeId,
     centerLine: cl2,
     length: len2,
+    meshData: undefined,
     elevation: { startZ: newNode.elevation, endZ: segment.elevation.endZ, mode: segment.elevation.mode },
   }
 

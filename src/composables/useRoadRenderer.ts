@@ -96,7 +96,8 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       ], 3))
       geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3))
       geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2))
-      geo.setIndex([0, 1, 2, 2, 1, 3])
+      // 逆时针绕序（法向朝 +Y），避免被背面剔除导致路面不可见
+      geo.setIndex([0, 2, 1, 1, 2, 3])
       return geo
     }
 
@@ -131,7 +132,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
 
       if (i < cl.length - 1) {
         const li = i * 2, ri = i * 2 + 1, nli = (i + 1) * 2, nri = (i + 1) * 2 + 1
-        idxArr.push(li, ri, nli, nli, ri, nri)
+        idxArr.push(li, nli, ri, ri, nli, nri)
       }
       if (i > 0) {
         accLen += Math.hypot(cl[i].x - cl[i - 1].x, cl[i].y - cl[i - 1].y)
