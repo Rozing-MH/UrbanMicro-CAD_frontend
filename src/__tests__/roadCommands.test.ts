@@ -1,11 +1,13 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { HistoryStack } from '@/commands/HistoryStack'
+import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import {
   BatchDeleteCommand,
   DeleteSegmentCommand,
   DrawRoadCommand,
   MoveNodeCommand,
   SetCrosswalkCommand,
+  SetCrossSectionCommand,
   SetLaneArrowCommand,
   SetLaneConnectorCommand,
   SetLaneRestrictionCommand,
@@ -14,6 +16,7 @@ import {
 } from '@/commands/roadCommands'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
+import { useSimulationStore } from '@/stores/simulationStore'
 import type {
   CrossSectionProfile,
   LaneArrow,
@@ -145,6 +148,57 @@ describe('road commands', () => {
   })
 
   describe('DeleteSegmentCommand', () => {
+    it('R06 removes orphan controls and OD, prunes surviving signal references, and restores both', async () => {
+      const { road, rules } = seedNetwork()
+      const sim = useSimulationStore()
+      road.addNode(makeNode('n3', 200))
+      road.addSegment({ ...makeSegment('s2', 'n2', 'n3'), centerLine: [{ x: 100, y: 0 }, { x: 200, y: 0 }] })
+      rules.addLaneConnector(makeConnector('out', 's1:lane:0', 's2:lane:0'))
+      rules.addLaneConnector(makeConnector('in', 's2:lane:1', 's1:lane:1'))
+      rules.addTurnRestriction({ nodeId:'n2', fromSegmentId:'s2', toSegmentId:'s1', restriction:'NO_LEFT' })
+      rules.setLaneRestriction(makeRestriction('s1:lane:1'))
+      rules.setLaneRestriction(makeRestriction('s2:lane:0', 30))
+      road.setLaneArrow(makeArrow('s1:lane:0', 'n2'))
+      road.setLaneArrow(makeArrow('s2:lane:1', 'n2'))
+      for (const nodeId of ['n1', 'n2']) {
+        rules.addCrosswalk({ id:nodeId, nodeId, position:'WEST', isActive:true })
+        road.updateNode(nodeId, { controlMode:'TRAFFIC_LIGHT' })
+        rules.addTrafficLight({
+          id:nodeId, nodeId, strategy:'ACTUATED', currentStepIndex:0, timeInCurrentStep:2,
+          sensors:[{id:'gone', laneId:'s1:lane:0', detectionZoneLength:5},
+            {id:'keep', laneId:'s2:lane:1', detectionZoneLength:4}],
+          steps:[{id:'phase', greenLanes:['s1:lane:0','s2:lane:1'], minGreenTime:5, maxGreenTime:10,
+            yellowTime:2, allRedTime:1, sensorBindings:[{sensorId:'gone', extensionSeconds:3},
+              {sensorId:'keep', extensionSeconds:2}]}],
+        })
+      }
+      const pairs = ['n1','n2'].map(fromNodeId => ({fromNodeId, toNodeId:'n3', volumePerHour:60}))
+      sim.setODMatrix({pairs})
+      const state = () => {
+        const {version, ...graph} = road.serialize()
+        return JSON.parse(JSON.stringify({graph, rules:rules.serialize(sim.odMatrix)}))
+      }
+      const before = state()
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      await stack.execute(new DeleteSegmentCommand('s1'), session)
+      expect([...rules.trafficLights.keys()]).toEqual(['n2'])
+      expect([...rules.crosswalks.keys()]).toEqual(['n2'])
+      expect(sim.odMatrix.pairs).toEqual([pairs[1]])
+      expect(rules.trafficLights.get('n2')).toMatchObject({
+        steps:[{greenLanes:['s2:lane:1'], sensorBindings:[{sensorId:'keep'}]}],
+        sensors:[{id:'keep', laneId:'s2:lane:1'}],
+      })
+      expect(rules.laneConnectors.size + rules.turnRestrictions.size).toBe(0)
+      expect([...rules.laneRestrictions.keys()]).toEqual(['s2:lane:0'])
+      expect([...road.laneArrows.values()]).toEqual([makeArrow('s2:lane:1','n2')])
+      const after = state()
+      await stack.undo(session)
+      expect(state()).toEqual(before)
+      await stack.redo(session)
+      expect(state()).toEqual(after)
+    })
+
     it('restores segment, lanes and lane rules on undo', () => {
       const { road, rules } = seedNetwork()
       rules.setLaneRestriction(makeRestriction('s1:lane:0', 50))
@@ -167,6 +221,130 @@ describe('road commands', () => {
   })
 
   describe('UpgradeSegmentCommand', () => {
+    it('D33 restores lane and arrow order across upgrade, downgrade and replay', async () => {
+      const { road } = seedNetwork(DEFAULT_PROFILE)
+      road.addNode(makeNode('n3', 200))
+      road.addSegment(makeSegment('s2', 'n2', 'n3'))
+      road.setLaneArrow(makeArrow('s1:lane:0', 'n2'))
+      road.setLaneArrow(makeArrow('s2:lane:0', 'n3'))
+      // 旧文件可交错存储不同路段，车道编号与数组位置相互独立。
+      const data = road.serialize()
+      const [a,b,c,d] = data.lanes
+      road.deserialize({ ...data, lanes: [b, c, a, d] })
+      const snapshot = () => {
+        const { lanes, laneArrows } = road.serialize()
+        return { lanes, laneArrows }
+      }
+      const initial = snapshot()
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      await stack.execute(new UpgradeSegmentCommand('s1', BUILT_IN_PROFILES[1]), session)
+      const wide = snapshot()
+      await stack.execute(new UpgradeSegmentCommand('s1', DEFAULT_PROFILE), session)
+      const narrow = snapshot()
+      await stack.undo(session)
+      expect(snapshot()).toEqual(wide)
+      await stack.undo(session)
+      expect(snapshot()).toEqual(initial)
+      await stack.redo(session)
+      expect(snapshot()).toEqual(wide)
+      await stack.redo(session)
+      expect(snapshot()).toEqual(narrow)
+    })
+
+    it('R05b keeps limits on cars in both directions across a bus arterial upgrade', async () => {
+      const { road, rules } = seedNetwork()
+      rules.setLaneRestriction(makeRestriction('s1:lane:0', 30))
+      rules.setLaneRestriction(makeRestriction('s1:lane:1', 45))
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      await stack.execute(new UpgradeSegmentCommand('s1', BUILT_IN_PROFILES[1]), session)
+      expect(road.getLanesBySegment('s1').map(l => rules.laneRestrictions.get(l.id)?.speedLimit))
+        .toEqual([undefined, 30, 45, undefined])
+    })
+
+    it('R05b rejects removal of a connected bus lane even if its index survives', async () => {
+      const { road, rules } = seedNetwork(BUILT_IN_PROFILES[1])
+      road.addNode(makeNode('n3', 200))
+      road.addSegment(makeSegment('s2', 'n2', 'n3'))
+      rules.addLaneConnector(makeConnector('c', 's1:lane:0', 's2:lane:0'))
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      const version = road.topologyVersion
+      await expect(stack.execute(new UpgradeSegmentCommand('s1', DEFAULT_PROFILE), session))
+        .rejects.toThrow(/#1.*连接器/)
+      expect(road.topologyVersion).toBe(version)
+      expect(stack.canUndo()).toBe(false)
+    })
+
+    it('R05b remaps arrows, signals, sensors and either connector endpoint without losing IDs', async () => {
+      const { road, rules } = seedNetwork()
+      road.addNode(makeNode('n3', 200))
+      road.addSegment({ ...makeSegment('s2', 'n2', 'n3'), centerLine: [{x:100,y:0}, {x:200,y:0}] })
+      const laneId = 's1:lane:0'
+      rules.addLaneConnector(makeConnector('out', laneId, 's2:lane:0'))
+      rules.addLaneConnector(makeConnector('in', 's2:lane:1', 's1:lane:1'))
+      road.setLaneArrow(makeArrow(laneId, 'n2'))
+      rules.addTurnRestriction({nodeId:'n2', fromSegmentId:'s1', toSegmentId:'s2', restriction:'NO_LEFT'})
+      rules.addTrafficLight({
+        id: 'tl', nodeId: 'n2', strategy: 'ACTUATED', currentStepIndex: 0, timeInCurrentStep: 0,
+        sensors: [{ id: 'det', laneId, detectionZoneLength: 5 }],
+        steps: [{ id: 'go', greenLanes: [laneId, 's2:lane:1'], minGreenTime: 10, maxGreenTime: 20,
+          yellowTime: 2, allRedTime: 1, sensorBindings: [{ sensorId: 'det', extensionSeconds: 5 }] }],
+      })
+      const before = rules.serialize()
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      await stack.execute(new UpgradeSegmentCommand('s1', BUILT_IN_PROFILES[1]), session)
+      const after = rules.serialize()
+      expect(road.laneArrows.get('n2:s1:lane:1')).toEqual(makeArrow('s1:lane:1', 'n2'))
+      expect(rules.laneConnectors.get('out')).toMatchObject({fromLaneId:'s1:lane:1', fromAnchor:{x:50,y:-2.5}})
+      expect(rules.laneConnectors.get('in')).toMatchObject({toLaneId:'s1:lane:2', toAnchor:{x:50,y:2.5}})
+      const light = rules.trafficLights.get('tl')!
+      expect(light.steps[0].greenLanes).toEqual(['s1:lane:1', 's2:lane:1'])
+      expect(light.sensors[0].laneId).toBe('s1:lane:1')
+      expect(after.ruleSets[0].turnRestrictions).toEqual(before.ruleSets[0].turnRestrictions)
+      await stack.execute(new UpgradeSegmentCommand('s1', DEFAULT_PROFILE), session)
+      expect(rules.laneConnectors.get('in')?.toLaneId).toBe('s1:lane:1')
+      expect(rules.laneConnectors.get('out')?.fromLaneId).toBe(laneId)
+      await stack.undo(session)
+      expect(rules.serialize()).toEqual(after)
+      await stack.undo(session)
+      expect(rules.serialize()).toEqual(before)
+      await stack.redo(session)
+      expect(rules.serialize()).toEqual(after)
+    })
+
+    it('R05b guards signal-only lanes and preserves an existing redo branch', async () => {
+      const { road, rules } = seedNetwork(BUILT_IN_PROFILES[1])
+      rules.addTrafficLight({
+        id:'tl', nodeId:'n1', strategy:'ACTUATED', currentStepIndex:0, timeInCurrentStep:0,
+        sensors:[{id:'det', laneId:'s1:lane:3', detectionZoneLength:5}],
+        steps:[{id:'go', greenLanes:['s1:lane:3'], minGreenTime:10, maxGreenTime:20,
+          yellowTime:2, allRedTime:1, sensorBindings:[]}],
+      })
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      await stack.execute(new SetLaneRestrictionCommand(makeRestriction('s1:lane:1')), session)
+      await stack.undo(session)
+      const before = road.serialize()
+      const lights = rules.serialize()
+      await expect(stack.execute(new SetCrossSectionCommand('s1', DEFAULT_PROFILE), session))
+        .rejects.toThrow(/#4.*绿灯相位.*传感器/)
+      expect(road.serialize()).toEqual(before)
+      expect(rules.serialize()).toEqual(lights)
+      await stack.redo(session)
+      expect(rules.laneRestrictions.has('s1:lane:1')).toBe(true)
+    })
+
+    it('R05b respects explicit deletions among identical lanes in the editor', () => {
+      const base = makeProfile(3)
+      const { rules } = seedNetwork(base)
+      rules.setLaneRestriction(makeRestriction('s1:lane:1'))
+      const reduced = { ...makeProfile(2), lanes: [base.lanes[0], base.lanes[2]] }
+      expect(() => new SetCrossSectionCommand('s1', reduced, undefined, true).execute()).toThrow(/#2.*车道限制/)
+    })
+
     it('applies the new profile and restores the old lanes on undo', () => {
       const { road } = seedNetwork()
 
@@ -215,6 +393,92 @@ describe('road commands', () => {
   })
 
   describe('BatchDeleteCommand', () => {
+    it('R06 counts overlapping targets and a shared connector once and preserves unrelated nodes', () => {
+      const { road, rules } = seedNetwork()
+      road.addNode(makeNode('n3', 200))
+      road.addNode(makeNode('isolated', 400))
+      road.addSegment(makeSegment('s2', 'n2', 'n3'))
+      rules.addLaneConnector(makeConnector('link', 's1:lane:0', 's2:lane:0'))
+      const before = road.serialize()
+      const command = new BatchDeleteCommand(['s1', 's1'], ['n2', 'n2'])
+      expect(command.preview()).toMatchObject({segments:2, connected:1, nodes:3, lanes:4, connectors:1})
+      expect(road.serialize()).toEqual(before)
+      command.execute()
+      expect([...road.nodes.keys()]).toEqual(['isolated'])
+      expect(rules.laneConnectors.size).toBe(0)
+      command.undo()
+      expect(road.serialize()).toEqual({...before, version:before.version + 2})
+      expect([...rules.laneConnectors.keys()]).toEqual(['link'])
+    })
+
+    it('R06 prevents a stale confirmation from removing newly added rules or OD', async () => {
+      const { road, rules } = seedNetwork()
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      const command = new DeleteSegmentCommand('s1')
+      command.preview()
+      rules.setLaneRestriction(makeRestriction('s1:lane:0'))
+      await expect(stack.execute(command, session)).rejects.toThrow(/重新确认/)
+      expect(command.preview().restrictions).toBe(1)
+      const sim = useSimulationStore()
+      sim.setODMatrix({pairs:[{fromNodeId:'n1', toNodeId:'n2', volumePerHour:60}]})
+      await expect(stack.execute(command, session)).rejects.toThrow(/重新确认/)
+      expect(road.segments.has('s1')).toBe(true)
+      expect(sim.odMatrix.pairs).toHaveLength(1)
+      expect(rules.laneRestrictions.size).toBe(1)
+      expect(stack.canUndo()).toBe(false)
+    })
+
+    it('R06 drops empty phases, tracks the active phase by ID and resets exhausted control', () => {
+      const { road, rules } = seedNetwork()
+      road.addNode(makeNode('n3', 200))
+      road.addNode(makeNode('n4', 300))
+      road.addSegment(makeSegment('s2', 'n2', 'n3'))
+      road.addSegment(makeSegment('s3', 'n2', 'n4'))
+      road.updateNode('n2', {controlMode:'TRAFFIC_LIGHT'})
+      rules.addTrafficLight({
+        id:'light', nodeId:'n2', strategy:'FIXED', sensors:[], currentStepIndex:1, timeInCurrentStep:3,
+        steps:['s1:lane:0','s2:lane:1'].map(id => ({
+          id, greenLanes:[id], minGreenTime:10, maxGreenTime:20, yellowTime:2, allRedTime:1, sensorBindings:[],
+        })),
+      })
+      const first = new DeleteSegmentCommand('s1')
+      first.execute()
+      expect(rules.trafficLights.get('light')).toMatchObject({
+        currentStepIndex:0, timeInCurrentStep:3, steps:[{greenLanes:['s2:lane:1']}],
+      })
+      const second = new DeleteSegmentCommand('s2')
+      expect(second.preview().lights).toBe(1)
+      second.execute()
+      expect(rules.trafficLights.size).toBe(0)
+      expect(road.getNode('n2')?.controlMode).toBe('NONE')
+      second.undo()
+      first.undo()
+      expect(road.getNode('n2')?.controlMode).toBe('TRAFFIC_LIGHT')
+      expect(rules.trafficLights.get('light')?.currentStepIndex).toBe(1)
+      expect(rules.trafficLights.get('light')?.steps).toHaveLength(2)
+    })
+
+    it('R06 rejects a node with an unrelated incident segment instead of deleting that road', () => {
+      const { road } = seedNetwork()
+      road.addNode({ ...makeNode('corrupt', 300), connectedSegmentIds:['s1'] })
+      const before = road.serialize()
+      expect(() => new BatchDeleteCommand([], ['corrupt']).execute()).toThrow(/连接/)
+      expect(road.serialize()).toEqual(before)
+    })
+
+    it('R06 rejects a stale batch as a whole and preserves redo', async () => {
+      const { road } = seedNetwork()
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      await stack.execute(new DeleteSegmentCommand('s1'), session)
+      await stack.undo(session)
+      const original = road.serialize()
+      await expect(stack.execute(new BatchDeleteCommand(['s1','gone']), session)).rejects.toThrow(/不存在/)
+      expect(road.serialize()).toEqual(original)
+      expect(stack.canRedo()).toBe(true)
+    })
+
     it('deletes every segment and restores all of them on undo', () => {
       const road = useRoadNetworkStore()
       road.addNode(makeNode('n1', 0))

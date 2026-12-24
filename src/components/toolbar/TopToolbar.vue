@@ -1,123 +1,129 @@
 <template>
   <div class="top-toolbar">
-    <div class="toolbar-section brand">
-      <div class="logo"><MapIcon :size="18" /> UrbanMicro-CAD</div>
-      <div v-if="project.currentProject" class="project-name">
-        {{ project.currentProject.name }}
-        <span v-if="project.isDirty" class="dirty-dot" title="未保存修改">●</span>
+    <div class="toolbar-row">
+      <div class="toolbar-section brand">
+        <div class="logo"><MapIcon :size="18" /> UrbanMicro-CAD</div>
+        <div v-if="project.currentProject" class="project-name">
+          {{ project.currentProject.name }}
+          <span v-if="project.isDirty" class="dirty-dot" title="未保存修改">●</span>
+        </div>
       </div>
-    </div>
 
-    <div class="toolbar-section tools">
-      <button
-        v-for="tool in toolList"
-        :key="tool.id"
-        class="tool-btn"
-        :class="{ active: editor.activeTool === tool.id }"
-        :title="tool.title"
-        @click="editor.setActiveTool(tool.id)"
-      >
-        <component :is="tool.icon" :size="16" class="tool-icon" />
-        <span class="label">{{ tool.label }}</span>
-      </button>
-    </div>
-
-    <div class="toolbar-section history">
-      <button class="icon-btn" :disabled="!editor.canUndo" title="撤销 (Ctrl+Z)" @click="onUndo">
-        <Undo2Icon :size="16" />
-      </button>
-      <button class="icon-btn" :disabled="!editor.canRedo" title="重做 (Ctrl+Y)" @click="onRedo">
-        <Redo2Icon :size="16" />
-      </button>
-    </div>
-
-    <div class="toolbar-section snap">
-      <label class="snap-toggle" title="网格吸附 (F5)">
-        <input type="checkbox" :checked="editor.snapToGrid" @change="editor.toggleSnap()" />
-        网格吸附
-      </label>
-      <label class="snap-toggle" title="道路吸附 (F6)">
-        <input type="checkbox" :checked="editor.snapToRoad" @change="editor.toggleRoadSnap()" />
-        道路吸附
-      </label>
-      <label class="snap-toggle" title="显示网格 (F7)">
-        <input type="checkbox" :checked="editor.showGrid" @change="editor.toggleGrid()" />
-        显示网格
-      </label>
-      <label class="snap-toggle" title="连续绘制 (Q)">
-        <input type="checkbox" :checked="editor.continuousDrawing" @change="editor.toggleContinuousDrawing()" />
-        连续绘制 (Q)
-      </label>
-      <div v-if="editor.activeTool === 'ROAD_DRAW'" class="draw-mode-group">
+      <div class="toolbar-section tools">
         <button
-          v-for="m in drawModes"
-          :key="m.id"
-          class="draw-mode-btn"
-          :class="{ active: roadStore.drawingContext.mode === m.id }"
-          :title="m.title"
-          @click="roadStore.setDrawingMode(m.id)"
-        >{{ m.label }}</button>
-      </div>
-      <div v-if="editor.activeTool === 'NODE_ADJUST'" class="draw-mode-group">
-        <button
-          v-for="m in gizmoModes"
-          :key="m.id"
-          class="draw-mode-btn"
-          :class="{ active: nodeAdjustStore.gizmoMode === m.id }"
-          :title="m.title"
-          @click="nodeAdjustStore.setGizmoMode(m.id)"
+          v-for="tool in toolList"
+          :key="tool.id"
+          class="tool-btn"
+          :class="{ active: editor.activeTool === tool.id }"
+          :title="tool.title"
+          :aria-label="tool.label"
+          @click="editor.setActiveTool(tool.id)"
         >
-          <component :is="m.icon" :size="13" />
-          {{ m.label }}
+          <component :is="tool.icon" :size="16" class="tool-icon" />
+          <span class="label">{{ tool.label }}</span>
+        </button>
+      </div>
+
+      <div class="toolbar-section history">
+        <button class="icon-btn" :disabled="!editor.canUndo" title="撤销 (Ctrl+Z)" @click="onUndo">
+          <Undo2Icon :size="16" />
+        </button>
+        <button class="icon-btn" :disabled="!editor.canRedo" title="重做 (Ctrl+Y)" @click="onRedo">
+          <Redo2Icon :size="16" />
         </button>
       </div>
     </div>
+    <div class="toolbar-row">
+      <div class="toolbar-section snap">
+        <label class="snap-toggle" title="网格吸附 (F5)">
+          <input type="checkbox" :checked="editor.snapToGrid" @change="editor.toggleSnap()" />
+          网格吸附
+        </label>
+        <label class="snap-toggle" title="道路吸附 (F6)">
+          <input type="checkbox" :checked="editor.snapToRoad" @change="editor.toggleRoadSnap()" />
+          道路吸附
+        </label>
+        <label class="snap-toggle" title="显示网格 (F7)">
+          <input type="checkbox" :checked="editor.showGrid" @change="editor.toggleGrid()" />
+          显示网格
+        </label>
+        <label class="snap-toggle" title="连续绘制 (Q)">
+          <input type="checkbox" :checked="editor.continuousDrawing" @change="editor.toggleContinuousDrawing()" />
+          连续绘制 (Q)
+        </label>
+        <div v-if="editor.activeTool === 'ROAD_DRAW'" class="draw-mode-group">
+          <button
+            v-for="m in drawModes"
+            :key="m.id"
+            class="draw-mode-btn"
+            :class="{ active: roadStore.drawingContext.mode === m.id }"
+            :title="m.title"
+            @click="roadStore.setDrawingMode(m.id)"
+          >{{ m.label }}</button>
+        </div>
+        <div v-if="editor.activeTool === 'NODE_ADJUST'" class="draw-mode-group">
+          <button
+            v-for="m in gizmoModes"
+            :key="m.id"
+            class="draw-mode-btn"
+            :class="{ active: nodeAdjustStore.gizmoMode === m.id }"
+            :title="m.title"
+            @click="nodeAdjustStore.setGizmoMode(m.id)"
+          >
+            <component :is="m.icon" :size="13" />
+            {{ m.label }}
+          </button>
+        </div>
+      </div>
 
-    <div class="toolbar-section view-mode">
-      <button
-        v-for="mode in viewModes"
-        :key="mode.id"
-        class="mode-btn"
-        :class="{ active: editor.viewMode === mode.id }"
-        @click="editor.setViewMode(mode.id)"
-      >
-        <component :is="mode.icon" :size="14" />
-        {{ mode.label }}
-      </button>
-    </div>
+      <div class="toolbar-section view-mode">
+        <button
+          v-for="mode in viewModes"
+          :key="mode.id"
+          class="mode-btn"
+          :class="{ active: editor.viewMode === mode.id }"
+          @click="editor.setViewMode(mode.id)"
+        >
+          <component :is="mode.icon" :size="14" />
+          {{ mode.label }}
+        </button>
+      </div>
 
-    <div class="toolbar-section actions">
-      <button class="action-btn validate-btn" title="检查规则" @click="onValidateRules">
-        <ShieldCheckIcon :size="14" /> 检查规则
-      </button>
-      <button class="action-btn" :disabled="saving" title="保存项目 (Ctrl+S)" @click="onSave">
-        <SaveIcon :size="14" />
-        {{ saving ? '保存中…' : '保存' }}
-      </button>
-      <button class="action-btn secondary" title="历史版本" @click="showSnapshotDialog = true">
-        <HistoryIcon :size="14" /> 历史版本
-      </button>
-      <button class="action-btn secondary" title="导入工程" @click="onImport">
-        <UploadIcon :size="14" /> 导入
-      </button>
-      <button class="action-btn secondary" title="导出工程" @click="onExport">
-        <DownloadIcon :size="14" /> 导出
-      </button>
-      <button class="action-btn" title="退出编辑器" @click="onExit">
-        <LogOutIcon :size="14" /> 退出
-      </button>
+      <div class="toolbar-section actions">
+        <button class="action-btn validate-btn" title="检查规则" @click="onValidateRules">
+          <ShieldCheckIcon :size="14" /> 检查规则
+        </button>
+        <button class="action-btn" :disabled="project.isSaving || !project.currentProject" title="保存项目 (Ctrl+S)" @click="emit('save')">
+          <SaveIcon :size="14" />
+          {{ project.isSaving ? '保存中…' : '保存' }}
+        </button>
+        <button class="action-btn secondary" :disabled="project.isSaving || !project.currentProject" title="另存为" @click="emit('saveAs')">
+          <CopyIcon :size="14" /> 另存为
+        </button>
+        <button class="action-btn secondary" title="历史版本" @click="showSnapshotDialog = true">
+          <HistoryIcon :size="14" /> 历史版本
+        </button>
+        <button class="action-btn secondary" title="导入工程" @click="onImport">
+          <UploadIcon :size="14" /> 导入
+        </button>
+        <button class="action-btn secondary" title="导出工程" @click="onExport">
+          <DownloadIcon :size="14" /> 导出
+        </button>
+        <button class="action-btn" title="退出编辑器" @click="onExit">
+          <LogOutIcon :size="14" /> 退出
+        </button>
+      </div>
     </div>
 
     <SnapshotListDialog
       :visible="showSnapshotDialog"
       @close="showSnapshotDialog = false"
-      @rolled-back="showSnapshotDialog = false"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, type Component } from 'vue'
+import { ref, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   MapIcon,
@@ -146,6 +152,7 @@ import {
   BarChart3Icon,
   ShieldCheckIcon,
   SaveIcon,
+  CopyIcon,
   HistoryIcon,
   UploadIcon,
   DownloadIcon,
@@ -155,10 +162,7 @@ import { useEditorStateStore, type ToolMode, type ViewMode } from '@/stores/edit
 import { useNodeAdjustmentStore, type GizmoMode } from '@/stores/nodeAdjustmentStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
-import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
-import { useSimulationStore } from '@/stores/simulationStore'
 import { historyStack } from '@/commands/HistoryStack'
-import { projectApi } from '@/api/projectApi'
 import { useRuleValidation } from '@/composables/useRuleValidation'
 import SnapshotListDialog from '@/components/panels/SnapshotListDialog.vue'
 
@@ -166,12 +170,10 @@ const router = useRouter()
 const editor = useEditorStateStore()
 const project = useProjectStore()
 const roadStore = useRoadNetworkStore()
-const ruleStore = useTrafficRuleStore()
-const simStore = useSimulationStore()
 const nodeAdjustStore = useNodeAdjustmentStore()
 const { runValidation } = useRuleValidation()
 
-const saving = ref(false)
+const emit = defineEmits<{ save: []; saveAs: [] }>()
 const showSnapshotDialog = ref(false)
 
 interface ToolDef { id: ToolMode; icon: Component; label: string; title: string }
@@ -204,7 +206,7 @@ interface DrawModeDef { id: 'STRAIGHT' | 'CURVE' | 'FREE'; label: string; title:
 const drawModes: DrawModeDef[] = [
   { id: 'STRAIGHT', label: '直线', title: '直线绘路 (C 切换)' },
   { id: 'CURVE', label: '曲线', title: '二次贝塞尔曲线绘路 (C 切换)' },
-  { id: 'FREE', label: '自由', title: '自由绘路（无角度约束）(C 切换)' },
+  { id: 'FREE', label: '自由', title: '按住左键自由手绘 (C 切换)' },
 ]
 
 interface GizmoModeDef { id: GizmoMode; icon: Component; label: string; title: string }
@@ -234,14 +236,6 @@ async function onRedo(): Promise<void> {
   }
 }
 
-const topology = computed(() => ({
-  nodes: Array.from(roadStore.nodes.values()),
-  segments: Array.from(roadStore.segments.values()),
-  lanes: Array.from(roadStore.lanes.values()),
-  laneArrows: Array.from(roadStore.laneArrows.values()),
-  halfEdges: Array.from(roadStore.halfEdges.values()),
-  version: roadStore.topologyVersion,
-}))
 
 function onValidateRules(): void {
   const result = runValidation()
@@ -258,24 +252,6 @@ function onValidateRules(): void {
   }
 }
 
-async function onSave(): Promise<void> {
-  if (!project.currentProject || saving.value) return
-  saving.value = true
-  try {
-    await projectApi.save(project.currentProject.id, {
-      meta: project.currentProject,
-      topology: topology.value,
-      rules: ruleStore.serialize(simStore.odMatrix, simStore.vehicleMix),
-      odMatrix: simStore.odMatrix,
-    })
-    project.markSaved()
-    editor.showNotification({ type: 'success', message: '项目已保存', durationMs: 2500 })
-  } catch (err) {
-    editor.setError(err instanceof Error ? err.message : '保存失败')
-  } finally {
-    saving.value = false
-  }
-}
 
 function onExport(): void {
   if (!project.currentProject) return
@@ -301,56 +277,59 @@ function onExport(): void {
 function onImport(): void {
   if (!project.currentProject) return
   if (project.isDirty && !confirm('导入将覆盖当前所有数据，未保存的修改将丢失。确认继续？')) return
+  const target = project.currentProject
+  const revision = project.editRevision
   const input = document.createElement('input')
   input.type = 'file'
   input.accept = '.json'
-  input.onchange = () => {
+  input.onchange = async () => {
     const file = input.files?.[0]
     if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      try {
-        const jsonStr = reader.result as string
-        project.importFromJson(jsonStr)
-        editor.showNotification({ type: 'success', message: '已导入工程数据', durationMs: 3000 })
-      } catch (err) {
-        editor.setError(err instanceof Error ? err.message : '导入失败：文件格式无效')
+    try {
+      const json = await file.text()
+      if (target !== project.currentProject) return
+      if (revision !== project.editRevision) {
+        editor.setError('读取期间工程已修改，请重新导入')
+        return
       }
+      project.importFromJson(json)
+      editor.showNotification({ type: 'success', message: '已导入工程数据', durationMs: 3000 })
+    } catch (err) {
+      if (target === project.currentProject) editor.setError(err instanceof Error ? err.message : '读取文件失败')
     }
-    reader.onerror = () => {
-      editor.setError('读取文件失败')
-    }
-    reader.readAsText(file)
-    document.body.removeChild(input)
   }
-  document.body.appendChild(input)
   input.click()
 }
 
 function onExit(): void {
-  if (project.isDirty) {
-    if (!confirm('当前项目有未保存的修改，确认退出？')) return
-  }
   void router.push('/dashboard')
 }
 </script>
 
 <style scoped>
 .top-toolbar {
-  display: flex;
-  align-items: center;
-  height: 48px;
-  padding: 0 12px;
+  flex: none;
   background: linear-gradient(180deg, #2a2f3a 0%, #232831 100%);
   border-bottom: 1px solid #14171c;
   color: #d8dde6;
-  gap: 16px;
   user-select: none;
 }
-.toolbar-section { display: flex; align-items: center; gap: 6px; }
+.toolbar-row {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 6px 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+.toolbar-row + .toolbar-row { background: #202631; border-top: 1px solid #343c4b; }
+.toolbar-section { display: flex; flex: none; align-items: center; gap: 6px; }
+.history { margin-left: auto; }
+.snap { gap: 12px; }
 .toolbar-section + .toolbar-section { border-left: 1px solid #383e4a; padding-left: 12px; }
 .brand .logo { display: flex; align-items: center; gap: 6px; font-weight: 700; letter-spacing: 0.5px; color: #6cb6ff; }
-.project-name { margin-left: 12px; font-size: 13px; color: #aab2bf; }
+.project-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; margin-left: 6px; font-size: 13px; color: #aab2bf; }
 .dirty-dot { color: #e3a857; margin-left: 4px; font-size: 10px; }
 .tool-btn {
   display: flex; align-items: center; gap: 4px;
@@ -371,10 +350,10 @@ function onExit(): void {
 .icon-btn:hover:not(:disabled) { background: #313847; }
 .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .snap-toggle { display: flex; align-items: center; gap: 4px; font-size: 12px; color: #aab2bf; cursor: pointer; }
-.draw-mode-group { display: flex; gap: 0; }
+.draw-mode-group { display: flex; order: -1; }
 .draw-mode-btn {
   display: flex; align-items: center; gap: 3px;
-  padding: 3px 8px; font-size: 11px;
+  padding: 5px 12px; font-size: 12px;
   background: #1d2129; border: 1px solid #383e4a;
   color: #aab2bf; cursor: pointer;
 }
@@ -403,4 +382,16 @@ function onExit(): void {
 .validate-btn { background: #3a6e45; }
 .validate-btn:hover { background: #468352; }
 .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+@media (max-width: 1600px) {
+  .toolbar-row { gap: 8px; padding-inline: 8px; }
+  .toolbar-section + .toolbar-section { padding-left: 8px; }
+  .tools { gap: 2px; }
+  .tool-btn { padding-inline: 5px; }
+  .mode-btn, .action-btn, .draw-mode-btn { padding-inline: 8px; }
+  .action-btn + .action-btn { margin-left: 0; }
+  .project-name { max-width: 84px; }
+}
+@media (max-width: 1200px) {
+  .tools .tool-btn:not(.active) .label { display: none; }
+}
 </style>

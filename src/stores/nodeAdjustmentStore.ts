@@ -138,6 +138,11 @@ export const useNodeAdjustmentStore = defineStore('nodeAdjustment', () => {
     tangentHandleCache.value.clear()
   }
 
+  function invalidateNodes(ids: Set<string>): void {
+    for (const id of ids) tangentHandleCache.value.delete(id)
+    if (activeNodeId.value && ids.has(activeNodeId.value)) deactivateNode()
+  }
+
   return {
     activeNodeId,
     gizmoMode,
@@ -152,5 +157,6 @@ export const useNodeAdjustmentStore = defineStore('nodeAdjustment', () => {
     getTangentHandles,
     commitTangentHandlesToNode,
     clearTangentHandles,
+    invalidateNodes,
   }
 })

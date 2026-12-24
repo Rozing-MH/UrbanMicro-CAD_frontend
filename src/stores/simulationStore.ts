@@ -82,6 +82,9 @@ export const useSimulationStore = defineStore('simulation', () => {
   let vehicleView: Float32Array | null = null
   let worker: Remote<SimulationWorkerApi> | null = null
   let lastTickAt = 0
+  let initializedInput: string | null = null
+  // 工程替换或重置后，旧 Worker 调用不得重新启动仿真或写入上一场景的帧。
+  let generation = 0
 
   const isRunning = computed(() => state.value === 'RUNNING')
   const progress = computed(() =>
@@ -117,29 +120,37 @@ export const useSimulationStore = defineStore('simulation', () => {
   }
 
   async function start(topology: TopologyData, rules: RuleData): Promise<void> {
+    if (state.value === 'RUNNING') return
+    const session = ++generation
     if (!sharedBuffer) initSharedBuffer()
     if (!sharedBuffer) return
-    worker = getSimulationWorker()
     try {
-      await withTimeout(
-        worker.init(
-          topology,
-          rules,
-          odMatrix.value,
-          idmParams.value,
-          mobilParams.value,
-          vehicleMix.value,
-          sharedBuffer as SharedArrayBuffer,
-        ),
-        WORKER_RPC_TIMEOUT,
-        'init',
+      const current = getSimulationWorker()
+      // Pinia 嵌套代理不能 postMessage。只打包 JSON 领域数据，排除渲染缓存和共享缓冲区。
+      const input = JSON.stringify(
+        { topology, rules, od: odMatrix.value, idm: idmParams.value, mobil: mobilParams.value, mix: vehicleMix.value },
+        (key, value) => key === 'meshData' ? undefined : value,
       )
+      const resume = state.value === 'PAUSED' && current === worker && initializedInput === input
+      worker = current
+      if (!resume) {
+        clearPlayback()
+        const data = JSON.parse(input)
+        await withTimeout(
+          worker.init(data.topology, data.rules, data.od, data.idm, data.mobil, data.mix, sharedBuffer),
+          WORKER_RPC_TIMEOUT, 'init',
+        )
+        if (session !== generation) return
+        initializedInput = input
+      }
       await withTimeout(worker.start(), WORKER_RPC_TIMEOUT, 'start')
+      if (session !== generation) return
       state.value = 'RUNNING'
       lastTickAt = performance.now()
       storeEventBus.emit('simulation:started', {})
       storeEventBus.emit('simulation:state-changed', { running: true })
     } catch (err) {
+      if (session !== generation) return
       // Roll back to IDLE on init/start failure
       state.value = 'IDLE'
       storeEventBus.emit('simulation:state-changed', { running: false })
@@ -148,12 +159,15 @@ export const useSimulationStore = defineStore('simulation', () => {
   }
 
   async function pause(): Promise<void> {
+    const session = generation
     try {
       await withTimeout(worker?.pause() ?? Promise.resolve(), WORKER_RPC_TIMEOUT, 'pause')
+      if (session !== generation) return
       state.value = 'PAUSED'
       storeEventBus.emit('simulation:paused', {})
       storeEventBus.emit('simulation:state-changed', { running: false })
     } catch (err) {
+      if (session !== generation) return
       // On pause failure, still set state to PAUSED to prevent runaway simulation
       state.value = 'PAUSED'
       storeEventBus.emit('simulation:state-changed', { running: false })
@@ -163,10 +177,16 @@ export const useSimulationStore = defineStore('simulation', () => {
 
   async function tick(now = performance.now()): Promise<SimulationFrame | null> {
     if (state.value !== 'RUNNING' || !worker) return null
+    const session = generation
     const dt = Math.min(0.1, Math.max(0.001, ((now - lastTickAt) / 1000) * timeScale.value))
     lastTickAt = now
     try {
       const frame = await withTimeout(worker.tick(dt), WORKER_RPC_TIMEOUT, 'tick')
+      if (session !== generation || state.value !== 'RUNNING') return null
+      if (frame.vehicleData && vehicleView) {
+        vehicleView.set(frame.vehicleData)
+        vehicleView.fill(0, frame.vehicleData.length)
+      }
       currentTime.value = frame.time
       vehicleCount.value = frame.vehicleCount
       stats.value = frame.stats
@@ -177,6 +197,7 @@ export const useSimulationStore = defineStore('simulation', () => {
       storeEventBus.emit('simulation:frame-updated', { frameData: frame })
       return frame
     } catch (err) {
+      if (session !== generation) return null
       // On tick failure, pause the simulation to prevent cascading errors
       state.value = 'PAUSED'
       storeEventBus.emit('simulation:state-changed', { running: false })
@@ -185,12 +206,14 @@ export const useSimulationStore = defineStore('simulation', () => {
   }
 
   async function stop(): Promise<void> {
+    const session = ++generation
     try {
       await withTimeout(worker?.reset() ?? Promise.resolve(), WORKER_RPC_TIMEOUT, 'reset')
     } catch {
       // Swallow stop errors — we're resetting anyway
     }
-    reset()
+    if (session !== generation) return
+    clearPlayback()
     storeEventBus.emit('simulation:stopped', {})
     storeEventBus.emit('simulation:state-changed', { running: false })
   }
@@ -252,6 +275,12 @@ export const useSimulationStore = defineStore('simulation', () => {
   }
 
   function reset(): void {
+    generation++
+    clearPlayback()
+  }
+
+  function clearPlayback(): void {
+    initializedInput = null
     state.value = 'IDLE'
     currentTime.value = 0
     vehicleCount.value = 0

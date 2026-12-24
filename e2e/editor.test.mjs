@@ -1,0 +1,1655 @@
+import { bridge10, reachable } from './g01-checks.mjs'
+import { checkRenderedPaths } from './render-checks.mjs'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { after, before, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+import { createServer } from 'vite'
+
+// Mount the actual editor in a memory router. All /api requests stay in this test.
+const entry = `
+import {createApp} from 'vue'
+import {createPinia} from 'pinia'
+import {createRouter,createMemoryHistory} from 'vue-router'
+import App from '/src/App.vue'
+import Editor from '/src/views/EditorView.vue'
+import '/src/styles/index.css'
+import {useRoadNetworkStore} from '/src/stores/roadNetworkStore.ts'
+import {useSimulationStore} from '/src/stores/simulationStore.ts'
+import {useTrafficRuleStore} from '/src/stores/trafficRuleStore.ts'
+import {useEditorStateStore} from '/src/stores/editorStateStore.ts'
+import {useProjectStore} from '/src/stores/projectStore.ts'
+import {InstancedMesh,Scene,Vector3} from 'three'
+Scene.prototype.onBeforeRender = function (_, scene, camera) {
+  window.world = scene
+  window.project = (x,y,z=0) => {
+    const p = new Vector3(x,z,y).project(camera)
+    const rect = document.querySelector('canvas').getBoundingClientRect()
+    return [rect.x+(1+p.x)*rect.width/2, rect.y+(1-p.y)*rect.height/2]
+  }
+}
+// Observe the actual transform submitted to Three, including cleared instances on reset.
+const setMatrix = InstancedMesh.prototype.setMatrixAt
+InstancedMesh.prototype.setMatrixAt = function (index, matrix) {
+  if (index === 0 && this.geometry.type === 'BoxGeometry') {
+    window.carMesh = this
+    window.carX = matrix.elements[12]
+  }
+  return setMatrix.call(this, index, matrix)
+}
+const router=createRouter({history:createMemoryHistory(),routes:[
+  {path:'/:projectId',component:Editor}, {path:'/dashboard',component:{render:()=> '工作台'}},
+]})
+await router.push('/sample')
+createApp(App).use(createPinia()).use(router).mount('#app')
+window.navigate = path => router.push(path)
+window.road=useRoadNetworkStore()
+window.sim=useSimulationStore()
+window.rules=useTrafficRuleStore()
+window.editor=useEditorStateStore()
+window.projectStore=useProjectStore()
+`
+
+let server, browser
+before(async () => {
+  server = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    cacheDir: 'e2e/.cache/vite',
+    server: { host: '127.0.0.1', port: 0, hmr: false, watch: null, proxy: {} },
+    plugins: [{
+      name: 'editor-fixture',
+      resolveId(id) { if (id === '/fixture.js') return id },
+      load(id) { if (id === '/fixture.js') return entry },
+    }],
+  })
+  await server.listen()
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome' })
+})
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+async function openEditor(t, isolated = true, empty = false) {
+  const page = await browser.newPage({ viewport: { width: 1510, height: 910 } })
+  t.after(() => page.close())
+  page.setDefaultTimeout(12000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const saves = []
+  const templates = []
+  let project = {
+    id: 'sample', name: 'sample',
+    topologyData: { version: 1, nodes: [], lanes: [], segments: [], halfEdges: [], laneArrows: [] },
+    ruleData: { ruleSets: [], odConfig: { pairs: [], vehicleMix: { ratios: [{ type: 'CAR', ratio: 1 }] } } },
+  }
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (url.pathname === '/api/templates') {
+      if (req.method() === 'POST') {
+        const {name, profile} = req.postDataJSON()
+        const template = {id: String(templates.length), name, category: 'CUSTOM', snapshotData: {profile}}
+        templates.push(template)
+        return route.fulfill({json: {code: 200, data: {...template, profile}}})
+      }
+      const category = url.searchParams.get('category')
+      return route.fulfill({json: {code: 200, data: templates.filter(t => !category || t.category === category)}})
+    }
+    if (req.method() === 'PUT') {
+      assert.equal(new URL(req.url()).pathname, '/api/projects/sample/snapshot')
+      project = { ...project, ...req.postDataJSON() }
+      saves.push(project)
+    }
+    return route.fulfill({ json: { code: 200, data: req.url().includes('/projects/') ? project : [] } })
+  })
+  const headers = isolated ? {
+    'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp',
+  } : {}
+  await page.route('**/fixture.html', route => route.fulfill({
+    contentType: 'text/html', headers,
+    body: '<div id="app"></div><script type="module" src="/fixture.js"></script>',
+  }))
+  await page.goto(server.resolvedUrls.local[0] + 'fixture.html')
+  await page.waitForFunction(() => window.road && document.querySelector('canvas'))
+  const rect = await page.locator('canvas').first().boundingBox()
+  const click = async (x, y) => {
+    const px = rect.x + rect.width * x
+    const py = rect.y + rect.height * y
+    await page.mouse.move(px, py, { steps: 3 })
+    await page.mouse.click(px, py)
+  }
+  const segments = n => page.waitForFunction(count => road.segments.size === count, n)
+  await page.keyboard.press('d')
+  if (empty) return {page, click, segments, errors, rect}
+  await click(.27, .5)
+  await click(.73, .5)
+  await segments(1)
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => {
+    const [fromNodeId, toNodeId] = road.nodes.keys()
+    sim.setODMatrix({ pairs: [{ fromNodeId, toNodeId, volumePerHour: 600 }] })
+  })
+  return { page, click, segments, saves, errors }
+}
+
+async function drawingFixture(t) {
+  const {page, segments, errors} = await openEditor(t, true, true)
+  await page.waitForFunction(() => window.project)
+  const at = (x, y) => page.evaluate(([x,y]) => window.project(x, y,
+    editor.activeTool === 'ROAD_DRAW' ? road.drawingContext.endElevation : 0), [x,y])
+  const move = async (x, y) => page.mouse.move(...await at(x, y))
+  const click = async (x, y, button = 'left') => {
+    const point = await at(x, y)
+    await page.mouse.move(...point)
+    await page.mouse.click(...point, {button})
+  }
+  const key = k => page.keyboard.press(k)
+  const state = () => page.evaluate(() => road.drawingContext.state)
+  const end = () => page.evaluate(() => road.drawingContext.previewEndPoint)
+  const snap = () => page.locator('.hud-snap').innerText()
+  return { page, at, move, click, segments, errors, key, state, end, snap }
+}
+
+test('R01: continue, cancel, drag, Q and input cleanup', async t => {
+  const {page, click, move, segments, key, state, errors} = await drawingFixture(t)
+  await click(-80, 0)
+  await click(0, 0)
+  await segments(1)
+  await click(0, 60)
+  await segments(2)
+  assert.equal(await page.evaluate(() => road.nodes.size), 3)
+  await key('Escape')
+  assert.equal(await state(), 'IDLE')
+  await key('q')
+  assert.equal(await page.evaluate(() => editor.continuousDrawing), false)
+  await click(-70, -30)
+  await click(40, -30)
+  await segments(3)
+  assert.equal(await state(), 'IDLE')
+  await move(65, 10)
+  await page.mouse.down()
+  await move(75, 30)
+  await move(65, 10)
+  await page.mouse.up()
+  assert.equal(await state(), 'IDLE')
+  await click(60, 5)
+  await move(72, 40)
+  await click(72, 40, 'right')
+  assert.equal(await state(), 'IDLE')
+  await click(72, 40, 'right')
+  assert.equal(await page.evaluate(() => editor.activeTool), 'SELECT')
+  await key('d')
+  await click(60, 5)
+  await move(65, 50)
+  await key('v')
+  assert.equal(await state(), 'IDLE')
+  assert.equal(await page.locator('.draw-hud').count(), 0)
+  assert.equal(await page.evaluate(() => road.nodes.size), 5)
+  await key('d')
+  await click(60, 5)
+  await move(65, 50)
+  await key('Control+z')
+  assert.equal(await state(), 'IDLE')
+  assert.equal(await page.evaluate(() => road.segments.size), 3)
+  await key('Escape')
+  assert.equal(await page.evaluate(() => editor.activeTool), 'SELECT')
+  assert.deepEqual(errors, [])
+})
+
+test('R01: short and overlapping roads stay previews without changing history', async t => {
+  const {page, click, move, segments, key} = await drawingFixture(t)
+  await click(-60, 0)
+  await move(-56, 0)
+  assert.match(await page.locator('.draw-hud').innerText(), /过短/)
+  await click(-56, 0)
+  assert.equal(await page.evaluate(() => road.segments.size), 0)
+  await click(60, 0)
+  await segments(1)
+  await move(-60, 0)
+  assert.match(await page.locator('.draw-hud').innerText(), /重叠|已存在/)
+  await click(-60, 0)
+  await click(0, 0)
+  await key('Escape')
+  assert.equal(await page.evaluate(() => road.segments.size), 1)
+  await key('Control+z')
+  await segments(0)
+})
+
+test('R02: snap in screen pixels, approach endpoint along road, F6 and mid-road T', async t => {
+  const {page, at, click, move, segments, key, snap, errors} = await drawingFixture(t)
+  await click(-60, 0)
+  await click(60, 0)
+  await segments(1)
+  await key('Escape')
+  await move(0, 0)
+  assert.match(await snap(), /分段/)
+  await move(60, 0)
+  assert.match(await snap(), /节点/)
+  for (const delta of [0, -100, 100]) {
+    if (delta) {
+      await page.mouse.wheel(0, delta)
+      await page.waitForTimeout(120)
+    }
+    const [x, y] = await at(0, 0)
+    await page.mouse.move(x, y + 24)
+    assert.doesNotMatch(await snap(), /分段|节点/)
+    await page.mouse.move(x, y + 9)
+    assert.match(await snap(), /分段/)
+    await page.mouse.move(x, y + 15)
+    assert.match(await snap(), /分段/)
+    await page.mouse.move(x, y + 20)
+    assert.doesNotMatch(await snap(), /分段/)
+  }
+  await move(0, 0)
+  await key('F6')
+  assert.doesNotMatch(await snap(), /分段/)
+  await key('F6')
+  assert.match(await snap(), /分段/)
+  await click(0, 0)
+  await move(2, 65)
+  await page.keyboard.down('Shift')
+  assert.match(await snap(), /垂直/)
+  assert.match(await page.locator('.hud-metrics').innerText(), /最小夹角 90°/)
+  await click(2, 65)
+  await page.keyboard.up('Shift')
+  await segments(3)
+  assert.deepEqual(await page.evaluate(() => [...road.nodes.values()].map(n => n.connectedSegmentIds.length).sort()), [1,1,1,3])
+  assert.deepEqual(errors, [])
+})
+
+test('R02: grid toggles after zoom and no secondary snap near a road or node', async t => {
+  const {page, move, click, key, snap, end, segments, errors} = await drawingFixture(t)
+  await click(-70, 0)
+  await click(70, 0)
+  await segments(1)
+  await key('Escape')
+  await page.mouse.wheel(0, -100)
+  await page.waitForTimeout(120)
+  await move(10, 30)
+  assert.match(await snap(), /网格/)
+  await key('F5')
+  assert.match(await snap(), /地面落点/)
+  await key('F5')
+  await key('F7')
+  assert.equal(await page.evaluate(() => world.children.find(o => o.type === 'GridHelper').visible), false)
+  await key('F7')
+  await key('F6')
+  await click(70, 1)
+  await move(70, 45)
+  assert.deepEqual(await end(), {x:70, y:45})
+  await click(70, 45)
+  await segments(2)
+  assert.equal(await page.evaluate(() => road.nodes.size), 4)
+  assert.deepEqual(await page.evaluate(() => [...road.segments.values()].at(-1).centerLine),
+    [{x:70, y:1}, {x:70, y:45}])
+  await key('Escape')
+  await key('F6')
+  await click(0, 45)
+  await page.keyboard.down('Alt')
+  await move(0, 1.4)
+  const free = await end()
+  assert.ok(free.y > 0 && free.y < 2)
+  await click(0, 1.4)
+  await page.keyboard.up('Alt')
+  await segments(3)
+  assert.deepEqual(await page.evaluate(() => [...road.segments.values()].at(-1).centerLine.at(-1)), free)
+  assert.equal(await page.evaluate(() => road.nodes.size), 6)
+  assert.deepEqual(errors, [])
+})
+
+test('R02: modifier keys update a stationary preview and committed endpoints match', async t => {
+  const {page, click, move, end, snap, segments} = await drawingFixture(t)
+  await click(0, 0)
+  await move(80, 10)
+  const free = await end()
+  await page.keyboard.down('Shift')
+  assert.match(await snap(), /15°/)
+  const constrained = await end()
+  assert.notDeepEqual(constrained, free)
+  await page.keyboard.up('Shift')
+  assert.deepEqual(await end(), free)
+  await page.keyboard.down('Alt')
+  assert.match(await snap(), /地面落点/)
+  await page.keyboard.up('Alt')
+  await page.keyboard.down('Control')
+  assert.match(await snap(), /地面落点/)
+  await page.keyboard.up('Control')
+  await page.keyboard.down('Shift')
+  await click(80, 10)
+  await page.keyboard.up('Shift')
+  await segments(1)
+  assert.deepEqual(await page.evaluate(() => [...road.segments.values()][0].centerLine.at(-1)), constrained)
+})
+
+test('R01: camera gestures preserve a draft, blur and mode switch discard it', async t => {
+  const {page, click, move, key, state, errors} = await drawingFixture(t)
+  await click(-60, 0)
+  await move(10, 0)
+  for (const button of ['middle', 'right']) {
+    await page.mouse.down({button})
+    await move(30, 15)
+    await page.mouse.up({button})
+    assert.notEqual(await state(), 'IDLE')
+    await move(10, 0)
+  }
+  await key('c')
+  assert.equal(await state(), 'IDLE')
+  assert.equal(await page.evaluate(() => !!world.getObjectByName('road-preview')), false)
+  await key('c')
+  await key('c')
+  await click(-60, 0)
+  await move(0, 0)
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  assert.equal(await state(), 'IDLE')
+  assert.equal(await page.evaluate(() => road.nodes.size), 0)
+  assert.deepEqual(errors, [])
+})
+
+test('R01/R02: endpoint inherits the actual profile, preview and built surface match', async t => {
+  const {page, click, move, key, end, segments, snap, errors} = await drawingFixture(t)
+  await page.evaluate(() => editor.setActiveProfile('arterial-4lane-bus'))
+  await click(-70, 0)
+  await click(0, 0)
+  await segments(1)
+  await key('Escape')
+  await page.evaluate(() => editor.setActiveProfile('default-2lane'))
+  await click(0, 0)
+  await move(70, 2)
+  await page.keyboard.down('Shift')
+  assert.match(await snap(), /平行/)
+  const endpoint = await end()
+  const width = preview => page.evaluate(preview => {
+    const mesh = preview ? world.getObjectByName('road-preview').children[0] :
+      world.children.find(obj => obj.userData.segmentId === [...road.segments.keys()].at(-1))
+    const pos = mesh.geometry.getAttribute('position')
+    const zs = Array.from({length: pos.count}, (_,i) => pos.getZ(i))
+    return Math.max(...zs) - Math.min(...zs)
+  }, preview)
+  assert.ok(Math.abs(await width(true) - 19.5) < 0.001)
+  const metrics = await page.locator('.hud-metrics').innerText()
+  assert.match(metrics, /宽 19\.5m/)
+  assert.match(metrics, /方向 0°.*最小夹角 180°/)
+  assert.ok(metrics.startsWith(endpoint.x.toFixed(1) + 'm'))
+  await click(70, 2)
+  await page.keyboard.up('Shift')
+  await segments(2)
+  assert.equal(await page.evaluate(() => road.nodes.size), 3)
+  assert.deepEqual(await page.evaluate(() => [...road.segments.values()][1].centerLine.at(-1)), endpoint)
+  assert.ok(Math.abs(await width(false) - 19.5) < 0.001)
+  assert.equal(await page.evaluate(() => editor.activeProfileId), 'default-2lane')
+  assert.deepEqual(errors, [])
+})
+
+test('R02: selected source and signed parallel offset, validation, undo and redo', async t => {
+  const {page, click, key, segments, errors} = await drawingFixture(t)
+  await click(-70, 0)
+  await click(70, 0)
+  await segments(1)
+  await key('v')
+  await click(0, 0)
+  await key('p')
+  const input = page.locator('.parallel-offset input')
+  assert.equal(await input.inputValue(), '10')
+  await input.focus()
+  await key('d')
+  assert.equal(await page.evaluate(() => editor.activeTool), 'PARALLEL_ROAD')
+  await input.fill('2')
+  await input.press('Enter')
+  await page.getByText(/中心线间距至少/).first().waitFor()
+  assert.equal(await page.evaluate(() => road.segments.size), 1)
+  await input.fill('-18')
+  await page.locator('.parallel-offset button').click()
+  await segments(2)
+  const lines = () => page.evaluate(() => [...road.segments.values()].map(s => s.centerLine))
+  const [base, parallel] = await lines()
+  assert.deepEqual(parallel, base.map(({x,y}) => ({x, y: y-18})))
+  await key('Control+z')
+  await segments(1)
+  await key('Control+y')
+  await segments(2)
+  assert.deepEqual(await lines(), [base,parallel])
+  await input.fill('23')
+  await click(0, 0)
+  await segments(3)
+  assert.deepEqual((await lines())[2], base.map(({x,y}) => ({x, y: y+23})))
+  assert.deepEqual(errors, [])
+})
+
+async function junctions(page) {
+  return page.evaluate(() => [...road.nodes.values()]
+    .filter(n => n.connectedSegmentIds.length > 2)
+    .map(n => {
+      const arms = n.connectedSegmentIds
+      const aligned = arms.every(id => {
+        const s = road.getSegment(id)
+        if (!s || (s.startNodeId !== n.id && s.endNodeId !== n.id)) return false
+        const p = s.startNodeId === n.id ? s.centerLine[0] : s.centerLine.at(-1)
+        return Math.hypot(p.x - n.position.x, p.y - n.position.y) < 1e-6
+      })
+      return { id: n.id, x: n.position.x, y: n.position.y, arms: [...arms].sort(),
+        aligned, polygon: n.polygonVertices }
+    }).sort((a, b) => a.x - b.x))
+}
+
+test('R03: Y junction then reverse T at a dead end, each with a single shared node', async t => {
+  const {page, click, key, segments, errors} = await drawingFixture(t)
+  await key('q')
+  for (const [i, [x,y]] of [[-65,-40],[65,-40],[0,45]].entries()) {
+    await click(0, 0)
+    await click(x, y)
+    await segments(i+1)
+  }
+  const [y] = await junctions(page)
+  assert.equal(y.arms.length, 3)
+  assert.ok(y.aligned && y.polygon.length >= 3)
+  await click(-65, 45)
+  await click(65, 45)
+  await segments(5)
+  const hubs = await junctions(page)
+  assert.equal(hubs.length, 2)
+  assert.ok(hubs.every(h => h.arms.length === 3 && h.aligned && h.polygon.length >= 3))
+  assert.equal(await page.evaluate(() => road.nodes.size), 6)
+  assert.deepEqual(errors, [])
+})
+
+test('R03: crossing an existing junction reuses it, seventh arm is blocked before commit', async t => {
+  const {page, click, move, key, segments, errors} = await drawingFixture(t)
+  await key('q')
+  await click(-75, 0)
+  await click(75, 0)
+  await segments(1)
+  await click(0, -60)
+  await click(0, 60)
+  await segments(4)
+  const [four] = await junctions(page)
+  await click(-50, -50)
+  await click(50, 50)
+  await segments(6)
+  const hubs = await junctions(page)
+  assert.equal(hubs.length, 1)
+  assert.equal(hubs[0].id, four.id)
+  assert.ok(hubs[0].aligned && hubs[0].polygon.length >= 3)
+  assert.equal(hubs[0].arms.length, 6)
+  await click(-45, 60)
+  await move(0, 0)
+  assert.match(await page.locator('.draw-hud').innerText(), /路口过于复杂/)
+  await click(0, 0)
+  await key('Escape')
+  assert.deepEqual(await junctions(page), hubs)
+  assert.equal(await page.evaluate(() => road.nodes.size), 7)
+  await move(0, 0)
+  assert.match(await page.locator('.draw-hud').innerText(), /路口过于复杂/)
+  await click(0, 0)
+  assert.equal(await page.evaluate(() => road.drawingContext.state), 'IDLE')
+  await click(-60, 45)
+  await move(60, -45)
+  assert.match(await page.locator('.draw-hud').innerText(), /路口过于复杂/)
+  await key('Escape')
+  await key('Control+z')
+  await segments(4)
+  assert.deepEqual(await junctions(page), [four])
+  await key('Control+y')
+  await segments(6)
+  assert.deepEqual(await junctions(page), hubs)
+  assert.deepEqual(errors, [])
+})
+
+test('R03: two intersections in one gesture, undo, redo and reload preserve both hubs', async t => {
+  const {page, click, key, segments, errors} = await drawingFixture(t)
+  await key('q')
+  for (const [i, x] of [35, -35].entries()) {
+    await click(x, -55)
+    await click(x, 55)
+    await segments(i+1)
+  }
+  await click(-80, -20)
+  await click(80, 20)
+  await segments(7)
+  const hubs = await junctions(page)
+  assert.equal(hubs.length, 2)
+  assert.ok(hubs.every(h => h.arms.length === 4 && h.aligned && h.polygon.length >= 3))
+  assert.equal(await page.evaluate(() => road.nodes.size), 8)
+  await key('Control+z')
+  await segments(2)
+  assert.deepEqual(await junctions(page), [])
+  await key('Control+y')
+  await segments(7)
+  assert.deepEqual(await junctions(page), hubs)
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT')
+  await key('Control+s')
+  await saved
+  await page.reload()
+  await page.waitForFunction(() => window.road?.segments.size === 7)
+  assert.deepEqual(await junctions(page), hubs)
+  assert.deepEqual(errors, [])
+})
+
+test('R03: crossing near an end rejects a 4m split and allows correction to 5m', async t => {
+  const {page, click, move, key, segments, errors} = await drawingFixture(t)
+  await key('q')
+  await click(0, 0)
+  await click(90, 0)
+  await segments(1)
+  await click(4, -50)
+  await move(4, 50)
+  assert.match(await page.locator('.hud-reason').innerText(), /5m/)
+  await click(4, 50)
+  await page.locator('.hud-reason').filter({hasText: /5m/}).waitFor()
+  assert.deepEqual(await page.evaluate(() => [road.nodes.size, road.segments.size]), [2, 1])
+  await click(6, 50)
+  await segments(4)
+  const [hub] = await junctions(page)
+  assert.ok(hub.aligned && hub.arms.length === 4)
+  assert.ok(Math.abs(hub.x - 5) < 1e-6)
+  assert.deepEqual(errors, [])
+})
+
+async function shapes(page) {
+  return page.evaluate(() => [...road.segments.values()].map(
+    ({id, centerLine, length, controlPoint, startNodeId, endNodeId}) =>
+      ({id, centerLine, length, controlPoint, startNodeId, endNodeId})))
+}
+
+async function reopenRoads(page, count) {
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT')
+  await page.keyboard.press('Control+s')
+  await saved
+  await page.waitForFunction(() => !projectStore.isDirty)
+  await page.reload()
+  await page.waitForFunction(n => window.project && window.road?.segments.size === n, count)
+}
+
+test('G01 F04: bridge isolated until a ramp joins both hosts, replay and reopen', async t => {
+  const {page, click, key, segments, errors, move, snap} = await drawingFixture(t)
+  await key('q')
+  await click(-85, 0)
+  await click(85, 0)
+  await segments(1)
+  await page.evaluate(() => rules.setLaneRestriction({
+    laneId: [...road.lanes.keys()][0], speedLimit: 30, markingType: 'DASHED_WHITE',
+    allowedVehicleTypes: ['CAR'], allowLeftChange: true, allowRightChange: true, isBusOnly: false,
+  }))
+  const original = await sectionState(page)
+  await bridge10(key)
+  await move(85, 0)
+  assert.doesNotMatch(await snap(), /节点|接入/)
+  await click(65, -60)
+  await move(65, 0)
+  assert.doesNotMatch(await snap(), /节点|接入/)
+  await move(65, 50)
+  assert.match(await page.locator('.hud-metrics').innerText(), /跨层不连通，最小高差 10.00m/)
+  await click(65, 50)
+  await segments(2)
+  const separate = await sectionState(page)
+  assert.equal(separate.nodes.length, 4)
+  assert.ok(separate.nodes.every(n => n.connectedSegmentIds.length === 1))
+  assert.ok(separate.segments.some(s => s.elevation.startZ === 10 && s.elevation.endZ === 10))
+  assert.deepEqual(separate.segments.find(s => s.id === original.segments[0].id), original.segments[0])
+  assert.deepEqual(separate.rules, original.rules)
+  const a = original.segments[0].startNodeId
+  const b = separate.segments.find(s => s.elevation.startZ === 10).endNodeId
+  assert.equal(reachable(separate, a, b), false)
+  assert.equal(reachable(separate, b, a), false)
+
+  await key('F1')
+  await click(-65, 0)
+  await bridge10(key)
+  await move(65, -30)
+  assert.match(await snap(), /接入/)
+  await click(65, -30)
+  await segments(5)
+  const joined = await sectionState(page)
+  const ramp = joined.segments.find(s => s.elevation.startZ === 0 && s.elevation.endZ === 10)
+  assert.ok(ramp)
+  const hubs = joined.nodes.filter(n => n.connectedSegmentIds.length > 1)
+  assert.equal(hubs.length, 2)
+  assert.ok(hubs.every(n => n.connectedSegmentIds.length === 3 && n.connectedSegmentIds.includes(ramp.id)))
+  for (const s of joined.segments) {
+    assert.equal(s.elevation.startZ, joined.nodes.find(n => n.id === s.startNodeId).elevation)
+    assert.equal(s.elevation.endZ, joined.nodes.find(n => n.id === s.endNodeId).elevation)
+  }
+  assert.ok(reachable(joined, a, b) && reachable(joined, b, a))
+  assert.equal(reachable(joined, a, b, ramp.id), false)
+  assert.equal(reachable(joined, b, a, ramp.id), false)
+  assert.deepEqual(await page.evaluate(() => [...rules.laneRestrictions.values()].map(r =>
+    [r.speedLimit, road.getSegment(road.lanes.get(r.laneId).segmentId).elevation.mode])), [[30,'GROUND'],[30,'GROUND']])
+  for (const [action, expected] of [['z',separate],['z',original],['y',separate],['y',joined]]) {
+    await key('Control+' + action)
+    await segments(expected.segments.length)
+    assert.deepEqual(await sectionState(page), expected)
+  }
+  await reopenRoads(page, 5)
+  assert.deepEqual(await sectionState(page), joined)
+  assert.deepEqual(errors, [])
+})
+
+test('G01: tunnel and low clearance stay separate even in Anarchy, same level connects', async t => {
+  const {page, click, key, move, segments, errors} = await drawingFixture(t)
+  await key('q')
+  await key('F3')
+  await click(0, -55)
+  await click(0, 55)
+  await segments(1)
+  await key('F1')
+  await key('Control+Shift+a')
+  await click(-70, 0)
+  await move(70, 0)
+  assert.match(await page.locator('.hud-metrics').innerText(), /最小高差 2.00m，请核对净空/)
+  await click(70, 0)
+  await segments(2)
+  const isolated = await sectionState(page)
+  assert.deepEqual(isolated.nodes.map(n => n.elevation).sort(), [-2,-2,0,0])
+  assert.ok(isolated.nodes.every(n => n.connectedSegmentIds.length === 1))
+  await reopenRoads(page, 2)
+  assert.deepEqual(await sectionState(page), isolated)
+  await key('d')
+  await click(35, -45)
+  await click(35, 45)
+  await segments(5)
+  const [hub] = await junctions(page)
+  assert.equal(hub.arms.length, 4)
+  assert.ok(hub.aligned)
+  assert.deepEqual(errors, [])
+})
+
+test('R04: drawing modes remain visible and clickable at laptop widths', async t => {
+  const {page, errors} = await drawingFixture(t)
+  for (const width of [1510, 1280]) {
+    await page.setViewportSize({width, height: 850})
+    const hidden = await page.locator('.top-toolbar button, .snap-toggle').evaluateAll(els =>
+      els.filter(el => {
+        const box = el.getBoundingClientRect()
+        return box.right > innerWidth || box.left < 0 || box.top < 0
+      }).map(el => el.title))
+    assert.deepEqual(hidden, [])
+    for (const [text, mode] of [['曲线','CURVE'],['自由','FREE'],['直线','STRAIGHT']]) {
+      await page.locator('.draw-mode-btn').filter({hasText: text}).click()
+      assert.equal(await page.evaluate(() => road.drawingContext.mode), mode)
+    }
+  }
+  assert.deepEqual(errors, [])
+})
+
+test('R04: fixed curve endpoints, preview length, cancellation and continuous drawing', async t => {
+  const {page, click, move, key, segments, end, errors} = await drawingFixture(t)
+  await key('c')
+  await click(-80, 0)
+  await click(0, 0)
+  await move(-40, 60)
+  assert.deepEqual(await end(), {x:0, y:0})
+  assert.deepEqual(await page.evaluate(() => road.drawingContext.controlPoint), {x:-40,y:60})
+  await move(-40.3, 59.65)
+  await page.keyboard.down('Alt')
+  const raw = await page.evaluate(() => road.drawingContext.controlPoint)
+  assert.ok(Math.abs(raw.x + 40.3) < 0.01)
+  await page.keyboard.up('Alt')
+  assert.deepEqual(await page.evaluate(() => road.drawingContext.controlPoint), {x:-40,y:60})
+  assert.deepEqual(await end(), {x:0,y:0})
+  await key('Escape')
+  assert.equal(await page.evaluate(() => road.nodes.size), 0)
+  assert.equal(await page.evaluate(() => !!world.getObjectByName('road-preview')), false)
+  await click(-80, 0)
+  await click(0, 0)
+  await move(-40, 60)
+  const metrics = await page.locator('.hud-metrics').innerText()
+  await click(-40, 60)
+  await segments(1)
+  const [curve] = await shapes(page)
+  assert.ok(curve.length > 95 && metrics.startsWith(curve.length.toFixed(1) + 'm'))
+  await click(80, 0)
+  await click(40, -60)
+  await segments(2)
+  assert.equal((await shapes(page))[1].startNodeId, curve.endNodeId)
+  await click(70, 55)
+  await click(65, 50, 'right')
+  assert.equal(await page.evaluate(() => road.nodes.size), 3)
+  assert.deepEqual(errors, [])
+})
+
+test('R04: drag control after reload, cancel, undo, redo and split the edited curve', async t => {
+  const {page, click, move, key, segments, errors} = await drawingFixture(t)
+  await key('c')
+  await click(-70, 0)
+  await click(70, 0)
+  await click(0, 60)
+  await segments(1)
+  await key('v')
+  const original = await shapes(page)
+  await reopenRoads(page, 1)
+  assert.deepEqual(await shapes(page), original)
+  await click(0, 30)
+  const handle = page.locator('.curve-handle')
+  assert.equal(await handle.count(), 1)
+  await handle.hover()
+  await page.mouse.down()
+  await move(0, -40)
+  await key('Escape')
+  await page.mouse.up()
+  assert.deepEqual(await shapes(page), original)
+  await handle.hover()
+  await page.mouse.down()
+  await move(0, 40)
+  await page.mouse.up()
+  await page.waitForFunction(() => [...road.segments.values()][0].controlPoint.y === 40)
+  const edited = await shapes(page)
+  await checkRenderedPaths(page)
+  assert.equal(edited[0].id, original[0].id)
+  assert.deepEqual(edited[0].centerLine[16], {x:0, y:20})
+  await key('Control+z')
+  assert.deepEqual(await shapes(page), original)
+  await key('Control+y')
+  assert.deepEqual(await shapes(page), edited)
+  await reopenRoads(page, 1)
+  assert.deepEqual(await shapes(page), edited)
+  await key('d')
+  await click(0, 20)
+  await click(0, 65)
+  await segments(3)
+  await key('v')
+  const split = await shapes(page)
+  const left = split.find(s => s.startNodeId === original[0].startNodeId)
+  const right = split.find(s => s.endNodeId === original[0].endNodeId)
+  assert.deepEqual([...left.centerLine, ...right.centerLine.slice(1)], edited[0].centerLine)
+  const [hub] = await junctions(page)
+  assert.ok(hub.aligned && hub.arms.length === 3)
+  await key('Control+z')
+  await segments(1)
+  assert.deepEqual(await shapes(page), edited)
+  await key('Control+y')
+  await segments(3)
+  await reopenRoads(page, 3)
+  assert.deepEqual(await shapes(page), split)
+  await checkRenderedPaths(page)
+  assert.deepEqual(await junctions(page), [hub])
+  assert.deepEqual(errors, [])
+})
+
+test('R04: curve starts on a road and ends at a node without leaving draft splits', async t => {
+  const {page, click, move, key, segments, errors} = await drawingFixture(t)
+  await key('q')
+  await click(-80, 0)
+  await click(80, 0)
+  await segments(1)
+  await key('c')
+  await click(0, 0)
+  await move(80, 0)
+  await click(80, 0)
+  await move(40, 60)
+  await key('Escape')
+  assert.deepEqual(await page.evaluate(() => [road.nodes.size, road.segments.size]), [2,1])
+  await click(0, 0)
+  await click(80, 0)
+  await click(40, 60)
+  await segments(3)
+  const [hub] = await junctions(page)
+  assert.ok(hub.aligned && hub.arms.length === 3)
+  assert.equal(await page.evaluate(() => road.nodes.size), 3)
+  assert.deepEqual((await shapes(page)).find(s => s.controlPoint)?.controlPoint, {x:40,y:60})
+  assert.deepEqual(errors, [])
+})
+
+test('R04: freehand rejects a bow tie, Backspace edits the path, release and reopen preserve it', async t => {
+  const {page, move, key, segments, errors} = await drawingFixture(t)
+  await key('c')
+  await key('c')
+  await move(-60, -35)
+  await page.mouse.down()
+  await move(60, 35)
+  await move(-60, 35)
+  await move(60, -35)
+  assert.match(await page.locator('.draw-hud').innerText(), /自相交/)
+  await page.mouse.up()
+  assert.equal(await page.evaluate(() => road.drawingContext.state), 'IDLE')
+  assert.equal(await page.evaluate(() => road.nodes.size), 0)
+  await move(-60, 0)
+  await page.mouse.down()
+  await move(-30, 40)
+  await move(0, -55)
+  await key('Backspace')
+  await move(30, 40)
+  await move(60, 0)
+  const metrics = await page.locator('.hud-metrics').innerText()
+  await page.mouse.up()
+  await segments(1)
+  await key('v')
+  const [s] = await shapes(page)
+  assert.equal(s.centerLine.length, 4)
+  assert.ok(Math.abs(s.length - 160) < 2 && metrics.startsWith(s.length.toFixed(1) + 'm'))
+  assert.equal(s.controlPoint, undefined)
+  await reopenRoads(page, 1)
+  assert.deepEqual(await shapes(page), [s])
+  await checkRenderedPaths(page)
+  assert.deepEqual(errors, [])
+})
+
+test('R04: cancel mid-stroke, continue from endpoint, start elsewhere and snap to road', async t => {
+  const {page, move, key, segments, errors} = await drawingFixture(t)
+  await key('c')
+  await key('c')
+  await move(-75, 0)
+  await page.mouse.down()
+  await move(75, 0)
+  await key('Escape')
+  await page.mouse.up()
+  assert.equal(await page.evaluate(() => road.nodes.size), 0)
+  const stroke = async (start, end) => {
+    await move(...start)
+    await page.mouse.down()
+    await move(...end)
+    await page.mouse.up()
+  }
+  await stroke([-75,0],[10,0])
+  await segments(1)
+  await stroke([10,0],[75,30])
+  await segments(2)
+  const [a,b] = await shapes(page)
+  assert.equal(a.endNodeId, b.startNodeId)
+  await stroke([-40,-55],[-40,1])
+  await segments(4)
+  const [hub] = await junctions(page)
+  assert.ok(hub.aligned && hub.arms.length === 3)
+  assert.equal(await page.evaluate(() => road.nodes.size), 5)
+  assert.deepEqual(errors, [])
+})
+
+test('R04: curve crossing twice creates two connected intersections, undo restores the host', async t => {
+  const {page, click, key, segments, errors} = await drawingFixture(t)
+  await key('q')
+  await click(-85, 0)
+  await click(85, 0)
+  await segments(1)
+  const host = await shapes(page)
+  await key('c')
+  await click(-65, -20)
+  await click(65, -20)
+  await click(0, 65)
+  await segments(6)
+  const hubs = await junctions(page)
+  assert.equal(hubs.length, 2)
+  assert.ok(hubs.every(h => h.aligned && h.arms.length === 4 && h.polygon.length >= 3))
+  await checkRenderedPaths(page)
+  await key('Control+z')
+  await segments(1)
+  assert.deepEqual(await shapes(page), host)
+  await key('Control+y')
+  await segments(6)
+  assert.deepEqual(await junctions(page), hubs)
+  await reopenRoads(page, 6)
+  assert.deepEqual(await junctions(page), hubs)
+  await checkRenderedPaths(page)
+  assert.deepEqual(errors, [])
+})
+
+async function sectionState(page) {
+  return page.evaluate(() => {
+    const sorted = items => [...items].sort((a,b) => a.id.localeCompare(b.id))
+    return {
+      segments: sorted(road.segments.values()).map(({meshData, controlPoint, ...s}) => ({...s, controlPoint})),
+      nodes: sorted(road.nodes.values()), lanes: sorted(road.lanes.values()),
+      arrows: [...road.laneArrows.values()], edges: sorted(road.halfEdges.values()),
+      rules: rules.serialize(sim.odMatrix, sim.vehicleMix),
+    }
+  })
+}
+
+async function importFile(page, content) {
+  await page.evaluate(() => editor.dismissNotification())
+  const chooser = page.waitForEvent('filechooser')
+  if (await page.locator('.dirty-dot').count()) page.once('dialog', d => d.accept())
+  await page.getByTitle('导入工程').click()
+  await (await chooser).setFiles({name:'test.json', mimeType:'application/json', buffer:Buffer.from(content)})
+  return page.locator('.toast').innerText()
+}
+
+test('R08: download, restore, reopen and split the restored road', async t => {
+  const {page, segments, saves, errors} = await openEditor(t)
+  await page.evaluate(() => {
+    const [lane] = road.lanes.values()
+    const nodeId = road.segments.get(lane.segmentId).endNodeId
+    rules.setLaneRestriction({laneId:lane.id, speedLimit:35, markingType:'DOUBLE_SOLID_YELLOW',
+      allowedVehicleTypes:['CAR','BUS'], allowLeftChange:false, allowRightChange:true, isBusOnly:false})
+    road.setLaneArrow({laneId:lane.id, nodeId, allowedDirections:['RIGHT'], isManualOverride:false})
+    sim.setVehicleMix({ratios:[{type:'CAR',ratio:.7},{type:'BUS',ratio:.3}]})
+  })
+  const original = await sectionState(page)
+  const download = page.waitForEvent('download')
+  await page.getByTitle('导出工程').click()
+  const file = await readFile(await (await download).path(), 'utf8')
+  assert.equal(await page.locator('.dirty-dot').count(), 1)
+  await page.keyboard.press('Control+z')
+  await segments(0)
+  assert.match(await importFile(page, file), /已导入/)
+  assert.deepEqual(await sectionState(page), original)
+  assert.equal('meshData' in JSON.parse(file).topologyData.segments[0], false)
+  assert.deepEqual(await page.evaluate(() => [editor.historyLength,projectStore.isDirty]), [0,true])
+  await reopenRoads(page, 1)
+  assert.deepEqual(saves[0].topologyData, JSON.parse(file).topologyData)
+  assert.deepEqual(saves[0].ruleData, JSON.parse(file).ruleData)
+  assert.deepEqual(await sectionState(page), original)
+  await checkRenderedPaths(page)
+  await page.keyboard.press('d')
+  await page.keyboard.press('q')
+  for (const y of [-50,50]) {
+    const point = await page.evaluate(y => project(0,y), y)
+    await page.mouse.move(...point)
+    await page.mouse.click(...point)
+  }
+  await segments(4)
+  await page.keyboard.press('Control+z')
+  await segments(1)
+  assert.deepEqual(await sectionState(page), original)
+  await page.keyboard.press('Control+y')
+  await segments(4)
+  assert.deepEqual(errors, [])
+})
+
+test('R08: legacy flat rules preserve both lights, OD and mix, and rebuild lanes and edges', async t => {
+  const {page, errors} = await openEditor(t)
+  const {topologyData,ruleData} = await page.evaluate(() => JSON.parse(projectStore.exportToJson()))
+  const trafficLights = topologyData.nodes.map(({id}, i) => ({
+    id:'light'+i, nodeId:id, strategy:'FIXED', steps:[], sensors:[], currentStepIndex:0, timeInCurrentStep:0,
+  }))
+  delete topologyData.lanes
+  delete topologyData.halfEdges
+  delete topologyData.segments[0].centerLine
+  const file = JSON.stringify({topologyData,ruleData:{trafficLights,turnRestrictions:[],laneRestrictions:[],
+    laneConnectors:[],crosswalks:[],odConfig:ruleData.odConfig}})
+  assert.match(await importFile(page, file), /已导入/)
+  const state = await sectionState(page)
+  assert.equal(state.rules.ruleSets.filter(set => set.trafficLight).length, 2)
+  assert.deepEqual(state.rules.odConfig, ruleData.odConfig)
+  assert.equal(state.lanes.length, 2)
+  assert.equal(state.edges.length, 2)
+  await reopenRoads(page, 1)
+  assert.deepEqual(await sectionState(page), state)
+  assert.deepEqual(errors, [])
+})
+
+test('R08: corrupt files and failed saves keep edits and undo history until retry', async t => {
+  const {page, segments, errors} = await openEditor(t)
+  const before = await sectionState(page)
+  const savedAt = await page.evaluate(() => projectStore.lastSavedAt)
+  for (const input of ['{', '{"topologyData":{},"ruleData":{}}']) {
+    assert.match(await importFile(page, input), /无效的工程文件/)
+    assert.deepEqual(await sectionState(page), before)
+  }
+  await page.route('**/api/projects/sample/snapshot', route =>
+    route.fulfill({json:{success:false, message:'保存被拒绝'}}), {times:1})
+  await page.getByTitle('保存项目 (Ctrl+S)').click()
+  await page.getByText('保存被拒绝').waitFor()
+  await page.route('**/api/projects/sample/snapshot', route =>
+    route.fulfill({status:503, json:{code:503, message:'服务不可用'}}), {times:1})
+  await page.keyboard.press('Control+s')
+  await page.getByRole('alert').filter({hasText:'503'}).waitFor()
+  assert.deepEqual(await sectionState(page), before)
+  assert.deepEqual(await page.evaluate(() => [projectStore.isDirty,projectStore.lastSavedAt]), [true,savedAt])
+  await page.keyboard.press('Control+z')
+  await segments(0)
+  await page.keyboard.press('Control+y')
+  await segments(1)
+  await reopenRoads(page, 1)
+  assert.deepEqual(await sectionState(page), before)
+  assert.deepEqual(errors, [])
+})
+
+test('R08: Ctrl+S and toolbar share a pending save and newer edits stay dirty', async t => {
+  const {page, segments, errors} = await openEditor(t)
+  // 默认样例绕过历史栈直接注入 OD。这里要撤销唯一一条路，不能保留对已撤销节点的引用。
+  await page.evaluate(() => sim.setODMatrix({pairs:[]}))
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  t.after(release)
+  await page.route('**/api/projects/sample/snapshot', async route => {
+    await pending
+    await route.fallback()
+  })
+  const request = page.waitForRequest(r => r.method() === 'PUT')
+  await page.keyboard.press('Control+s')
+  await request
+  const disabled = await page.getByTitle('保存项目 (Ctrl+S)').isDisabled()
+  await page.keyboard.press('Control+z')
+  await segments(0)
+  const response = page.waitForResponse(r => r.request().method() === 'PUT')
+  release()
+  await response
+  await page.waitForFunction(() => !!editor.notification)
+  assert.deepEqual([disabled,await page.locator('.dirty-dot').count()], [true,1])
+  await reopenRoads(page, 0)
+  assert.deepEqual(await page.evaluate(() => sim.odMatrix.pairs), [])
+  assert.deepEqual(errors, [])
+})
+
+test('R08: switching project ids requires confirmation and loads a fresh session', async t => {
+  const {page,errors} = await openEditor(t)
+  const original = await sectionState(page)
+  await page.route('**/api/projects/other', route => route.fulfill({json:{code:200, data:{
+    id:'other',name:'另一工程',topologyData:{nodes:[],segments:[]},ruleData:{ruleSets:[]},
+  }}}))
+  const prompts = []
+  page.on('dialog', d => {
+    prompts.push(d.message())
+    return prompts.length === 1 ? d.dismiss() : d.accept()
+  })
+  await page.evaluate(async () => { await navigate('/other') })
+  assert.equal(prompts.length, 1)
+  assert.deepEqual(await sectionState(page), original)
+  await page.evaluate(async () => { await navigate('/other') })
+  await page.getByText('另一工程').waitFor()
+  assert.deepEqual(await page.evaluate(() => [projectStore.currentProject.id,road.segments.size,sim.odMatrix.pairs.length,
+    projectStore.isDirty,editor.historyLength]), ['other',0,0,false,0])
+  assert.deepEqual(errors, [])
+})
+
+test('R08: successful replacement stops playback, invalid file keeps it running', async t => {
+  const {page,errors} = await openEditor(t)
+  await page.getByTitle('开始仿真').click()
+  await page.waitForFunction(() => sim.currentTime > 0)
+  assert.match(await importFile(page, '{'), /无效的工程文件/)
+  assert.equal(await page.evaluate(() => sim.state), 'RUNNING')
+  assert.match(await importFile(page, JSON.stringify({topologyData:{nodes:[],segments:[]},ruleData:{ruleSets:[]}})), /已导入/)
+  assert.deepEqual(await page.evaluate(() => [sim.state, sim.currentTime, editor.viewMode, road.segments.size]),
+    ['IDLE',0,'EDIT',0])
+  assert.deepEqual(errors, [])
+})
+
+test('R08: an empty success response cannot mark a project saved', async t => {
+  const {page, errors} = await openEditor(t)
+  await page.route('**/api/projects/sample/snapshot', route => route.fulfill({json:{}}))
+  await page.keyboard.press('Control+s')
+  await page.locator('.toast').waitFor()
+  assert.deepEqual(await page.evaluate(() => [editor.notification.type,projectStore.isDirty]), ['error',true])
+  assert.deepEqual(errors, [])
+})
+
+test('R08: dirty exit prompts once, cancel retains data, browser reload is guarded', async t => {
+  const {page,errors} = await openEditor(t)
+  const [reload] = await Promise.all([
+    page.waitForEvent('dialog'),
+    page.evaluate(() => { setTimeout(() => location.reload(), 0) }),
+  ])
+  assert.equal(reload.type(), 'beforeunload')
+  await reload.dismiss()
+  const dialogs = []
+  page.on('dialog', d => {
+    dialogs.push(d.message())
+    return dialogs.length === 1 ? d.dismiss() : d.accept()
+  })
+  await page.getByTitle('退出编辑器').click()
+  assert.equal(await page.evaluate(() => road.segments.size), 1)
+  await page.getByTitle('退出编辑器').click()
+  await page.getByText('工作台').waitFor()
+  assert.equal(dialogs.length, 2)
+  assert.deepEqual(errors, [])
+})
+
+async function roadWidth(page) {
+  return page.evaluate(() => {
+    const mesh = world.children.find(o => o.userData.segmentId && !o.userData.isRoadMarking)
+    const pos = mesh.geometry.getAttribute('position')
+    return Math.hypot(pos.getX(0)-pos.getX(1), pos.getZ(0)-pos.getZ(1))
+  })
+}
+
+test('R05b: asymmetric template survives refresh and can be brushed onto the road', async t => {
+  const {page, click, errors} = await openEditor(t)
+  await page.keyboard.press('v')
+  await click(.4, .5)
+  const initial = await sectionState(page)
+  assert.equal(await roadWidth(page), 10)
+  await page.locator('.toggle-editor-btn').click()
+  const panel = page.locator('.cross-section-editor')
+  await panel.getByText('添加车道').click()
+  await panel.locator('.lane-editor select').last().selectOption('BUS')
+  assert.equal(await roadWidth(page), 13.5)
+  assert.deepEqual(await sectionState(page), initial)
+  await panel.locator('.name-input').fill('公交支路')
+  const saved = page.waitForResponse(r => r.request().method() === 'POST')
+  await panel.locator('.save-btn').click()
+  const {data} = await (await saved).json()
+  assert.equal(data.profile.totalWidth, 13.5)
+  await page.locator('.asset-name').filter({hasText:'公交支路'}).waitFor()
+  await panel.locator('.icon-btn').click()
+  assert.equal(await roadWidth(page), 10)
+  await reopenRoads(page, 1)
+  await page.waitForSelector('.asset-name')
+  assert.ok((await page.locator('.asset-name').allTextContents()).includes('公交支路'))
+  assert.deepEqual(await sectionState(page), initial)
+  await page.getByText('公交支路', {exact:true}).click()
+  await page.keyboard.press('u')
+  await click(.4, .5)
+  await page.waitForFunction(() => road.lanes.size === 3)
+  const changed = await sectionState(page)
+  assert.deepEqual(changed.segments[0].profile, data.profile)
+  assert.equal(await roadWidth(page), 13.5)
+  assert.deepEqual(changed.lanes.map(l => [l.type, l.direction]),
+    [['CAR','FORWARD'], ['CAR','BACKWARD'], ['BUS','BACKWARD']])
+  await reopenRoads(page, 1)
+  assert.deepEqual(await sectionState(page), changed)
+  assert.deepEqual(errors, [])
+})
+
+test('R05b: a failed template save keeps the draft and selection intact', async t => {
+  const {page, errors} = await openEditor(t)
+  await page.route('**/api/templates', route => route.request().method() === 'POST'
+    ? route.fulfill({status:400, json: {code:400, message:'已存在同名自定义模板', data:null}})
+    : route.fallback())
+  await page.locator('.toggle-editor-btn').click()
+  const panel = page.locator('.cross-section-editor')
+  await panel.getByText('添加车道').click()
+  await panel.locator('.name-input').fill('公交支路')
+  await panel.locator('.save-btn').click()
+  await page.getByText('已存在同名自定义模板').waitFor()
+  assert.equal(await panel.locator('.lane-strip').count(), 3)
+  assert.equal(await page.evaluate(() => editor.activeProfileId), 'default-2lane')
+  assert.equal(await page.locator('.asset-name').count(), 2)
+  assert.deepEqual(errors, [])
+})
+
+test('R05b: brush preserves speed on the forward car lane', async t => {
+  const {page, click, errors} = await openEditor(t)
+  await page.keyboard.press('v')
+  await click(.4, .5)
+  const speed = page.locator('.rule-row input[type=number]').first()
+  await speed.fill('30')
+  await speed.blur()
+  await page.waitForFunction(() => rules.laneRestrictions.size === 1)
+  await page.getByText('四车道公交干道').click()
+  await page.keyboard.press('u')
+  await click(.4, .5)
+  await page.waitForFunction(() => road.lanes.size === 4)
+  assert.deepEqual(await page.evaluate(() => [...road.lanes.values()].map(l =>
+    rules.laneRestrictions.get(l.id)?.speedLimit ?? null)), [null, 30, null, null])
+  const upgraded = await sectionState(page)
+  assert.equal(await roadWidth(page), 19.5)
+  await page.getByText('默认双车道').click()
+  await page.getByText('应用当前断面').click()
+  await page.waitForFunction(() => road.lanes.size === 2)
+  assert.equal(await roadWidth(page), 10)
+  assert.equal(await page.evaluate(() => rules.laneRestrictions.get([...road.lanes.keys()][0])?.speedLimit), 30)
+  await page.keyboard.press('Control+z')
+  await page.waitForFunction(() => road.lanes.size === 4)
+  assert.deepEqual(await sectionState(page), upgraded)
+  await reopenRoads(page, 1)
+  assert.deepEqual(await sectionState(page), upgraded)
+  assert.deepEqual(errors, [])
+})
+
+test('R05b: apply asymmetric edits, validate directions, redo and reopen', async t => {
+  const {page, click, errors} = await openEditor(t)
+  await page.keyboard.press('v')
+  await click(.4, .5)
+  const initial = await sectionState(page)
+  await page.locator('.toggle-editor-btn').click()
+  const panel = page.locator('.cross-section-editor')
+  await panel.locator('.lane-editor select').first().selectOption('BACKWARD')
+  assert.ok(await panel.locator('.apply-btn').isDisabled())
+  assert.ok(await panel.locator('.save-btn').isDisabled())
+  await panel.locator('.one-way input').check()
+  assert.ok(await panel.locator('.save-btn').isEnabled())
+  await panel.locator('.one-way input').uncheck()
+  await panel.locator('.lane-editor select').first().selectOption('FORWARD')
+  await panel.getByText('添加车道').click()
+  await panel.locator('.lane-editor input').fill('4')
+  await panel.locator('.lane-editor input').blur()
+  await panel.locator('.median-editor select').selectOption('GRASS')
+  await panel.locator('.sidewalk-editor input').first().fill('2')
+  await panel.locator('.sidewalk-editor input').first().blur()
+  assert.match(await panel.locator('.width-label').innerText(), /15.0 m.*正向1 反向2/)
+  assert.equal(await roadWidth(page), 15)
+  await panel.locator('.apply-btn').click()
+  await page.waitForFunction(() => road.lanes.size === 3)
+  const applied = await sectionState(page)
+  assert.equal(applied.lanes[2].width, 4)
+  assert.equal(applied.segments[0].profile.median.width, .5)
+  await page.keyboard.press('Control+z')
+  await page.waitForFunction(() => road.lanes.size === 2)
+  assert.deepEqual(await sectionState(page), initial)
+  await page.keyboard.press('Control+y')
+  await page.waitForFunction(() => road.lanes.size === 3)
+  assert.deepEqual(await sectionState(page), applied)
+  await reopenRoads(page, 1)
+  assert.deepEqual(await sectionState(page), applied)
+  assert.equal(await roadWidth(page), 15)
+  assert.deepEqual(errors, [])
+})
+
+test('R05b: connect a bus lane, reject downgrade through all three controls, replay and reload', async t => {
+  const {page, click, segments, key, errors} = await drawingFixture(t)
+  await click(-80, 0)
+  await click(0, 0)
+  await segments(1)
+  await click(0, 70)
+  await segments(2)
+  await key('v')
+  const original = await sectionState(page)
+  await page.getByText('四车道公交干道').click()
+  await key('u')
+  await click(-50, 0)
+  await page.waitForFunction(() => road.lanes.size === 6)
+  const upgraded = await sectionState(page)
+  assert.notDeepEqual(upgraded.nodes, original.nodes)
+  await key('l')
+  const anchor = async () => {
+    const point = await page.evaluate(() => {
+      const mesh = world.children.find(o => o.userData.laneAnchor?.laneIndex === 0)
+      return project(mesh.position.x, mesh.position.z, mesh.position.y)
+    })
+    await page.mouse.click(...point)
+  }
+  await click(-60, 0)
+  await anchor()
+  await click(0, 20)
+  await anchor()
+  await page.waitForFunction(() => rules.laneConnectors.size === 1)
+  const connected = await sectionState(page)
+  const status = () => page.evaluate(() => [editor.historyPointer, editor.historyLength, road.topologyVersion, rules.ruleVersion])
+  const before = await status()
+  await page.getByText('默认双车道').click()
+  await key('u')
+  await click(-60, 0)
+  const conflict = async () => {
+    await page.locator('.toast').filter({hasText: /#1.*连接器/}).waitFor({timeout: 2500})
+    await page.locator('.toast').click()
+    assert.deepEqual(await sectionState(page), connected)
+    assert.deepEqual(await status(), before)
+  }
+  await conflict()
+  await key('v')
+  await click(-60, 0)
+  await page.getByText('应用当前断面').click()
+  await conflict()
+  await page.locator('.toggle-editor-btn').click()
+  const panel = page.locator('.cross-section-editor')
+  await panel.getByText('删除车道').click()
+  await panel.locator('.apply-btn').click()
+  await conflict()
+  await panel.locator('.icon-btn').click()
+  await key('Control+z')
+  await page.waitForFunction(() => rules.laneConnectors.size === 0)
+  assert.deepEqual(await sectionState(page), upgraded)
+  await key('Control+z')
+  await page.waitForFunction(() => road.lanes.size === 4)
+  assert.deepEqual(await sectionState(page), original)
+  await key('Control+y')
+  await page.waitForFunction(() => road.lanes.size === 6)
+  await key('Control+y')
+  await page.waitForFunction(() => rules.laneConnectors.size === 1)
+  assert.deepEqual(await sectionState(page), connected)
+  await reopenRoads(page, 2)
+  assert.deepEqual(await sectionState(page), connected)
+  assert.deepEqual(errors, [])
+})
+
+test('R06: preview cascading removal before single delete and cancel safely', async t => {
+  const {page, click, errors} = await openEditor(t)
+  const original = await sectionState(page)
+  await page.keyboard.press('b')
+  await click(.4, .5)
+  assert.deepEqual(await page.evaluate(() => [road.segments.size, road.nodes.size, sim.odMatrix.pairs.length]), [1,2,1])
+  const prompt = page.getByRole('dialog')
+  assert.match(await prompt.innerText(), /OD.*1/)
+  const highlighted = () => page.evaluate(() => world.children.filter(o =>
+    o.userData.segmentId && o.material.color.getHex() === 0xe64a43).length)
+  assert.equal(await highlighted(), 1)
+  await page.keyboard.press('Escape')
+  await prompt.waitFor({state:'hidden'})
+  await page.waitForFunction(() => !world.children.some(o =>
+    o.userData.segmentId && o.material.color.getHex() === 0xe64a43))
+  assert.deepEqual(await sectionState(page), original)
+  await page.keyboard.press('v')
+  await click(.4, .5)
+  await page.getByText('删除该路段').click()
+  assert.match(await prompt.innerText(), /1 条路段、2 条车道、2 个节点/)
+  await prompt.getByText('取消').click()
+  assert.deepEqual(await sectionState(page), original)
+  await page.keyboard.press('Delete')
+  await prompt.getByRole('button', {name:'确认删除'}).click()
+  await page.waitForFunction(() => road.segments.size === 0)
+  assert.deepEqual(await page.evaluate(() => [road.nodes.size, sim.odMatrix.pairs.length, road.selectedSegmentIds.size]), [0,0,0])
+  await page.keyboard.press('Control+z')
+  await page.waitForFunction(() => road.segments.size === 1)
+  assert.deepEqual(await sectionState(page), original)
+  assert.deepEqual(errors, [])
+})
+
+test('R06: switching tools during a box selection must not delete roads', async t => {
+  const {page, click, move, segments, key} = await drawingFixture(t)
+  await click(-60, 0)
+  await click(60, 0)
+  await segments(1)
+  await key('b')
+  await move(-30,-20)
+  await page.mouse.down()
+  await move(30,20)
+  await key('v')
+  await page.mouse.up()
+  assert.equal(await page.evaluate(() => road.segments.size), 1)
+  assert.equal(await page.locator('.box-select-rect,dialog[open]').count(), 0)
+})
+
+async function signalizedCross(t) {
+  const {page, click, segments, key, errors} = await drawingFixture(t)
+  await key('q')
+  await click(-80, 0)
+  await click(80, 0)
+  await segments(1)
+  await click(0, -60)
+  await click(0, 60)
+  await segments(4)
+  const [cross] = await junctions(page)
+  const deletedId = await page.evaluate(hub => {
+    const roads = [...road.segments.values()]
+    const south = roads.find(s => s.centerLine.at(-1).y === 60)
+    const west = roads.find(s => s.centerLine[0].x === -80)
+    const east = roads.find(s => s.centerLine.at(-1).x === 80)
+    const fromLaneId = west.id + ':lane:0'
+    const toLaneId = south.id + ':lane:0'
+    const inbound = south.id + ':lane:1'
+    rules.addLaneConnector({id:'connector', fromLaneId, toLaneId, fromAnchor:{x:-40,y:0}, toAnchor:{x:0,y:30}})
+    rules.addTurnRestriction({nodeId:hub, fromSegmentId:west.id, toSegmentId:south.id, restriction:'NO_RIGHT'})
+    rules.setLaneRestriction({ laneId:inbound, speedLimit:30, markingType:'DASHED_WHITE', allowedVehicleTypes:['CAR'],
+      allowLeftChange:true, allowRightChange:true, isBusOnly:false })
+    road.setLaneArrow({laneId:inbound, nodeId:hub, allowedDirections:['LEFT'], isManualOverride:true})
+    road.updateNode(hub, {controlMode:'TRAFFIC_LIGHT'})
+    rules.addTrafficLight({id:'signal', nodeId:hub, strategy:'ACTUATED', currentStepIndex:0, timeInCurrentStep:0,
+      sensors:[{id:'south', laneId:inbound, detectionZoneLength:5}],
+      steps:[{id:'green', greenLanes:[inbound,fromLaneId], minGreenTime:10, maxGreenTime:20,
+        yellowTime:2, allRedTime:1, sensorBindings:[{sensorId:'south',extensionSeconds:2}]}]})
+    rules.addCrosswalk({id:'walk', nodeId:south.endNodeId, position:'NORTH',isActive:true})
+    sim.setODMatrix({pairs:[south.endNodeId, east.endNodeId].map(toNodeId => ({
+      fromNodeId:west.startNodeId, toNodeId, volumePerHour:600,
+    }))})
+    return south.id
+  }, cross.id)
+  return {page, click, segments, key, errors, deletedId, cross}
+}
+
+test('R08: local round trip retains a signalized junction and rejects stale connector references', async t => {
+  const {page,errors} = await signalizedCross(t)
+  const original = await sectionState(page)
+  const file = await page.evaluate(() => projectStore.exportToJson())
+  const bad = JSON.parse(file)
+  bad.ruleData.ruleSets.find(s => s.laneConnectors.length).laneConnectors[0].fromLaneId = 'missing'
+  assert.match(await importFile(page, JSON.stringify(bad)), /车道连接器/)
+  assert.deepEqual(await sectionState(page), original)
+  assert.match(await importFile(page, file), /已导入/)
+  assert.deepEqual(await sectionState(page), original)
+  await reopenRoads(page, 4)
+  assert.deepEqual(await sectionState(page), original)
+  await checkRenderedPaths(page)
+  assert.deepEqual(errors, [])
+})
+
+test('R06: single bulldozer cut leaves a T, prunes junction references and survives replay and reload', async t => {
+  const {page, click, segments, key, errors, deletedId, cross} = await signalizedCross(t)
+  const before = await sectionState(page)
+  const pointer = await page.evaluate(() => editor.historyPointer)
+  await key('b')
+  await click(0, 35)
+  const prompt = page.getByRole('dialog')
+  const message = await prompt.innerText()
+  for (const name of ['车道连接器','车道限制','转向限制','车道箭头','人行横道','OD 对']) {
+    assert.ok(message.includes(name + ' × 1'), message)
+  }
+  assert.match(message, /调整 1 组信控/)
+  await page.waitForFunction(id => world.children.some(o =>
+    o.userData.segmentId === id && o.material.color.getHex() === 0xe64a43), deletedId)
+  if (process.env.R06_SCREENSHOT) await page.screenshot({path:process.env.R06_SCREENSHOT})
+  assert.deepEqual(await sectionState(page), before)
+  await prompt.getByRole('button', {name:'确认删除'}).click()
+  await segments(3)
+  const [tee] = await junctions(page)
+  assert.equal(tee.id, cross.id)
+  assert.ok(tee.aligned && tee.arms.length === 3 && tee.polygon.length >= 3)
+  assert.notDeepEqual(tee.polygon, cross.polygon)
+  assert.equal(await page.evaluate(() => editor.historyPointer), pointer + 1)
+  const after = await sectionState(page)
+  assert.equal(after.nodes.length, 4)
+  assert.equal(after.lanes.length, 6)
+  assert.equal(after.edges.length, 6)
+  assert.equal(after.rules.odConfig.pairs.length, 1)
+  assert.equal(after.rules.ruleSets.length, 1)
+  const [set] = after.rules.ruleSets
+  assert.equal(set.nodeId, tee.id)
+  assert.equal(set.trafficLight.steps[0].greenLanes.length, 1)
+  assert.deepEqual(set.trafficLight.steps[0].sensorBindings, [])
+  assert.deepEqual(set.trafficLight.sensors, [])
+  assert.ok(!JSON.stringify(after).includes(deletedId))
+  assert.equal(await page.evaluate(id => world.children.some(o => o.userData.segmentId === id), deletedId), false)
+  await key('Control+z')
+  await segments(4)
+  assert.deepEqual(await sectionState(page), before)
+  await key('Control+y')
+  await segments(3)
+  assert.deepEqual(await sectionState(page), after)
+  await reopenRoads(page, 3)
+  assert.deepEqual(await sectionState(page), after)
+  await checkRenderedPaths(page)
+  assert.deepEqual(errors, [])
+})
+
+test('R06: reverse box selects two roads, cancel and replay as a single edit', async t => {
+  const {page, click, move, segments, key, errors} = await drawingFixture(t)
+  await key('q')
+  for (const [i,y] of [-35,0,35].entries()) {
+    await click(-75, y)
+    await click(75, y)
+    await segments(i+1)
+  }
+  const before = await sectionState(page)
+  const pointer = await page.evaluate(() => editor.historyPointer)
+  await key('b')
+  const drag = async () => {
+    await move(30,12)
+    await page.mouse.down()
+    await move(-30,-50)
+    assert.match(await page.locator('.box-select-info').innerText(), /2 条路段/)
+  }
+  for (const cancel of ['Escape','blur','right','leave']) {
+    await drag()
+    if (cancel === 'Escape') await key(cancel)
+    if (cancel === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    if (cancel === 'right') {
+      await page.mouse.down({button:'right'})
+      await page.mouse.up({button:'right'})
+    }
+    if (cancel === 'leave') await page.mouse.move(10,100)
+    await page.mouse.up()
+    assert.equal(await page.locator('.box-select-rect,dialog[open]').count(), 0)
+    assert.equal(await page.evaluate(() => editor.historyPointer), pointer)
+  }
+  await drag()
+  await page.mouse.up()
+  const prompt = page.getByRole('dialog')
+  assert.match(await prompt.innerText(), /2 条路段、4 条车道、4 个节点/)
+  await prompt.getByText('取消').click()
+  assert.deepEqual(await sectionState(page), before)
+  await drag()
+  await page.mouse.up()
+  await prompt.getByRole('button', {name:'确认删除'}).click()
+  await segments(1)
+  const after = await sectionState(page)
+  assert.equal(after.segments[0].centerLine[0].y, 35)
+  assert.equal(await page.evaluate(() => editor.historyPointer), pointer+1)
+  await key('Control+z')
+  await segments(3)
+  assert.deepEqual(await sectionState(page), before)
+  await key('Control+z')
+  await segments(2)
+  await key('Control+y')
+  await segments(3)
+  await key('Control+y')
+  await segments(1)
+  assert.deepEqual(await sectionState(page), after)
+  await reopenRoads(page, 1)
+  assert.deepEqual(await sectionState(page), after)
+  assert.deepEqual(errors, [])
+})
+
+test('R06: boxing only a shared node warns about attached roads and removes both', async t => {
+  const {page, click, move, segments, key, errors} = await drawingFixture(t)
+  await click(-70, 0)
+  await click(0, 0)
+  await segments(1)
+  await click(0, 60)
+  await segments(2)
+  const before = await sectionState(page)
+  await key('b')
+  await move(-8,-8)
+  await page.mouse.down()
+  await move(8,8)
+  assert.match(await page.locator('.box-select-info').innerText(), /2 条路段.*1 个节点/)
+  await page.mouse.up()
+  const prompt = page.getByRole('dialog')
+  assert.match(await prompt.innerText(), /2 条路段因连接所选节点/)
+  await prompt.getByRole('button', {name:'确认删除'}).click()
+  await segments(0)
+  assert.equal(await page.evaluate(() => road.nodes.size + road.lanes.size + road.halfEdges.size), 0)
+  await key('Control+z')
+  await segments(2)
+  assert.deepEqual(await sectionState(page), before)
+  assert.deepEqual(errors, [])
+})
+
+test('R06: box uses the curved path midpoint and ignores its empty chord', async t => {
+  const {page, click, move, segments, key, errors} = await drawingFixture(t)
+  await key('c')
+  await click(-70, 0)
+  await click(70, 0)
+  await click(0, 60)
+  await segments(1)
+  const before = await sectionState(page)
+  await key('b')
+  for (const y of [0,30]) {
+    await move(-10,y-8)
+    await page.mouse.down()
+    await move(10,y+8)
+    await page.mouse.up()
+    if (!y) assert.equal(await page.locator('dialog[open]').count(), 0)
+  }
+  await page.getByRole('button',{name:'确认删除'}).click()
+  await segments(0)
+  await key('Control+z')
+  await segments(1)
+  assert.deepEqual(await sectionState(page), before)
+  assert.deepEqual(errors, [])
+})
+
+test('F01–03: edit speed in the panel, cross, replay a deletion, save and reload', async t => {
+  const { page, click, segments, saves, errors } = await openEditor(t)
+  const key = k => page.keyboard.press(k)
+  const save = async () => {
+    const response = page.waitForResponse(r => r.request().method() === 'PUT')
+    await key('Control+s')
+    await response
+    return saves.at(-1)
+  }
+  const limits = p => p.ruleData.ruleSets.flatMap(set => set.laneRestrictions)
+  await key('v')
+  await click(.4, .5)
+  const speed = page.locator('.rule-row input[type=number]').first()
+  await speed.fill('30')
+  await speed.blur()
+  await page.waitForFunction(() => rules.laneRestrictions.size === 1)
+  const original = await save()
+  assert.equal(limits(original)[0].restriction.speedLimit, 30)
+  await key('d')
+  await click(.5, .25)
+  await click(.5, .75)
+  await segments(4)
+  await key('Escape')
+  await key('v')
+  const ids = () => page.evaluate(() => [...road.segments.keys()].sort())
+  const cross = await ids()
+  const boundary = () => page.evaluate(() => [...road.nodes.values()].find(n => n.connectedSegmentIds.length >= 3)?.polygonVertices)
+  const polygon = await boundary()
+  assert.ok(polygon.length >= 3)
+  await click(.5, .64)
+  await key('Delete')
+  await page.getByRole('button', {name:'确认删除'}).click()
+  await segments(3)
+  const deleted = await ids()
+  assert.notDeepEqual(await boundary(), polygon)
+  await key('Control+z')
+  await segments(4)
+  await page.locator('button[title*="Ctrl+Z"]').click()
+  await segments(1)
+  await key('Control+y')
+  await segments(4)
+  assert.deepEqual(await ids(), cross)
+  assert.deepEqual(await boundary(), polygon)
+  await page.locator('button[title*="Ctrl+Y"]').click()
+  await segments(3)
+  assert.deepEqual(await ids(), deleted)
+  await key('Control+z')
+  await segments(4)
+  const saved = await save()
+  assert.deepEqual(limits(saved).map(l => l.restriction.speedLimit), [30, 30])
+  assert.deepEqual(saved.ruleData.odConfig, original.ruleData.odConfig)
+  await page.reload()
+  await page.waitForFunction(() => window.road?.segments.size === 4 && document.querySelector('canvas'))
+  assert.deepEqual(await ids(), cross)
+  assert.deepEqual(await boundary(), polygon)
+  assert.deepEqual(await page.evaluate(() => ({
+    degrees: [...road.nodes.values()].map(n => n.connectedSegmentIds.length).sort(),
+    lanes: [...rules.laneRestrictions.values()].map(r => [road.lanes.get(r.laneId)?.direction, r.speedLimit]),
+    od: sim.odMatrix.pairs.length,
+  })), { degrees: [1, 1, 1, 1, 4], lanes: [['FORWARD', 30], ['FORWARD', 30]], od: 1 })
+  assert.deepEqual(errors, [])
+})
+
+test('F05: startup error is visible and a retry can start the real Worker', async t => {
+  const { page, errors } = await openEditor(t)
+  await page.evaluate(() => {
+    const RealWorker = window.Worker
+    window.Worker = class extends RealWorker {
+      constructor(...args) {
+        if (String(args[0]).includes('simulation.worker')) {
+          window.Worker = RealWorker
+          throw new Error('startup test')
+        }
+        super(...args)
+      }
+    }
+  })
+  const play = page.locator('.controls .ctrl-btn').first()
+  await play.click()
+  await page.locator('[role=alert]').filter({ hasText: 'startup test' }).waitFor()
+  assert.equal(await page.evaluate(() => sim.state), 'IDLE')
+  await play.click()
+  await page.waitForFunction(() => sim.currentTime > 0)
+  assert.deepEqual(errors, [])
+})
+
+for (const isolated of [true, false]) {
+  test('F05: Worker playback, shared memory = ' + isolated, async t => {
+    const { page, errors } = await openEditor(t, isolated)
+    // Guarantee a first spawn regardless of the random sample. No Worker mock.
+    await page.evaluate(() => sim.updateODPair(0, { volumePerHour: 1e10 }))
+    const control = i => page.locator('.controls .ctrl-btn').nth(i).click()
+    await control(0)
+    await page.waitForFunction(() => sim.state === 'RUNNING' || document.querySelector('[role=alert]'), null, {timeout: 5000})
+      .catch(err => { throw new Error(errors.join(', ') || err.message) })
+    assert.equal(await page.evaluate(() => sim.state), 'RUNNING')
+    assert.equal(await page.evaluate(() => window.crossOriginIsolated), isolated)
+    await page.waitForFunction(() => sim.vehicleCount > 0 && sim.getVehicleView()?.[0] > .001)
+    await page.waitForFunction(() => window.carMesh?.count > 0 && Number.isFinite(window.carX))
+    await page.waitForFunction(x => window.carX !== x, await page.evaluate(() => window.carX))
+    await control(1)
+    await page.waitForFunction(() => sim.state === 'PAUSED')
+    const paused = await page.evaluate(() => [sim.currentTime, sim.getVehicleView()[0]])
+    await page.waitForTimeout(150)
+    assert.deepEqual(await page.evaluate(() => [sim.currentTime, sim.getVehicleView()[0]]), paused)
+    await control(0)
+    await page.waitForFunction(() => sim.state === 'RUNNING')
+    assert.ok(await page.evaluate(time => sim.currentTime >= time, paused[0]))
+    await page.waitForFunction(([time, pos]) => sim.currentTime > time && sim.getVehicleView()[0] > pos, paused)
+    await control(2)
+    await page.waitForFunction(() => sim.state === 'IDLE')
+    assert.equal(await page.evaluate(() => window.carMesh.count), 0)
+    assert.deepEqual(await page.evaluate(() => [sim.currentTime, sim.vehicleCount, sim.getVehicleView()[0]]), [0, 0, 0])
+    assert.deepEqual(errors, [])
+  })
+}

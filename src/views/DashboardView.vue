@@ -16,10 +16,12 @@
         </button>
       </div>
 
-      <div v-if="loadError" class="load-error">{{ loadError }}</div>
+      <div v-if="loadError" class="load-error" role="alert">
+        {{ loadError }} <button class="cancel-btn" @click="loadProjects(page)">刷新列表</button>
+      </div>
 
       <div v-if="loading" class="grid-placeholder">加载中…</div>
-      <div v-else-if="projects.length === 0" class="grid-placeholder">暂无项目，点击「新建项目」开始</div>
+      <div v-else-if="!loadError && projects.length === 0" class="grid-placeholder">暂无项目，点击「新建项目」开始</div>
       <ul v-else class="project-grid">
         <li
           v-for="p in projects"
@@ -39,26 +41,32 @@
           <button
             class="card-delete"
             title="删除项目"
+            :disabled="deleting"
             @click.stop="onDeleteProject(p.id, p.name)"
           >✕</button>
         </li>
       </ul>
+      <nav v-if="total > pageSize" class="pagination" aria-label="工程列表翻页">
+        <button class="cancel-btn" :disabled="page <= 1 || loading || deleting" @click="loadProjects(page - 1)">上一页</button>
+        <span>{{ page }} / {{ Math.ceil(total / pageSize) }} · 共 {{ total }} 项</span>
+        <button class="cancel-btn" :disabled="page * pageSize >= total || loading || deleting" @click="loadProjects(page + 1)">下一页</button>
+      </nav>
     </main>
 
-    <div v-if="createDialogOpen" class="modal-overlay" @click.self="createDialogOpen = false">
+    <div v-if="createDialogOpen" class="modal-overlay" @click.self="!creating && (createDialogOpen = false)">
       <div class="modal-box">
         <h2 class="modal-title">新建项目</h2>
         <label class="field">
           <span class="label">项目名称</span>
-          <input v-model="newName" type="text" maxlength="80" placeholder="例：东城区改造方案" autofocus />
+          <input v-model="newName" type="text" maxlength="100" placeholder="例：东城区改造方案" autofocus />
         </label>
         <label class="field">
           <span class="label">描述（可选）</span>
-          <input v-model="newDesc" type="text" maxlength="200" placeholder="方案简介" />
+          <input v-model="newDesc" type="text" maxlength="1000" placeholder="方案简介" />
         </label>
         <div v-if="createError" class="error">{{ createError }}</div>
         <div class="modal-actions">
-          <button class="cancel-btn" @click="createDialogOpen = false">取消</button>
+          <button class="cancel-btn" :disabled="creating" @click="createDialogOpen = false">取消</button>
           <button class="confirm-btn" :disabled="!newName.trim() || creating" @click="submitCreate">
             {{ creating ? '创建中…' : '创建' }}
           </button>
@@ -80,6 +88,10 @@ const router = useRouter()
 const username = ref('')
 const projects = ref<ProjectMeta[]>([])
 const loading = ref(false)
+const deleting = ref(false)
+const pageSize = 20
+const page = ref(1)
+const total = ref(0)
 const loadError = ref('')
 const creating = ref(false)
 const createError = ref('')
@@ -93,11 +105,14 @@ onMounted(async () => {
   await loadProjects()
 })
 
-async function loadProjects(): Promise<void> {
+async function loadProjects(target = 1): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    projects.value = await projectApi.list()
+    const result = await projectApi.list(target, pageSize)
+    projects.value = result.items
+    total.value = result.total
+    page.value = target
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '加载失败'
   } finally {
@@ -113,7 +128,7 @@ function onCreateProject(): void {
 }
 
 async function submitCreate(): Promise<void> {
-  if (!newName.value.trim()) return
+  if (!newName.value.trim() || creating.value) return
   creating.value = true
   createError.value = ''
   try {
@@ -133,11 +148,16 @@ async function openProject(id: string): Promise<void> {
 
 async function onDeleteProject(id: string, name: string): Promise<void> {
   if (!confirm(`确认删除项目「${name}」？此操作不可恢复。`)) return
+  deleting.value = true
   try {
     await projectApi.delete(id)
     projects.value = projects.value.filter(p => p.id !== id)
+    total.value--
+    await loadProjects(projects.value.length ? page.value : Math.max(1, page.value - 1))
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '删除失败'
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -184,6 +204,8 @@ function formatDate(iso: string): string {
   background: rgba(161,60,60,.15); color: #e89090; border: 1px solid rgba(161,60,60,.3); font-size: 12px;
 }
 .grid-placeholder { padding: 48px 0; text-align: center; color: var(--color-text-muted); font-size: 13px; }
+.pagination { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 20px 0; font-size: 13px; color: var(--color-text-muted); }
+.pagination button:disabled { opacity: .45; }
 .project-grid { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
 .project-card {
   position: relative;
@@ -201,7 +223,7 @@ function formatDate(iso: string): string {
 .card-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .card-thumb-placeholder { font-size: 48px; font-weight: 700; color: var(--color-border-strong); }
 .card-body { padding: 12px 14px; }
-.card-name { font-size: 14px; font-weight: 600; color: var(--color-text-primary); }
+.card-name { overflow-wrap: anywhere; font-size: 14px; font-weight: 600; color: var(--color-text-primary); }
 .card-meta { margin-top: 4px; font-size: 11px; color: var(--color-text-dim); }
 .card-desc { margin-top: 6px; font-size: 11px; color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-delete {

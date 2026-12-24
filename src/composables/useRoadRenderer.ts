@@ -2,12 +2,21 @@ import * as THREE from 'three'
 import { type Ref } from 'vue'
 import type { RoadSegment, RoadNode, MeshData, Point2D } from '@/types/road-network'
 import { triangulatePolygon } from '@/adapters/DelaunayTriangulator'
+import { createAsphaltTexture, ASPHALT_TILE_METERS } from '@/utils/asphaltTexture'
+import { buildMarkingGeometries, type MarkingKind } from '@/utils/roadMarkings'
 
 /** Traffic light lamp state for visual rendering */
 export type LampState = 'RED' | 'YELLOW' | 'GREEN' | 'OFF'
 
+/** 标线相对路面抬升高度（米），配合 polygonOffset 消除 z-fighting */
+const MARKING_Y_OFFSET = 0.03
+/** 路口铺面相对路面抬升高度（米）：略高于路面、低于标线，避免 z-fighting */
+const JUNCTION_Y_OFFSET = 0.04
+
 export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
   const segmentMeshes: Map<string, THREE.Mesh> = new Map()
+  /** 每条路段的默认车道标线 mesh（由断面派生，不进入 store） */
+  const segmentMarkings: Map<string, THREE.Mesh[]> = new Map()
   const nodeMarkers: Map<string, THREE.Mesh> = new Map()
   const intersectionMeshes: Map<string, THREE.Mesh> = new Map()
   const previewLine: { line: THREE.Line | null } = { line: null }
@@ -37,16 +46,44 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     }
   }
 
+  /** 程序化沥青贴图，UV 由几何创建时按世界尺寸平铺 */
+  const asphaltTexture = createAsphaltTexture()
+
   const roadMaterial = new THREE.MeshStandardMaterial({
-    color: 0x777777,
-    roughness: 0.85,
-    metalness: 0.1,
+    color: 0xffffff,
+    map: asphaltTexture,
+    roughness: 0.95,
+    metalness: 0.0,
   })
 
-  // 高亮材质（复用，避免每次 highlightSegment 创建新实例泄漏）
-  const highlightMaterial = new THREE.MeshStandardMaterial({
-    color: 0x4a90e2,
-    roughness: 0.85,
+  // 标线材质共享；polygonOffset 让标线稳定压在路面之上
+  const markingWhiteMaterial = new THREE.MeshBasicMaterial({
+    color: 0xe8e8e8,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  })
+  const markingYellowMaterial = new THREE.MeshBasicMaterial({
+    color: 0xe0bb3a,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  })
+
+  function getMarkingMaterial(kind: MarkingKind): THREE.MeshBasicMaterial {
+    return kind === 'YELLOW_SOLID' ? markingYellowMaterial : markingWhiteMaterial
+  }
+
+  // 框选及确认删除共用高亮材质。
+  const highlightMaterial = new THREE.MeshBasicMaterial({
+    color: 0xe64a43,
+    side: THREE.DoubleSide,
+    // 地面道路与网格底板同高，避免覆盖高亮。
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   })
 
   const intersectionMaterial = new THREE.MeshStandardMaterial({
@@ -147,26 +184,87 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     return geo
   }
 
+  function polylineLength(centerLine: Point2D[]): number {
+    let total = 0
+    for (let i = 1; i < centerLine.length; i++) {
+      total += Math.hypot(centerLine[i].x - centerLine[i - 1].x, centerLine[i].y - centerLine[i - 1].y)
+    }
+    return total
+  }
+
+  /** 按世界尺寸计算 UV 平铺次数，保证沥青颗粒大小与路段长短无关 */
+  function applyUvTiling(seg: RoadSegment, geo: THREE.BufferGeometry): void {
+    const uv = geo.getAttribute('uv')
+    if (!uv) return
+    const width = seg.profile?.totalWidth ?? 8
+    // centerLine 可能尚未填充（如仅更新 meshData 的重建路径），缺失时按 1 次平铺处理
+    const length = seg.length > 0
+      ? seg.length
+      : (seg.centerLine && seg.centerLine.length >= 2 ? polylineLength(seg.centerLine) : 0)
+    const uRepeat = Math.max(1, width / ASPHALT_TILE_METERS)
+    const vRepeat = Math.max(1, length / ASPHALT_TILE_METERS)
+    const scaled = new Float32Array(uv.count * 2)
+    for (let i = 0; i < uv.count; i++) {
+      scaled[i * 2] = uv.getX(i) * uRepeat
+      scaled[i * 2 + 1] = uv.getY(i) * vRepeat
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(scaled, 2))
+  }
+
+  function removeMarkings(segmentId: string): void {
+    const meshes = segmentMarkings.get(segmentId)
+    if (!meshes) return
+    for (const mesh of meshes) {
+      scene.value?.remove(mesh)
+      mesh.geometry.dispose()
+    }
+    segmentMarkings.delete(segmentId)
+  }
+
+  /** 由断面派生默认车道标线，几何烘焙在同一高程，材质共享 */
+  function addMarkings(seg: RoadSegment): void {
+    if (!scene.value || !seg.centerLine || seg.centerLine.length < 2) return
+    const elevation = (seg.elevation?.startZ ?? 0) + MARKING_Y_OFFSET
+    const meshes: THREE.Mesh[] = []
+    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, elevation)) {
+      const mesh = new THREE.Mesh(geometry, getMarkingMaterial(kind))
+      mesh.renderOrder = 2
+      mesh.userData.segmentId = seg.id
+      mesh.userData.isRoadMarking = true
+      scene.value.add(mesh)
+      meshes.push(mesh)
+    }
+    if (meshes.length > 0) segmentMarkings.set(seg.id, meshes)
+  }
+
   function addSegment(seg: RoadSegment): void {
     if (!scene.value) return
+
+    // 先构建新 geometry，成功后再拆除旧 mesh，避免构建失败时留下无渲染的空洞
+    const hasValidMeshData = seg.meshData
+      && seg.meshData.positions instanceof Float32Array
+      && seg.meshData.positions.length > 0
+    const geo = hasValidMeshData ? meshDataToGeometry(seg.meshData!) : fallbackSegmentGeometry(seg)
+    applyUvTiling(seg, geo)
+
     const existing = segmentMeshes.get(seg.id)
     if (existing) {
       scene.value.remove(existing)
       existing.geometry.dispose()
     }
-    const hasValidMeshData = seg.meshData
-      && seg.meshData.positions instanceof Float32Array
-      && seg.meshData.positions.length > 0
-    const geo = hasValidMeshData ? meshDataToGeometry(seg.meshData!) : fallbackSegmentGeometry(seg)
+    removeMarkings(seg.id)
+
     const mesh = new THREE.Mesh(geo, roadMaterial)
     mesh.receiveShadow = true
     mesh.userData.segmentId = seg.id
     scene.value.add(mesh)
     segmentMeshes.set(seg.id, mesh)
+    addMarkings(seg)
   }
 
   function removeSegment(id: string): void {
     if (!scene.value) return
+    removeMarkings(id)
     const mesh = segmentMeshes.get(id)
     if (mesh) {
       scene.value.remove(mesh)
@@ -224,7 +322,11 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     previewLine.line = null
   }
 
-  function updateIntersectionPolygon(nodeId: string, polygon: Point2D[]): void {
+  /**
+   * 重建路口铺面。传空多边形即删除该节点的铺面。
+   * elevation 由调用方显式给出（store 中的节点高程），缺省时回退到节点标记高度。
+   */
+  function updateIntersectionPolygon(nodeId: string, polygon: Point2D[], elevation?: number): void {
     if (!scene.value) return
     // Remove existing intersection mesh
     const existing = intersectionMeshes.get(nodeId)
@@ -235,15 +337,16 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     }
     // Create new mesh if polygon is valid
     if (polygon.length < 3) return
-    const node = nodeMarkers.get(nodeId)
-    const elevation = node ? node.position.y : 0
-    const meshData = triangulatePolygon(polygon, elevation + 0.01)
+    const marker = nodeMarkers.get(nodeId)
+    const baseElevation = Number.isFinite(elevation) ? elevation! : (marker ? marker.position.y : 0)
+    const meshData = triangulatePolygon(polygon, baseElevation + JUNCTION_Y_OFFSET)
     if (meshData.positions.length === 0) return
     const geo = meshDataToGeometry(meshData)
     const mesh = new THREE.Mesh(geo, intersectionMaterial)
     mesh.receiveShadow = true
     mesh.userData.nodeId = nodeId
     mesh.userData.isIntersection = true
+    mesh.renderOrder = 3
     scene.value.add(mesh)
     intersectionMeshes.set(nodeId, mesh)
   }
@@ -265,13 +368,14 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     mesh.receiveShadow = true
     mesh.userData.nodeId = nodeId
     mesh.userData.isIntersection = true
+    mesh.renderOrder = 3
     scene.value.add(mesh)
     intersectionMeshes.set(nodeId, mesh)
   }
 
-  function highlightSegment(id: string | null): void {
+  function highlightSegments(ids: ReadonlySet<string>): void {
     for (const [segId, mesh] of segmentMeshes) {
-      if (segId === id) {
+      if (ids.has(segId)) {
         mesh.material = highlightMaterial
       } else {
         mesh.material = roadMaterial
@@ -312,13 +416,10 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     if (!scene.value) return
     const existing = trafficLightGroups.get(nodeId)
     if (existing) {
+      // 子 mesh 全部引用模块级共享 geometry，这里只解除场景引用。
+      // 若在此 dispose 会连带销毁其余信号灯的 GPU 缓冲区（删除一个灯导致全部灯不可见）。
+      // 共享 geometry 生命周期归 dispose() 统一管理。
       scene.value.remove(existing)
-      // 释放子 mesh 的 geometry（共享 geometry 不在此释放，在 dispose 中统一释放）
-      existing.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.geometry.dispose()
-        }
-      })
       trafficLightGroups.delete(nodeId)
     }
   }
@@ -348,6 +449,9 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       scene.value.remove(mesh)
       mesh.geometry.dispose()
     }
+    for (const segmentId of Array.from(segmentMarkings.keys())) {
+      removeMarkings(segmentId)
+    }
     for (const mesh of nodeMarkers.values()) {
       scene.value.remove(mesh)
       mesh.geometry.dispose()
@@ -357,16 +461,13 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       mesh.geometry.dispose()
     }
     for (const group of trafficLightGroups.values()) {
+      // 只移除场景节点；共享 geometry 在下方统一 dispose，避免重复释放
       scene.value.remove(group)
-      group.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.geometry.dispose()
-        }
-      })
     }
     trafficLightGroups.clear()
     hidePreview()
     segmentMeshes.clear()
+    segmentMarkings.clear()
     nodeMarkers.clear()
     intersectionMeshes.clear()
     // 共享 Geometry
@@ -381,6 +482,9 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     lampYellowMaterial.dispose()
     lampGreenMaterial.dispose()
     roadMaterial.dispose()
+    asphaltTexture.dispose()
+    markingWhiteMaterial.dispose()
+    markingYellowMaterial.dispose()
     intersectionMaterial.dispose()
     nodeMaterial.dispose()
     highlightMaterial.dispose()
@@ -394,7 +498,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     removeNode,
     showPreview,
     hidePreview,
-    highlightSegment,
+    highlightSegments,
     updateIntersectionPolygon,
     updateIntersectionSurface,
     addTrafficLight,
@@ -405,6 +509,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     segmentMeshes,
     nodeMarkers,
     intersectionMeshes,
+    segmentMarkings,
     intersectionMaterial,
     trafficLightGroups,
   }

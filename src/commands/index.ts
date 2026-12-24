@@ -1,14 +1,14 @@
 export { HistoryStack, historyStack } from './HistoryStack'
 export {
   DrawRoadCommand,
+  BatchDeleteCommand,
+  DeleteSegmentCommand,
 } from './roadCommands'
 export type {
   AddSegmentCommand,
   AddSignalStepCommand,
   AddTrafficLightCommand,
-  BatchDeleteCommand,
   CreateParallelSegmentCommand,
-  DeleteSegmentCommand,
   MoveNodeCommand,
   MoveVertexCommand,
   RemoveSignalStepCommand,

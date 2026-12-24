@@ -1,4 +1,5 @@
-import apiClient, { type ApiResponse } from './client'
+import apiClient, { getApiError, isApiSuccess, type ApiResponse } from './client'
+import { isAxiosError } from 'axios'
 import type { CrossSectionProfile } from '@/types/road-network'
 
 export interface UserTemplatePayload {
@@ -22,15 +23,27 @@ function extractCrossSection(template: TemplateDTO): CrossSectionProfile | null 
   return snapshot?.profile ?? snapshot?.topology?.segments?.[0]?.profile ?? null
 }
 
+async function fetchSections(category: 'ROAD_SECTION' | 'CUSTOM'): Promise<CrossSectionProfile[]> {
+  try {
+    const res = await apiClient.get<ApiResponse<TemplateDTO[]>>('/templates?category=' + category)
+    return (res.data.data ?? []).flatMap(template => {
+      const profile = extractCrossSection(template)
+      if (!profile?.id || !profile.lanes?.length || !Number.isFinite(profile.totalWidth)) return []
+      return [{ ...profile, name: template.name || profile.name }]
+    })
+  } catch {
+    if (category === 'CUSTOM') return []
+    const res = await apiClient.get<ApiResponse<CrossSectionProfile[]>>('/templates/cross-sections')
+    return res.data.data ?? []
+  }
+}
+
 export const templateApi = {
   async listCrossSections(): Promise<CrossSectionProfile[]> {
-    try {
-      const res = await apiClient.get<ApiResponse<TemplateDTO[]>>('/templates?category=ROAD_SECTION')
-      return (res.data.data ?? []).map(extractCrossSection).filter((p): p is CrossSectionProfile => !!p)
-    } catch {
-      const res = await apiClient.get<ApiResponse<CrossSectionProfile[]>>('/templates/cross-sections')
-      return res.data.data ?? []
-    }
+    const [builtIn, custom] = await Promise.all([
+      fetchSections('ROAD_SECTION').catch(() => []), fetchSections('CUSTOM'),
+    ])
+    return [...builtIn, ...custom]
   },
 
   async getCrossSection(id: string): Promise<CrossSectionProfile | null> {
@@ -43,16 +56,27 @@ export const templateApi = {
     }
   },
 
-  async saveCrossSection(payload: UserTemplatePayload): Promise<TemplateDTO | null> {
-    const res = await apiClient.post<ApiResponse<TemplateDTO>>('/templates', payload)
-    return res.data.data ?? null
+  async saveCrossSection(payload: UserTemplatePayload): Promise<TemplateDTO> {
+    const res = await apiClient.post<ApiResponse<TemplateDTO>>('/templates', payload).catch(error => {
+      if (isAxiosError<ApiResponse<never>>(error) && error.response?.data?.message) {
+        throw new Error(error.response.data.message)
+      }
+      throw new Error('模板保存失败，请检查网络后重试')
+    })
+    if (!isApiSuccess(res.data) || !res.data.data?.id) {
+      throw new Error(getApiError(res.data, '模板保存失败，请重试'))
+    }
+    return res.data.data
   },
 
   async listAssets(category?: string): Promise<Array<{ id: string; name: string; category: string; thumbnail: string }>> {
     try {
       const url = category ? `/templates?category=${encodeURIComponent(category)}` : '/templates'
       const res = await apiClient.get<ApiResponse<TemplateDTO[]>>(url)
-      return (res.data.data ?? []).map((t) => ({
+      return (res.data.data ?? []).filter(t => {
+        const snapshot = t.snapshotData as {profile?: unknown; topologyData?: unknown; topology?: unknown} | undefined
+        return !(t.profile || snapshot?.profile) || snapshot?.topologyData || snapshot?.topology
+      }).map((t) => ({
         id: t.id,
         name: t.name,
         category: t.category,

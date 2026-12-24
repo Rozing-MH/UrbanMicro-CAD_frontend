@@ -1,10 +1,9 @@
-import type { TopologyData, LaneArrow, HalfEdge } from '@/types/road-network'
+import type { TopologyData } from '@/types/road-network'
 import type {
   RuleData,
   LegacyRuleData,
   TrafficRuleSetData,
 } from '@/types/traffic-rule'
-import type { ODMatrix, VehicleMixConfig } from '@/types/simulation'
 import { DEFAULT_VEHICLE_MIX } from '@/types/simulation'
 
 // ============================================================
@@ -38,18 +37,20 @@ function convertLegacyRuleData(data: LegacyRuleData): RuleData {
     }))
   }
 
-  // legacy 数据中信控直接是数组，取第一个
-  if (data.trafficLights?.length) {
-    ruleSet.trafficLight = data.trafficLights[0]
-    ruleSet.nodeControlMode = ruleSet.trafficLight.nodeId
-      ? 'TRAFFIC_LIGHT'
-      : 'NONE'
-    ruleSet.nodeId = ruleSet.trafficLight.nodeId
-  }
+  // 每个控制器单独恢复。其他扁平规则只装载一次，保存时由 Store 按节点重新分组。
+  const ruleSets: TrafficRuleSetData[] = (data.trafficLights ?? []).map((light, i) => ({
+    ...(i === 0 ? ruleSet : {
+      crosswalkEnabled: false, turnRestrictions: [], laneArrows: [],
+      laneConnectors: [], laneRestrictions: [], crosswalks: [],
+    }),
+    nodeId: light.nodeId,
+    nodeControlMode: 'TRAFFIC_LIGHT',
+    trafficLight: light,
+  }))
 
   return {
-    ruleSets: [ruleSet],
-    odConfig: {
+    ruleSets: ruleSets.length ? ruleSets : [ruleSet],
+    odConfig: data.odConfig ?? {
       pairs: [],
       vehicleMix: DEFAULT_VEHICLE_MIX,
     },

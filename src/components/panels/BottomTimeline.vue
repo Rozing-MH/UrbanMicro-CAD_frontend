@@ -202,7 +202,12 @@ function toggleCollapse(): void {
 }
 
 async function onPlay(): Promise<void> {
-  await sim.start(road.serialize(), rules.serialize(sim.odMatrix, sim.vehicleMix))
+  try {
+    await sim.start(road.serialize(), rules.serialize(sim.odMatrix, sim.vehicleMix))
+    if (sim.isRunning && editor.viewMode === 'EDIT') editor.setViewMode('SIMULATION')
+  } catch (error) {
+    editor.setError(error instanceof Error ? '仿真启动失败：' + error.message : '仿真启动失败')
+  }
 }
 
 async function onPause(): Promise<void> {

@@ -3,7 +3,7 @@
     <div class="modal-box">
       <div class="modal-header">
         <h2 class="modal-title">历史版本</h2>
-        <button class="close-btn" title="关闭" @click="onClose">✕</button>
+        <button class="close-btn" title="关闭" :disabled="loadingVersion !== null" @click="onClose">✕</button>
       </div>
 
       <div v-if="loading" class="loading-state">加载中…</div>
@@ -23,11 +23,11 @@
             </div>
           </div>
           <button
-            class="rollback-btn"
-            :disabled="rollingBack !== null"
-            @click="onRollback(s.version)"
+            class="load-btn"
+            :disabled="loadingVersion !== null || project.isSaving"
+            @click="onLoad(s.version)"
           >
-            {{ rollingBack === s.version ? '恢复中…' : '回滚' }}
+            {{ loadingVersion === s.version ? '加载中…' : '加载到本地' }}
           </button>
         </li>
       </ul>
@@ -35,13 +35,13 @@
       <div v-if="total > pageSize" class="pagination">
         <button
           class="page-btn"
-          :disabled="page <= 1"
+          :disabled="page <= 1 || loadingVersion !== null"
           @click="onPageChange(page - 1)"
         >上一页</button>
         <span class="page-info">{{ page }} / {{ totalPages }}</span>
         <button
           class="page-btn"
-          :disabled="page >= totalPages"
+          :disabled="page >= totalPages || loadingVersion !== null"
           @click="onPageChange(page + 1)"
         >下一页</button>
       </div>
@@ -60,7 +60,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'rolled-back'): void
 }>()
 
 const project = useProjectStore()
@@ -70,7 +69,7 @@ const loading = ref(false)
 const error = ref('')
 const page = ref(1)
 const pageSize = 20
-const rollingBack = ref<number | null>(null)
+const loadingVersion = ref<number | null>(null)
 
 const snapshots = computed<SnapshotInfo[]>(() => project.snapshots)
 const total = computed<number>(() => project.snapshotsTotal)
@@ -101,31 +100,33 @@ function onPageChange(newPage: number): void {
   void loadSnapshots()
 }
 
-async function onRollback(version: number): Promise<void> {
+async function onLoad(version: number): Promise<void> {
   if (!project.currentProject) return
-  if (!confirm(`确认回滚到版本 v${version}？当前未保存的修改将丢失。`)) return
+  if (!confirm(`将 v${version} 加载到本地？当前未保存的修改将丢失。服务器上的工程保持不变，保存后会生成新版本。`)) return
 
-  rollingBack.value = version
+  loadingVersion.value = version
   try {
-    await project.loadSnapshot(project.currentProject.id, version)
+    if (!await project.loadSnapshot(project.currentProject.id, version)) return
     editor.showNotification({
       type: 'success',
-      message: `已回滚到版本 v${version}`,
+      message: `已加载 v${version} 到本地，尚未保存到服务器`,
       durationMs: 3000,
     })
-    emit('rolled-back')
+    project.clearSnapshots()
+    emit('close')
   } catch (err) {
     editor.showNotification({
       type: 'error',
-      message: err instanceof Error ? err.message : '回滚失败',
+      message: err instanceof Error ? err.message : '加载历史版本失败',
       durationMs: 5000,
     })
   } finally {
-    rollingBack.value = null
+    loadingVersion.value = null
   }
 }
 
 function onClose(): void {
+  if (loadingVersion.value !== null) return
   project.clearSnapshots()
   emit('close')
 }
@@ -182,24 +183,25 @@ function formatDate(iso: string): string {
   transition: background 0.15s;
 }
 .snapshot-item:hover { background: #282d38; }
-.snapshot-info { display: flex; align-items: center; gap: 10px; }
+.snapshot-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .version-badge {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 40px; padding: 2px 8px;
   background: #2c5d99; color: #fff; border-radius: 4px;
   font-size: 11px; font-weight: 600;
 }
-.snapshot-detail { display: flex; flex-direction: column; gap: 2px; }
-.snapshot-desc { font-size: 13px; color: #d8dde6; }
+.snapshot-detail { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.snapshot-desc { font-size: 13px; color: #d8dde6; overflow-wrap: anywhere; }
 .snapshot-time { font-size: 11px; color: #8b929e; }
 
-.rollback-btn {
+.load-btn {
+  flex-shrink: 0;
   padding: 4px 12px; border-radius: 4px;
   background: #3a6e45; border: none;
   color: #fff; cursor: pointer; font-size: 12px;
 }
-.rollback-btn:hover:not(:disabled) { background: #468352; }
-.rollback-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.load-btn:hover:not(:disabled) { background: #468352; }
+.load-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .pagination {
   display: flex; align-items: center; justify-content: center; gap: 12px;

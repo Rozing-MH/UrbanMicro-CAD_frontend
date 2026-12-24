@@ -6,7 +6,6 @@ import type {
   LaneRestriction,
 } from '@/types/traffic-rule'
 import type { ODMatrix, VehicleMixConfig } from '@/types/simulation'
-import { laneArrowKey } from '@/utils/roadGeometry'
 import type { ProjectPayload } from './types'
 import { SCENE_FORMAT_VERSION } from './types'
 
@@ -42,7 +41,8 @@ export function serializeTopology(network: RoadNetwork): TopologyData {
   return {
     version: SCENE_FORMAT_VERSION,
     nodes: Array.from(network.nodes.values()),
-    segments: Array.from(network.segments.values()),
+    // Worker 网格可由中心线和断面重建，TypedArray 不能直接往返 JSON。
+    segments: Array.from(network.segments.values(), ({ meshData, ...segment }) => segment),
     lanes: Array.from(network.lanes.values()),
     laneArrows: Array.from(network.laneArrows.values()),
     halfEdges: Array.from(network.halfEdges.values()),

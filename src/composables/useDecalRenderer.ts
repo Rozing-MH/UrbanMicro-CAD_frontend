@@ -3,6 +3,7 @@
  * 使用 Three.js DecalGeometry 将箭头/斑马线/标线投影到路面 mesh 表面
  */
 import * as THREE from 'three'
+import { laneLayout } from '@/utils/roadProfiles'
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js'
 import type { Ref } from 'vue'
 import type { TurnDirection, Point2D } from '@/types/road-network'
@@ -84,17 +85,7 @@ function computeLaneOffset(
   const roadStore = useRoadNetworkStore()
   const segment = roadStore.getSegment(segmentId)
   if (!segment) return null
-  const lanes = roadStore.getLanesBySegment(segmentId)
-  if (lanes.length === 0) return null
-
-  // 按方向分组计算偏移
-  let offset = -segment.profile.totalWidth / 2
-  for (const lane of lanes) {
-    offset += lane.width / 2
-    if (lane.index === laneIndex) return offset
-    offset += lane.width / 2
-  }
-  return null
+  return laneLayout(segment.profile).centers[laneIndex] ?? null
 }
 
 /** 安全获取目标 mesh 并更新矩阵 */

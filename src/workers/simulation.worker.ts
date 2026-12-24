@@ -3,7 +3,7 @@ import type {
   SimVehicle,
   IDMParams,
   MOBILParams,
-  SimulationStats,
+  SimulationFrame,
   VehicleMixConfig,
   VehicleType,
   VehicleSpec,
@@ -1270,6 +1270,7 @@ const simApi = {
     vehicleMix: VehicleMixConfig,
     sharedBuffer: SharedArrayBuffer | ArrayBuffer,
   ): void {
+    simApi.reset()
     ctx.topology = topology
     ctx.rules = rules
     ctx.odMatrix = odMatrix
@@ -1278,12 +1279,6 @@ const simApi = {
     ctx.vehicleMix = vehicleMix
     ctx.laneIds = topology.lanes.map((lane) => lane.id)
     ctx.vehicleBuffer = new Float32Array(sharedBuffer)
-    ctx.vehicles.clear()
-    ctx.laneVehicleIndex.clear()
-    ctx.completedVehicles = 0
-    ctx.time = 0
-    ctx.running = false
-
     buildIndices(topology, rules)
   },
 
@@ -1308,7 +1303,7 @@ const simApi = {
     if (ctx.vehicleBuffer) ctx.vehicleBuffer.fill(0)
   },
 
-  tick(dt: number): { time: number; vehicleCount: number; stats: SimulationStats; laneMetrics: LaneMetricSnapshot[] } {
+  tick(dt: number): SimulationFrame {
     if (!ctx.running) {
       return {
         time: ctx.time,
@@ -1396,6 +1391,9 @@ const simApi = {
     return {
       time: ctx.time,
       vehicleCount: count,
+      vehicleData: ctx.vehicleBuffer?.buffer instanceof ArrayBuffer
+        ? ctx.vehicleBuffer.slice(0, count * VEHICLE_BUFFER_STRIDE)
+        : undefined,
       stats: {
         totalVehicles: count + ctx.completedVehicles,
         completedVehicles: ctx.completedVehicles,

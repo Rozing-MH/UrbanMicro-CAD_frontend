@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { ref, type Ref } from 'vue'
+import type { Ref } from 'vue'
 import type { SimVehicle } from '@/types/simulation'
 import { MAX_VEHICLES, VEHICLE_BUFFER_OFFSETS, VEHICLE_BUFFER_STRIDE, VEHICLE_SPECS } from '@/types/simulation'
 
@@ -73,22 +73,18 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
     progress: number,
     lateralOffset: number,
   ): void {
-    const ptIdx = Math.min(
-      Math.floor(progress * (positions.length - 1)),
-      positions.length - 2,
-    )
+    const cursor = THREE.MathUtils.clamp(progress, 0, 1) * (positions.length - 1)
+    const ptIdx = Math.min(Math.floor(cursor), positions.length - 2)
     const pos = positions[ptIdx]
-    const next = positions[ptIdx + 1] ?? pos
+    const next = positions[ptIdx + 1]
 
     // Compute perpendicular direction for lateral offset
     const perp = perpendicularDirection(pos, next)
 
     // Apply lateral offset (negative = offset to the left of travel direction)
-    dummy.position.set(
-      pos.x - perp.x * lateralOffset * LATERAL_SCALE,
-      pos.y + 0.7,
-      pos.z - perp.z * lateralOffset * LATERAL_SCALE,
-    )
+    dummy.position.lerpVectors(pos, next, cursor - ptIdx)
+    dummy.position.addScaledVector(perp, -lateralOffset * LATERAL_SCALE)
+    dummy.position.y += 0.7
     dummy.lookAt(
       next.x - perp.x * lateralOffset * LATERAL_SCALE,
       next.y + 0.7,
@@ -103,7 +99,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
 
     for (const veh of vehicles.values()) {
       const positions = lanePositions.get(veh.currentLaneId)
-      if (!positions || positions.length === 0) continue
+      if (!positions || positions.length < 2) continue
 
       const mesh = meshes.get(veh.type)
       if (!mesh) continue
@@ -145,7 +141,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       if (!mesh || !laneId) continue
 
       const positions = lanePositions.get(laneId)
-      if (!positions || positions.length === 0) continue
+      if (!positions || positions.length < 2) continue
 
       positionVehicle(positions, progress, lateralOffset)
 
@@ -170,5 +166,9 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
     meshes.clear()
   }
 
-  return { init, update, updateFromBuffer, dispose }
+  function clear(): void {
+    for (const mesh of meshes.values()) mesh.count = 0
+  }
+
+  return { init, update, updateFromBuffer, clear, dispose }
 }

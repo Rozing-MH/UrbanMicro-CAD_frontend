@@ -5,6 +5,7 @@ import type {
   Lane,
   LaneArrow,
   MeshData,
+  RoadNetwork,
   RoadNode,
   RoadSegment,
 } from '@/types/road-network'
@@ -15,13 +16,14 @@ function turnRestrictionKey(tr: TurnRestriction): string {
 }
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
+import { captureRoadNetwork, planDrawRoadTopology, type SegmentSplitPlacement } from './roadDrawTopology'
+import { planSectionRules } from './sectionRules'
+import { migrateSplitRules } from './splitRoadRules'
+import { recalculateBoundary, reshapeWarning } from '@/services/topologyHealingService'
+import type { SegmentRules } from '@/types/traffic-rule'
 
-interface RuleSnapshot {
-  laneRestrictions: LaneRestriction[]
-  laneConnectors: LaneConnector[]
-  laneArrows: LaneArrow[]
-  turnRestrictions: TurnRestriction[]
-}
+export { RoadDrawTopologyError } from './roadDrawTopology'
+export type { SegmentSplitPlacement } from './roadDrawTopology'
 
 function cloneMeshData(meshData: MeshData | undefined): MeshData | undefined {
   if (!meshData) return undefined
@@ -36,6 +38,7 @@ function cloneMeshData(meshData: MeshData | undefined): MeshData | undefined {
 function cloneSegment(segment: RoadSegment): RoadSegment {
   return {
     ...segment,
+    controlPoint: segment.controlPoint ? { ...segment.controlPoint } : undefined,
     centerLine: segment.centerLine.map((point) => ({ ...point })),
     profile: {
       ...segment.profile,
@@ -61,95 +64,82 @@ function cloneNode(node: RoadNode): RoadNode {
   }
 }
 
-function captureRulesForLaneIds(laneIds: Set<string>, segmentIds = new Set<string>()): RuleSnapshot {
-  const road = useRoadNetworkStore()
-  const rules = useTrafficRuleStore()
-  return {
-    laneRestrictions: Array.from(rules.laneRestrictions.values())
-      .filter((restriction) => laneIds.has(restriction.laneId))
-      .map((restriction) => ({ ...restriction, allowedVehicleTypes: [...restriction.allowedVehicleTypes] })),
-    laneConnectors: Array.from(rules.laneConnectors.values())
-      .filter((connector) => laneIds.has(connector.fromLaneId) || laneIds.has(connector.toLaneId))
-      .map((connector) => ({
-        ...connector,
-        fromAnchor: { ...connector.fromAnchor },
-        toAnchor: { ...connector.toAnchor },
-      })),
-    laneArrows: Array.from(road.laneArrows.values())
-      .filter((arrow) => laneIds.has(arrow.laneId))
-      .map((arrow) => ({ ...arrow, allowedDirections: [...arrow.allowedDirections] })),
-    turnRestrictions: Array.from(rules.turnRestrictions.values())
-      .filter((restriction) => segmentIds.has(restriction.fromSegmentId) || segmentIds.has(restriction.toSegmentId))
-      .map((restriction) => ({ ...restriction })),
-  }
+function generateId(): string {
+  return Math.random().toString(36).slice(2, 11) + Date.now().toString(36)
 }
 
-function removeRuleSnapshot(snapshot: RuleSnapshot): void {
-  const road = useRoadNetworkStore()
-  const rules = useTrafficRuleStore()
-  for (const restriction of snapshot.laneRestrictions) rules.removeLaneRestriction(restriction.laneId)
-  for (const connector of snapshot.laneConnectors) rules.removeLaneConnector(connector.id)
-  for (const arrow of snapshot.laneArrows) road.removeLaneArrow(arrow.nodeId, arrow.laneId)
-  let removedTurnRestriction = false
-  for (const restriction of snapshot.turnRestrictions) {
-    if (rules.turnRestrictions.delete(turnRestrictionKey(restriction))) removedTurnRestriction = true
-  }
-  if (removedTurnRestriction) rules.ruleVersion++
+interface DrawSnapshot {
+  network: RoadNetwork
+  rules?: SegmentRules
 }
 
-function restoreRuleSnapshot(snapshot: RuleSnapshot): void {
-  const road = useRoadNetworkStore()
-  const rules = useTrafficRuleStore()
-  for (const restriction of snapshot.laneRestrictions) {
-    rules.setLaneRestriction({ ...restriction, allowedVehicleTypes: [...restriction.allowedVehicleTypes] })
-  }
-  for (const connector of snapshot.laneConnectors) {
-    rules.addLaneConnector({
-      ...connector,
-      fromAnchor: { ...connector.fromAnchor },
-      toAnchor: { ...connector.toAnchor },
-    })
-  }
-  for (const arrow of snapshot.laneArrows) {
-    road.setLaneArrow({ ...arrow, allowedDirections: [...arrow.allowedDirections] })
-  }
-  for (const restriction of snapshot.turnRestrictions) rules.addTurnRestriction({ ...restriction })
-}
-
+/** 画路、交叉打断和交规迁移共用一次历史记录。 */
 export class DrawRoadCommand implements ICommand {
   readonly timestamp = Date.now()
-  private segmentId: string
-  private startNodeId: string
-  private endNodeId: string
-  private isNewStartNode: boolean
-  private isNewEndNode: boolean
+  private readonly segmentId: string
+  private snapshot: DrawSnapshot | null = null
+  private result: DrawSnapshot | null = null
+  private resolvedEndpoints: { start: string; end: string }
+  private affectedNodeIds: string[] = []
 
   constructor(
     private segment: RoadSegment,
     private startNode: RoadNode,
     private endNode: RoadNode,
-    newStartNode: boolean,
-    newEndNode: boolean,
+    private newStartNode: boolean,
+    private newEndNode: boolean,
+    private startSplit?: SegmentSplitPlacement,
+    private endSplit?: SegmentSplitPlacement,
   ) {
     this.segmentId = segment.id
-    this.startNodeId = startNode.id
-    this.endNodeId = endNode.id
-    this.isNewStartNode = newStartNode
-    this.isNewEndNode = newEndNode
+    this.resolvedEndpoints = { start: startNode.id, end: endNode.id }
   }
 
   execute(): void {
     const store = useRoadNetworkStore()
-    if (this.isNewStartNode) store.addNode(this.startNode)
-    if (this.isNewEndNode) store.addNode(this.endNode)
-    store.addSegment(this.segment)
+    const before: DrawSnapshot = { network: captureRoadNetwork(store) }
+    if (!this.result) {
+      const plan = planDrawRoadTopology(before.network, {
+        segment: this.segment,
+        startNode: this.startNode,
+        endNode: this.endNode,
+        newStartNode: this.newStartNode,
+        newEndNode: this.newEndNode,
+        startSplit: this.startSplit,
+        endSplit: this.endSplit,
+      }, generateId)
+      if (plan.splitHosts.size) before.rules = useTrafficRuleStore().captureSegmentRules()
+      const rules = before.rules && migrateSplitRules(before.network, plan, before.rules)
+      this.result = { network: plan.network, rules }
+      this.resolvedEndpoints = plan.resolvedEndpointNodeIds
+      this.affectedNodeIds = plan.affectedNodeIds
+    } else if (this.result.rules) {
+      before.rules = useTrafficRuleStore().captureSegmentRules()
+    }
+    // 规划成功才允许回滚。重做使用同一组对象 ID，后续编辑命令才能找到目标。
+    this.snapshot = before
+    this.apply(this.result)
+  }
+
+  private apply(snapshot: DrawSnapshot): void {
+    useRoadNetworkStore().restoreNetwork(snapshot.network)
+    if (snapshot.rules) useTrafficRuleStore().restoreSegmentRules(snapshot.rules)
   }
 
   undo(): void {
-    const store = useRoadNetworkStore()
-    store.removeSegment(this.segmentId)
-    if (this.isNewStartNode) store.removeNode(this.startNodeId)
-    if (this.isNewEndNode) store.removeNode(this.endNodeId)
+    if (!this.snapshot) return
+    this.apply(this.snapshot)
+    this.snapshot = null
+  }
+
+  /** 愈合后实际生效的端点节点 id（重做/连续绘制时以它为准） */
+  getResolvedEndpointNodeIds(): { start: string; end: string } {
+    return { ...this.resolvedEndpoints }
+  }
+
+  /** 本次重建边界的节点。 */
+  getAffectedNodeIds(): string[] {
+    return [...this.affectedNodeIds]
   }
 
   getDescription(): string {
@@ -160,99 +150,83 @@ export class DrawRoadCommand implements ICommand {
 /** @deprecated Use DrawRoadCommand instead */
 export type AddSegmentCommand = DrawRoadCommand
 
-export class DeleteSegmentCommand implements ICommand {
-  readonly timestamp = Date.now()
-  private snapshot: {
-    segment: RoadSegment
-    startNode: RoadNode
-    endNode: RoadNode
-    lanes: Lane[]
-    rules: RuleSnapshot
-  } | null = null
+export { BatchDeleteCommand, DeleteSegmentCommand } from './deleteRoadCommand'
 
-  constructor(private segmentId: string) {}
-
-  execute(): void {
-    const store = useRoadNetworkStore()
-    const seg = store.getSegment(this.segmentId)
-    if (!seg) return
-    const startNode = store.getNode(seg.startNodeId)
-    const endNode = store.getNode(seg.endNodeId)
-    const lanes = store.getLanesBySegment(this.segmentId).map((lane) => ({ ...lane }))
-    const laneIds = new Set(lanes.map((lane) => lane.id))
-    const rules = captureRulesForLaneIds(laneIds, new Set([this.segmentId]))
-    if (startNode && endNode) {
-      this.snapshot = {
-        segment: cloneSegment(seg),
-        startNode: cloneNode(startNode),
-        endNode: cloneNode(endNode),
-        lanes,
-        rules,
-      }
-    }
-    removeRuleSnapshot(rules)
-    store.removeSegment(this.segmentId)
-  }
-
-  undo(): void {
-    if (!this.snapshot) return
-    const store = useRoadNetworkStore()
-    const { segment, startNode, endNode, lanes, rules } = this.snapshot
-    if (!store.getNode(startNode.id)) store.addNode(startNode)
-    if (!store.getNode(endNode.id)) store.addNode(endNode)
-    store.addSegment(cloneSegment(segment))
-    for (const lane of lanes) store.addLane({ ...lane })
-    restoreRuleSnapshot(rules)
-  }
-
-  getDescription(): string {
-    return `Delete road segment ${this.segmentId}`
-  }
+interface SectionSnapshot {
+  segment: RoadSegment
+  lanes: Lane[]
+  arrows: LaneArrow[]
+  positions: { lanes: number[]; arrows: number[] }
+  rules: SegmentRules
+  boundaries: Map<string, RoadNode['polygonVertices']>
 }
 
 export class UpgradeSegmentCommand implements ICommand {
   readonly timestamp = Date.now()
   conflictMessage: string | null = null
-  private oldSegment: RoadSegment | null = null
-  private oldLanes: Lane[] = []
+  private before: SectionSnapshot | null = null
 
   constructor(
-    private segmentId: string,
+    protected segmentId: string,
     private profile: CrossSectionProfile,
     private meshData?: MeshData,
+    private editingOriginal = false,
   ) {}
 
   execute(): void {
     const store = useRoadNetworkStore()
     const segment = store.getSegment(this.segmentId)
     if (!segment) throw new Error('无法升级断面：目标路段不存在')
-
-    this.oldSegment = cloneSegment(segment)
-    this.oldLanes = store.getLanesBySegment(this.segmentId).map((lane) => ({ ...lane }))
-    const nextLaneIds = new Set(this.profile.lanes.map((_, index) => `${this.segmentId}:lane:${index}`))
-    const removedLaneIds = this.oldLanes
-      .map((lane) => lane.id)
-      .filter((laneId) => !nextLaneIds.has(laneId))
-    const conflictingRules = captureRulesForLaneIds(new Set(removedLaneIds))
-    const conflictRuleCount =
-      conflictingRules.laneRestrictions.length +
-      conflictingRules.laneConnectors.length +
-      conflictingRules.laneArrows.length
-
-    if (conflictRuleCount > 0) {
-      this.conflictMessage = `断面降级被阻止：目标断面会删除仍关联 ${conflictRuleCount} 项交规的车道，请先移除相关车道限制、连接器或箭头。`
-      throw new Error(this.conflictMessage)
+    // 只记录目标断面的原位置。导入文件的车道顺序不一定等于断面索引顺序。
+    const positions: SectionSnapshot['positions'] = { lanes: [], arrows: [] }
+    const lanes = [...store.lanes.values()].filter((lane, i) => {
+      if (lane.segmentId !== this.segmentId) return false
+      positions.lanes.push(i)
+      return true
+    })
+    const ids = new Set(lanes.map(l => l.id))
+    const arrows = [...store.laneArrows.values()].filter((a, i) => {
+      if (!ids.has(a.laneId)) return false
+      positions.arrows.push(i)
+      return true
+    })
+    const rules = useTrafficRuleStore().captureSegmentRules()
+    const target = { ...segment, profile: this.profile, meshData: this.meshData }
+    let plan
+    try {
+      const ordered = [...lanes].sort((a, b) => a.index - b.index)
+      plan = planSectionRules(segment, target, ordered, arrows, rules, this.editingOriginal)
+    } catch (err) {
+      this.conflictMessage = err instanceof Error ? err.message : '无法迁移车道规则'
+      throw err
     }
 
-    store.replaceSegmentProfile(this.segmentId, this.profile, this.meshData)
+    const boundaries = new Map<string, RoadNode['polygonVertices']>()
+    const updated = new Map<string, RoadNode['polygonVertices']>()
+    if (segment.profile.totalWidth !== target.profile.totalWidth) {
+      const segments = new Map(store.segments).set(target.id, target)
+      for (const id of [segment.startNodeId, segment.endNodeId]) {
+        const node = store.getNode(id)
+        if (!node || node.connectedSegmentIds.length < 2) continue
+        boundaries.set(id, node.polygonVertices)
+        updated.set(id, recalculateBoundary(id, store.nodes, segments))
+      }
+    }
+    // HistoryStack 会对失败命令调用 undo。完成全部检查才启用回滚。
     this.conflictMessage = null
+    this.before = { segment, lanes, arrows, rules, boundaries, positions }
+    this.apply({ segment: target, ...plan, boundaries: updated, positions })
+  }
+
+  private apply(state: SectionSnapshot): void {
+    useRoadNetworkStore().replaceSegmentProfile(state.segment, state.lanes, state.arrows, state.boundaries, state.positions)
+    useTrafficRuleStore().restoreSegmentRules(state.rules)
   }
 
   undo(): void {
-    if (!this.oldSegment) return
-    const store = useRoadNetworkStore()
-    store.replaceSegmentProfile(this.segmentId, this.oldSegment.profile, this.oldSegment.meshData)
-    for (const lane of this.oldLanes) store.addLane({ ...lane })
+    if (!this.before) return
+    this.apply(this.before)
+    this.before = null
   }
 
   getDescription(): string {
@@ -266,51 +240,7 @@ export class CreateParallelSegmentCommand extends DrawRoadCommand {
   }
 }
 
-export class SetCrossSectionCommand implements ICommand {
-  readonly timestamp = Date.now()
-  conflictMessage: string | null = null
-  private oldSegment: RoadSegment | null = null
-  private oldLanes: Lane[] = []
-
-  constructor(
-    private segmentId: string,
-    private profile: CrossSectionProfile,
-    private meshData?: MeshData,
-  ) {}
-
-  execute(): void {
-    const store = useRoadNetworkStore()
-    const segment = store.getSegment(this.segmentId)
-    if (!segment) throw new Error('无法应用断面：目标路段不存在')
-
-    this.oldSegment = cloneSegment(segment)
-    this.oldLanes = store.getLanesBySegment(this.segmentId).map((lane) => ({ ...lane }))
-    const nextLaneIds = new Set(this.profile.lanes.map((_, index) => `${this.segmentId}:lane:${index}`))
-    const removedLaneIds = this.oldLanes
-      .map((lane) => lane.id)
-      .filter((laneId) => !nextLaneIds.has(laneId))
-    const conflictingRules = captureRulesForLaneIds(new Set(removedLaneIds))
-    const conflictRuleCount =
-      conflictingRules.laneRestrictions.length +
-      conflictingRules.laneConnectors.length +
-      conflictingRules.laneArrows.length
-
-    if (conflictRuleCount > 0) {
-      this.conflictMessage = `断面变更被阻止：目标断面会删除仍关联 ${conflictRuleCount} 项交规的车道，请先移除相关车道限制、连接器或箭头。`
-      throw new Error(this.conflictMessage)
-    }
-
-    store.replaceSegmentProfile(this.segmentId, this.profile, this.meshData)
-    this.conflictMessage = null
-  }
-
-  undo(): void {
-    if (!this.oldSegment) return
-    const store = useRoadNetworkStore()
-    store.replaceSegmentProfile(this.segmentId, this.oldSegment.profile, this.oldSegment.meshData)
-    for (const lane of this.oldLanes) store.addLane({ ...lane })
-  }
-
+export class SetCrossSectionCommand extends UpgradeSegmentCommand {
   getDescription(): string {
     return `Set cross-section on segment ${this.segmentId}`
   }
@@ -319,6 +249,7 @@ export class SetCrossSectionCommand implements ICommand {
 export class UpdateSegmentCommand implements ICommand {
   readonly timestamp = Date.now()
   private beforeSegment: RoadSegment | null = null
+  private boundaries = new Map<string, RoadNode['polygonVertices']>()
 
   constructor(
     private segmentId: string,
@@ -329,14 +260,28 @@ export class UpdateSegmentCommand implements ICommand {
     const store = useRoadNetworkStore()
     const segment = store.getSegment(this.segmentId)
     if (!segment) throw new Error('无法更新路段：目标路段不存在')
+    if (this.patch.centerLine) {
+      const warning = reshapeWarning(segment, this.patch.centerLine, store.segments)
+      if (warning) throw new Error(warning)
+      for (const id of [segment.startNodeId, segment.endNodeId]) {
+        const node = store.getNode(id)
+        if (node) this.boundaries.set(id, node.polygonVertices)
+      }
+    }
     if (!this.beforeSegment) this.beforeSegment = cloneSegment(segment)
     store.updateSegment(this.segmentId, this.patch)
+    for (const id of this.boundaries.keys()) {
+      store.updateNodeBoundary(id, recalculateBoundary(id, store.nodes, store.segments))
+    }
   }
 
   undo(): void {
     if (!this.beforeSegment) return
     const store = useRoadNetworkStore()
     store.updateSegment(this.segmentId, cloneSegment(this.beforeSegment))
+    for (const [id, polygon] of this.boundaries) store.updateNodeBoundary(id, polygon)
+    this.beforeSegment = null
+    this.boundaries.clear()
   }
 
   getDescription(): string {
@@ -894,62 +839,6 @@ export class SetCrosswalkCommand implements ICommand {
 
   getDescription(): string {
     return `Set crosswalk ${this.crosswalk.id} active=${this.crosswalk.isActive}`
-  }
-}
-
-// ============================================================
-// BatchDeleteCommand — 批量删除路段/节点，支持撤销/重做
-// ============================================================
-
-export class BatchDeleteCommand implements ICommand {
-  readonly timestamp = Date.now()
-  private snapshots: Array<{
-    segment: RoadSegment
-    startNode: RoadNode
-    endNode: RoadNode
-    lanes: Lane[]
-    rules: RuleSnapshot
-  }> = []
-
-  constructor(private segmentIds: string[]) {}
-
-  execute(): void {
-    const store = useRoadNetworkStore()
-    this.snapshots = []
-    for (const segId of this.segmentIds) {
-      const seg = store.getSegment(segId)
-      if (!seg) continue
-      const startNode = store.getNode(seg.startNodeId)
-      const endNode = store.getNode(seg.endNodeId)
-      if (!startNode || !endNode) continue
-      const lanes = store.getLanesBySegment(segId).map((lane) => ({ ...lane }))
-      const laneIds = new Set(lanes.map((lane) => lane.id))
-      const rules = captureRulesForLaneIds(laneIds, new Set([segId]))
-      this.snapshots.push({
-        segment: cloneSegment(seg),
-        startNode: cloneNode(startNode),
-        endNode: cloneNode(endNode),
-        lanes,
-        rules,
-      })
-      removeRuleSnapshot(rules)
-      store.removeSegment(segId)
-    }
-  }
-
-  undo(): void {
-    const store = useRoadNetworkStore()
-    for (const snap of this.snapshots) {
-      if (!store.getNode(snap.startNode.id)) store.addNode(snap.startNode)
-      if (!store.getNode(snap.endNode.id)) store.addNode(snap.endNode)
-      store.addSegment(cloneSegment(snap.segment))
-      for (const lane of snap.lanes) store.addLane({ ...lane })
-      restoreRuleSnapshot(snap.rules)
-    }
-  }
-
-  getDescription(): string {
-    return `Batch delete ${this.segmentIds.length} segments`
   }
 }
 

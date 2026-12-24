@@ -138,9 +138,14 @@ export interface RuleData {
 
 export interface LegacyRuleData {
   version?: number
+  odConfig?: RuleODConfig
   laneRestrictions: LaneRestriction[]
   laneConnectors: LaneConnector[]
   trafficLights: TrafficLightController[]
   turnRestrictions: TurnRestriction[]
   crosswalks: Crosswalk[]
 }
+
+/** 画路时可能引用旧车道或旧路段的规则。箭头归 RoadNetwork 管理。 */
+export type SegmentRules = Pick<LegacyRuleData,
+  'laneRestrictions' | 'laneConnectors' | 'turnRestrictions' | 'trafficLights'>

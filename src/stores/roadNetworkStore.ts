@@ -23,6 +23,18 @@ import {
   laneArrowKey,
 } from '@/utils/roadGeometry'
 import { storeEventBus } from '@/stores/storeEventBus'
+import { recalculateBoundary } from '@/services/topologyHealingService'
+
+// 保留原有槽位，扩宽时把新增车道紧接在最后一个原槽位之后。
+function insertAtPositions<T>(rest: T[], items: T[], positions: number[]): T[] {
+  let next = rest.length
+  items.forEach((item, i) => {
+    const at = positions[i] ?? next
+    rest.splice(at, 0, item)
+    next = at + 1
+  })
+  return rest
+}
 
 export const useRoadNetworkStore = defineStore('roadNetwork', () => {
   const nodes = ref<Map<string, RoadNode>>(new Map())
@@ -94,6 +106,19 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     topologyVersion.value++
   }
 
+  /**
+   * 仅更新路口边界几何：不 bump topologyVersion、不发拓扑事件。
+   * 供拓扑愈合后重算边界使用，避免触发整网渲染重建。
+   */
+  function updateNodeBoundary(id: string, polygonVertices: Point2D[]): void {
+    const node = nodes.value.get(id)
+    if (!node) return
+    nodes.value.set(id, {
+      ...node,
+      polygonVertices: polygonVertices.map((point) => ({ ...point })),
+    })
+  }
+
   function getNode(id: string): RoadNode | undefined {
     return nodes.value.get(id)
   }
@@ -140,6 +165,7 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
           nodes.value.delete(nodeId)
         } else {
           nodes.value.set(nodeId, { ...n, connectedSegmentIds: updated })
+          updateNodeBoundary(nodeId, recalculateBoundary(nodeId, nodes.value, segments.value))
         }
       }
     }
@@ -208,24 +234,27 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     topologyVersion.value++
   }
 
+  /** 应用已完成规则检查的断面，保留路段、端点与半边连接。 */
   function replaceSegmentProfile(
-    segmentId: string,
-    profile: CrossSectionProfile,
-    meshData?: MeshData,
-  ): { oldLaneIds: string[]; newLaneIds: string[]; removedLaneIds: string[] } {
+    segment: RoadSegment,
+    nextLanes: Lane[],
+    arrows: LaneArrow[],
+    boundaries: Map<string, Point2D[]>,
+    positions: { lanes: number[]; arrows: number[] },
+  ): void {
+    const segmentId = segment.id
     const existing = segments.value.get(segmentId)
-    if (!existing) return { oldLaneIds: [], newLaneIds: [], removedLaneIds: [] }
+    if (!existing) return
     const oldProfile = existing.profile
-    segments.value.set(segmentId, { ...existing, profile, meshData })
-    const laneResult = rebuildSegmentLanes(segmentId)
-    for (const he of Array.from(halfEdges.value.values())) {
-      if (he.segmentId === segmentId) halfEdges.value.delete(he.id)
-    }
-    ensureSegmentHalfEdges(segments.value.get(segmentId)!)
+    const otherLanes = [...lanes.value.values()].filter(l => l.segmentId !== segmentId)
+    const otherArrows = [...laneArrows.value.values()].filter(a => lanes.value.get(a.laneId)?.segmentId !== segmentId)
+    segments.value.set(segmentId, segment)
+    lanes.value = new Map(insertAtPositions(otherLanes, nextLanes, positions.lanes).map(l => [l.id, l]))
+    laneArrows.value = new Map(insertAtPositions(otherArrows, arrows, positions.arrows).map(a => [laneArrowKey(a), a]))
+    for (const [id, vertices] of boundaries) updateNodeBoundary(id, vertices)
     topologyVersion.value++
     storeEventBus.emit('road-network:segment-upgraded', { segmentId, oldProfile })
-    storeEventBus.emit('road-network:profile-changed', { segmentId, oldProfile, newProfile: profile })
-    return laneResult
+    storeEventBus.emit('road-network:profile-changed', { segmentId, oldProfile, newProfile: segment.profile })
   }
 
   function createParallelSegmentDraft(params: {
@@ -288,13 +317,15 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     topologyVersion.value++
   }
 
-  function startDrawing(mode: DrawingMode, startPoint: Point2D, startNodeId: string | null): void {
+  function startDrawing(mode: DrawingMode, startPoint: Point2D, startNodeId: string | null, startElevation = 0): void {
     drawingContext.value = {
       ...drawingContext.value,
       state: 'DRAWING',
       mode,
       startPoint,
       startNodeId,
+      startElevation,
+      endElevation: startElevation,
       previewEndPoint: startPoint,
     }
   }
@@ -331,6 +362,11 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
 
   function setElevationMode(mode: ElevationMode): void {
     drawingContext.value = { ...drawingContext.value, currentElevationMode: mode }
+  }
+
+  function setIdleElevation(elevation: number): void {
+    if (drawingContext.value.state !== 'IDLE') return
+    drawingContext.value = { ...drawingContext.value, startElevation: elevation, endElevation: elevation }
   }
 
   function setActiveCrossSection(id: string): void {
@@ -407,13 +443,13 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     nodes, segments, lanes, laneArrows, halfEdges,
     drawingContext, selectedNodeIds, selectedSegmentIds, hoveredSegmentId, topologyVersion,
     nodeCount, segmentCount, isDrawing,
-    addNode, updateNode, removeNode, getNode,
+    addNode, updateNode, updateNodeBoundary, removeNode, getNode,
     addSegment, updateSegment, removeSegment, getSegment,
     addLane, removeLane, removeHalfEdge, getLanesBySegment, getSegmentLaneIds,
     rebuildSegmentLanes, rebuildSegmentMeshData, replaceSegmentProfile, createParallelSegmentDraft,
     setLaneArrow, removeLaneArrow,
     startDrawing, updatePreview, confirmDrawing, cancelDrawing,
-    setDrawingMode, setElevationMode, setActiveCrossSection,
+    setDrawingMode, setElevationMode, setIdleElevation, setActiveCrossSection,
     selectNode, selectSegment, clearSelection, setHoveredSegment,
     serialize, deserialize, restoreNetwork, clear,
   }

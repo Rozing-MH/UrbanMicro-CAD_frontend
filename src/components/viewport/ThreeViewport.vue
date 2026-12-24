@@ -1,6 +1,22 @@
 <template>
   <div ref="containerRef" class="three-viewport" :style="{ cursor: drawCursorStyle }">
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
+    <svg v-if="curveGuide" class="curve-guide" ref="curveOverlay">
+      <polyline fill="none" stroke="#9bdfff" stroke-width="1.5" stroke-dasharray="6 4" />
+      <circle r="8" fill="#1767af" stroke="#e6f8ff" stroke-width="2.5"
+        :class="{ 'curve-handle': editableCurve }"
+        @pointerdown.stop.prevent="beginCurveEdit" @mousedown.stop>
+        <title>拖动调整曲线控制点</title>
+      </circle>
+    </svg>
+    <form
+      v-if="editorStore.activeTool === 'PARALLEL_ROAD'" class="parallel-offset"
+      @pointerdown.stop @pointerup.stop @mousedown.stop @wheel.stop
+      @submit.prevent="createParallelRoad(parallelSourceId)"
+    >
+      <label>中心线偏移 <input v-model.number="parallelOffset" required type="number" step="any" /> m</label>
+      <button type="submit" :disabled="!parallelSourceId || parallelBusy">从选中路段生成</button>
+    </form>
     <div
       v-if="drawHud"
       class="draw-hud"
@@ -62,7 +78,7 @@
     </Teleport>
     <!-- Box selection overlay for BULLDOZER batch delete -->
     <div
-      v-if="boxSelectActive && boxSelectStart && boxSelectEnd"
+      v-if="boxSelectStart && boxSelectEnd"
       class="box-select-rect"
       :style="{
         left: Math.min(boxSelectStart.x, boxSelectEnd.x) + 'px',
@@ -71,8 +87,8 @@
         height: Math.abs(boxSelectEnd.y - boxSelectStart.y) + 'px',
       }"
     />
-    <div v-if="boxSelectActive && boxSelectedSegmentIds.size > 0" class="box-select-info">
-      已选中 {{ boxSelectedSegmentIds.size }} 条路段
+    <div v-if="boxSelectEnd" class="box-select-info">
+      将删除 {{ boxRoadCount }} 条路段 · 框内 {{ boxTargets.nodeIds.length }} 个节点 · Esc 取消
     </div>
   </div>
 </template>
@@ -104,9 +120,9 @@ import { storeEventBus } from '@/stores/storeEventBus'
 import { historyStack, type HistorySessionId } from '@/commands/HistoryStack'
 import {
   DrawRoadCommand,
+  UpdateSegmentCommand,
   AddTrafficLightCommand,
   CreateParallelSegmentCommand,
-  DeleteSegmentCommand,
   MoveNodeCommand,
   MoveVertexCommand,
   SetLaneArrowCommand,
@@ -114,16 +130,28 @@ import {
   SetTangentDirectionCommand,
   SetTurnRestrictionCommand,
   UpgradeSegmentCommand,
-  BatchDeleteCommand,
+  type SegmentSplitPlacement,
 } from '@/commands/roadCommands'
+import type { DeleteTargets } from '@/commands/deleteRoadCommand'
+import { pointAtArc } from '@/services/polylineGeometry'
 import { buildSegmentGeometry, createSegmentFromPoints, rebuildCurvedCenterLine } from '@/utils/roadGeometry'
-import { getProfileById } from '@/utils/roadProfiles'
+import { getProfileById, laneAnchors } from '@/utils/roadProfiles'
+import { buildMarkingSpecs } from '@/utils/roadMarkings'
 import { buildQuadraticCenterLine, approximateCurveLength } from '@/adapters/BezierJsAdapter'
-import { smartSnap, buildViewTransform, snapAngle, type SnapResult, type GuideLine } from '@/services/snapService'
-import { healOnSegmentAdd, recalculateBoundary, splitSegmentAtPoint, type SplitResult } from '@/services/topologyHealingService'
+import {
+  snapAngle, drawAnchorAngles, smallestJunctionAngle,
+  type SnapResult, type GuideLine,
+} from '@/services/snapService'
+import { planSegmentNode, recalculateBoundary, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
+import { sameElevation } from '@/services/roadElevation'
+import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS } from '@/services/roadTopologyError'
 import {
   adjustElevation,
+  BRIDGE_MIN_CLEARANCE,
+  distance,
   classifyPointerGesture,
+  CLICK_MAX_MOVE_PX,
+  overlapsRoad,
   estimateRoadCost,
   headingDegrees,
   polylineLength,
@@ -147,34 +175,6 @@ import { MeasurementCommand } from '@/commands/MeasurementCommand'
 import type { MeasurementResult } from '@/commands/MeasurementCommand'
 import type { TurnRestriction as TurnRestrictionType } from '@/types/traffic-rule'
 
-const DEFAULT_PROFILE: CrossSectionProfile = {
-  id: 'default-2lane',
-  name: '默认双车道',
-  lanes: [
-    { id: 'l1', width: 3.5, type: 'CAR', direction: 'FORWARD' },
-    { id: 'l2', width: 3.5, type: 'CAR', direction: 'BACKWARD' },
-  ],
-  median: { width: 0, type: 'NONE' },
-  sidewalk: { leftWidth: 1.5, rightWidth: 1.5, hasCurb: true },
-  totalWidth: 8,
-}
-
-const KNOWN_PROFILES: Record<string, CrossSectionProfile> = {
-  [DEFAULT_PROFILE.id]: DEFAULT_PROFILE,
-  'arterial-4lane-bus': {
-    id: 'arterial-4lane-bus',
-    name: '四车道公交干道',
-    lanes: [
-      { id: 'l1', width: 3.5, type: 'BUS', direction: 'FORWARD' },
-      { id: 'l2', width: 3.5, type: 'CAR', direction: 'FORWARD' },
-      { id: 'l3', width: 3.5, type: 'CAR', direction: 'BACKWARD' },
-      { id: 'l4', width: 3.5, type: 'BUS', direction: 'BACKWARD' },
-    ],
-    median: { width: 1.5, type: 'GRASS' },
-    sidewalk: { leftWidth: 2, rightWidth: 2, hasCurb: true },
-    totalWidth: 19.5,
-  },
-}
 
 const containerRef = ref<HTMLDivElement | null>(null)
 const roadStore = useRoadNetworkStore()
@@ -195,7 +195,11 @@ const cameraRef = computed(() => renderer.state.value?.camera ?? null) as Ref<TH
 const roadRenderer = useRoadRenderer(sceneRef)
 const decalRenderer = useDecalRenderer(sceneRef, roadRenderer.segmentMeshes, roadRenderer.intersectionMeshes)
 const vehicleRenderer = useVehicleRenderer(sceneRef)
-const cameraControls = useCameraControls(cameraRef, containerRef)
+const cameraControls = useCameraControls(cameraRef, containerRef, event => {
+  if (editorStore.activeTool !== 'ROAD_DRAW' || roadStore.drawingContext.mode === 'FREE') return
+  const point = screenToWorld(event)
+  if (point) updateDrawPreview(point)
+})
 const nodeAdjustStore = useNodeAdjustmentStore()
 const gizmoControls = useGizmoControls(
   cameraRef, containerRef, sceneRef, computed(() => nodeAdjustStore.gizmoMode),
@@ -226,22 +230,26 @@ async function executeHistoryCommand(
 
 const hint = computed(() => {
   switch (editorStore.activeTool) {
+    case 'SELECT': return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : ''
     case 'ROAD_DRAW': {
       const ctx = roadStore.drawingContext
-      if (ctx.mode === 'CURVE' && curveEndPoint.value) return '移动鼠标调整曲线弧度，左键确认，右键取消'
+      if (ctx.mode === 'CURVE') {
+        if (curveEnd.value) return '3 / 3 · 移动控制点调整弧度 · 左键确认 · 右键或 Esc 取消'
+        return ctx.startPoint ? '2 / 3 · 点击确定终点 · Shift 约束方向 · 右键取消' : '1 / 3 · 点击确定曲线起点'
+      }
       if (ctx.mode === 'FREE') {
-        return ctx.state === 'IDLE'
-          ? '按住左键拖拽手绘道路，松开确认，Backspace 删除最后一点'
-          : '松开左键确认手绘段，Backspace 删除最后一点，右键取消'
+        return freehandCapturing.value
+          ? '松开左键确认手绘段 · Backspace 删除最后一点 · Esc 取消'
+          : '按住左键手绘 · 在原端点继续或从别处另起一笔'
       }
       if (ctx.state !== 'IDLE') {
-        return '左键点击确认终点并连续绘制 · 右键/Esc 取消当前段 · PageUp/PageDown 调整高程 · Shift 角度约束'
+        return `左键确认终点 · Q 连续绘制${editorStore.continuousDrawing ? '开' : '关'} · 右键/Esc 取消 · PageUp/PageDown 调高程 · Shift 约束角度`
       }
       return '左键点击设置起点 · 右键/Esc 退出 · Shift 角度约束 · Alt 禁用吸附 · Ctrl 临时切换网格吸附'
     }
     case 'ROAD_UPGRADE': return '点击路段，使用左侧当前断面原位升级'
-    case 'PARALLEL_ROAD': return '点击路段，按当前断面宽度生成平行路'
-    case 'BULLDOZER': return '点击删除路段，或拖拽框选批量删除'
+    case 'PARALLEL_ROAD': return '输入偏移后点击路段，或从选中路段生成 · 负值换侧'
+    case 'BULLDOZER': return '点击或框选路段中点、节点。删除节点会同时删除相接路段'
     case 'ROAD_EDIT': return '左键选择节点拖动调整'
     case 'NODE_ADJUST': return isDraggingVertex.value ? '拖拽顶点调整边界，Esc 取消' : '点击选择路口，拖拽顶点调整边界形状'
     case 'TRAFFIC_LIGHT': return '点击交叉口添加信号灯'
@@ -265,9 +273,10 @@ const legendTitle = computed(() => {
 
 const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2()
-const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
+const pointerPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
+let drawPointer: Pick<MouseEvent, 'clientX' | 'clientY'> | null = null
 
-function screenToWorld(event: MouseEvent): Point2D | null {
+function screenToWorld(event: Pick<MouseEvent, 'clientX' | 'clientY'>): Point2D | null {
   const camera = cameraRef.value
   if (!camera || !containerRef.value) return null
   const rect = containerRef.value.getBoundingClientRect()
@@ -275,36 +284,15 @@ function screenToWorld(event: MouseEvent): Point2D | null {
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
   raycaster.setFromCamera(pointer, camera)
   const target = new THREE.Vector3()
-  if (raycaster.ray.intersectPlane(groundPlane, target)) {
+  const drawing = editorStore.activeTool === 'ROAD_DRAW'
+  if (drawing) drawPointer = { clientX: event.clientX, clientY: event.clientY }
+  pointerPlane.constant = drawing ? -roadStore.drawingContext.endElevation : 0
+  if (raycaster.ray.intersectPlane(pointerPlane, target)) {
     return { x: target.x, y: target.z }
   }
   return null
 }
 
-function snapPoint(p: Point2D): Point2D {
-  const ctx = roadStore.drawingContext
-  const cam = cameraRef.value
-  const container = containerRef.value
-  let viewTransform = null
-  if (cam && container) {
-    viewTransform = buildViewTransform(
-      { position: { x: cam.position.x, y: cam.position.y, z: cam.position.z }, fov: cam.fov },
-      container.clientWidth,
-      container.clientHeight,
-    )
-  }
-  const result = smartSnap(p, roadStore.nodes, roadStore.segments, {
-    gridSnap: editorStore.snapToGrid,
-    gridSize: editorStore.gridSize,
-    roadSnap: editorStore.snapToRoad,
-    startNodeId: ctx.startNodeId,
-    startPoint: ctx.startPoint,
-    freeMode: shiftHeld.value || roadStore.drawingContext.mode === 'FREE',
-    viewTransform,
-  })
-  lastSnapResult.value = result
-  return result.point
-}
 
 function updateSnapVisuals(result: SnapResult | null): void {
   const scene = sceneRef.value
@@ -330,14 +318,14 @@ function updateSnapVisuals(result: SnapResult | null): void {
     if (node) {
       snapHighlightMesh = new THREE.Mesh(snapHighlightGeometry, snapHighlightMaterial)
       snapHighlightMesh.rotation.x = -Math.PI / 2
-      snapHighlightMesh.position.set(node.position.x, 0.15, node.position.y)
+      snapHighlightMesh.position.set(node.position.x, node.elevation + 0.15, node.position.y)
       scene.add(snapHighlightMesh)
     }
   } else if (result.snappedToRoad) {
     // 分段吸附：在投影点显示环形高亮（确认后在此分裂并创建节点）
     snapHighlightMesh = new THREE.Mesh(snapHighlightGeometry, snapHighlightMaterial)
     snapHighlightMesh.rotation.x = -Math.PI / 2
-    snapHighlightMesh.position.set(result.point.x, 0.15, result.point.y)
+    snapHighlightMesh.position.set(result.point.x, roadStore.drawingContext.endElevation + 0.15, result.point.y)
     scene.add(snapHighlightMesh)
   }
 
@@ -363,7 +351,6 @@ function clearSnapVisuals(): void {
     scene.remove(snapHighlightMesh)
     snapHighlightMesh = null
   }
-  lastSnapResult.value = null
 }
 
 // ============================================================
@@ -387,13 +374,19 @@ const drawCursorStyle = computed(() => (
 ))
 /** 起点吸附目标：确认前不落地，取消时不留孤儿节点 */
 let pendingStart: DrawSnapTarget | null = null
+let pendingProfile: CrossSectionProfile | null = null
+let pendingAngles: number[] = []
+let submitting: DrawSnapTarget | null = null
+let lastDrawRaw: Point2D | null = null
 /** 最近一次预览目标，用于高程调整后重绘 */
 let lastPreviewTarget: DrawSnapTarget | null = null
 let pointerDownSample: PointerSample | null = null
+let rightClickStart: Point2D | null = null
 const altHeld = ref(false)
 const ctrlHeld = ref(false)
 const freehandCapturing = ref(false)
 const freehandPoints: Point2D[] = []
+let freehandRewound = false
 let shakeTimer: ReturnType<typeof setTimeout> | null = null
 let flashTimer: ReturnType<typeof setTimeout> | null = null
 const flashMeshes: THREE.Mesh[] = []
@@ -401,31 +394,32 @@ const flashMaterial = new THREE.MeshBasicMaterial({
   color: 0x8ef7ff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false,
 })
 
-/** 屏幕像素 → 世界单位（吸附半径换算） */
-function drawPixelsToUnits(px: number): number {
+/** 在相机的 CSS 像素坐标系中比较距离，原点取视口中心。 */
+function snapPointForDraw(raw: Point2D, controlOnly = false): DrawSnapTarget {
   const cam = cameraRef.value
   const container = containerRef.value
-  if (!cam || !container || container.clientHeight <= 0) return px * 0.1
-  return buildViewTransform(
-    { position: { x: cam.position.x, y: cam.position.y, z: cam.position.z }, fov: cam.fov },
-    container.clientWidth,
-    container.clientHeight,
-  ).pixelsToWorldUnits(px)
-}
-
-/** 画路专用吸附：Alt 禁用吸附，Ctrl 临时翻转网格吸附 */
-function snapPointForDraw(raw: Point2D): DrawSnapTarget {
+  if (!cam || !container) return { kind: 'FREE', point: raw, distancePx: 0 }
+  const halfWidth = container.clientWidth / 2
+  const halfHeight = container.clientHeight / 2
+  const clip = new THREE.Vector4()
+  const matrix = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
+  const elevation = roadStore.drawingContext.endElevation
   const target = resolveDrawSnap({
     raw,
+    elevation,
     nodes: roadStore.nodes,
     segments: roadStore.segments,
-    pixelsToWorldUnits: drawPixelsToUnits,
+    roadEnabled: !controlOnly && editorStore.snapToRoad,
+    project(point) {
+      clip.set(point.x, elevation, point.y, 1).applyMatrix4(matrix)
+      return { x: clip.x / clip.w * halfWidth, y: -clip.y / clip.w * halfHeight, depth: clip.w }
+    },
     gridEnabled: editorStore.snapToGrid !== ctrlHeld.value,
     gridSize: editorStore.gridSize,
     disableSnap: altHeld.value,
     previous: lastPreviewTarget,
   })
-  lastPreviewTarget = target
+  if (!controlOnly) lastPreviewTarget = target
   return target
 }
 
@@ -436,56 +430,84 @@ function constrainByShift(
   startNodeId: string | null,
 ): { target: DrawSnapTarget; guide: GuideLine } | null {
   if (target.kind === 'NODE' || target.kind === 'SEGMENT') return null
-  const result = snapAngle(start, target.point, roadStore.segments, roadStore.nodes, startNodeId, false)
+  const result = snapAngle(start, target.point, roadStore.segments, roadStore.nodes, startNodeId, false, pendingAngles)
   if (!result.guideLine) return null
-  return { target: { ...target, point: result.end }, guide: result.guideLine }
+  return { target: { kind: 'FREE', point: result.end, distancePx: 0 }, guide: result.guideLine }
+}
+
+type DrawNodeResolution =
+  | {
+    ok: true
+    node: RoadNode
+    created: boolean
+    /** SEGMENT 吸附：落在宿主路段上的打断计划，随建段命令一起提交 */
+    split?: SegmentSplitPlacement
+  }
+  | { ok: false; error: string }
+
+/** 解析 SEGMENT 吸附目标的打断计划（纯查询）；失败时返回提示文案 */
+function resolveSegmentPlacement(
+  target: DrawSnapTarget,
+): { plan: NonNullable<ReturnType<typeof planSegmentNode>> } | { error: string } {
+  const seg = target.segmentId ? roadStore.getSegment(target.segmentId) : undefined
+  if (!seg) return { error: '该路段已变化，请重新选择' }
+  const plan = planSegmentNode(seg, target.point)
+  if (!plan || Math.min(plan.arc, plan.length - plan.arc) < MIN_SEGMENT_LENGTH - 1e-6) {
+    return { error: `距路口过近，接入后两侧各需 ≥ ${MIN_SEGMENT_LENGTH}m` }
+  }
+  return { plan }
 }
 
 /**
  * 把吸附目标解析成节点。
- * 新建节点此时不落地，交由 DrawRoadCommand 负责入 store/撤销，
- * 避免确认失败时留下孤儿节点。
+ * 所有解析都不落地：节点由 DrawRoadCommand 统一写入/撤销，
+ * SEGMENT 吸附的打断点也随命令执行，避免失败时留下孤儿节点或半截路段。
  */
-function materializeDrawNode(target: DrawSnapTarget): { node: RoadNode; created: boolean } | null {
-  if (target.kind === 'NODE' && target.nodeId) {
-    const node = roadStore.getNode(target.nodeId)
-    return node ? { node, created: false } : null
+function materializeDrawNode(target: DrawSnapTarget, elevation: number): DrawNodeResolution {
+  if (target.kind === 'NODE') {
+    const node = target.nodeId ? roadStore.getNode(target.nodeId) : undefined
+    if (!node) return { ok: false, error: '节点已失效，请重新选择' }
+    if (!sameElevation(node.elevation, elevation)) return { ok: false, error: '节点高程已变化，请重新选择' }
+    return { ok: true, node, created: false }
   }
-  if (target.kind === 'SEGMENT' && target.segmentId) {
-    const newNodeId = splitSegmentAtSnapPoint(target.segmentId, target.point)
-    const node = newNodeId ? roadStore.getNode(newNodeId) : undefined
-    if (!node) {
-      editorStore.showNotification({ type: 'warning', message: '该分段已分裂，请重新选择落点', durationMs: 2500 })
-      return null
+  if (target.kind === 'SEGMENT') {
+    if (!target.segmentId) return { ok: false, error: '该路段已变化，请重新选择' }
+    const placement = resolveSegmentPlacement(target)
+    if ('error' in placement) return { ok: false, error: placement.error }
+    if (!sameElevation(placement.plan.elevation, elevation)) return { ok: false, error: '道路高程已变化，请重新选择' }
+    const node: RoadNode = {
+      id: genId(),
+      position: { ...placement.plan.projection },
+      elevation: placement.plan.elevation,
+      controlMode: 'NONE',
+      connectedSegmentIds: [],
+      polygonVertices: [],
     }
-    return { node, created: false }
+    return {
+      ok: true,
+      node,
+      created: true,
+      split: {
+        hostSegmentId: target.segmentId,
+        point: { ...placement.plan.projection },
+        nodeId: node.id,
+        elevation: placement.plan.elevation,
+      },
+    }
   }
-  const found = findOrCreateNode(target.point)
-  return { node: found.node, created: found.created }
-}
-
-/** 在现有分段的吸附点处分裂并创建节点（与拓扑愈合同为非撤销路径） */
-function splitSegmentAtSnapPoint(segmentId: string, point: Point2D): string | null {
-  const seg = roadStore.getSegment(segmentId)
-  if (!seg) return null
-  const split = splitSegmentAtPoint(seg, point, roadStore.nodes, genId)
-  if (!split) return null
-  roadStore.addNode(split.node)
-  roadRenderer.addNode(split.node)
-  for (const half of [split.seg1, split.seg2]) {
-    roadStore.addSegment(half)
-    roadRenderer.addSegment(half)
+  // 自由或网格落点已经过吸附判定，不能再次按世界距离偷偷改写。
+  return {
+    ok: true,
+    created: true,
+    node: {
+      id: genId(), position: { ...target.point }, elevation,
+      controlMode: 'NONE', connectedSegmentIds: [], polygonVertices: [],
+    },
   }
-  roadStore.removeSegment(seg.id)
-  roadRenderer.removeSegment(seg.id)
-  recalculateBoundaryForNode(split.node.id)
-  recalculateBoundaryForNode(seg.startNodeId)
-  recalculateBoundaryForNode(seg.endNodeId)
-  return split.node.id
 }
 
 /** 统计当前预览的 HUD 数据（长度 / 角度 / 坡度 / 成本 / 无效原因） */
-function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile): DrawHudState {
+function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile, centerLine: Point2D[]): DrawHudState {
   const ctx = roadStore.drawingContext
   const hud: DrawHudState = {
     snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
@@ -494,18 +516,23 @@ function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile): Dra
     invalid: false,
   }
   if (ctx.state === 'IDLE' || !ctx.startPoint) return hud
-  const centerLine = [ctx.startPoint, target.point]
   const length = polylineLength(centerLine)
   const slope = slopePercent(ctx.startElevation, ctx.endElevation, length)
   const cost = estimateRoadCost(length, profile)
   const relativeHeight = ctx.endElevation - ctx.startElevation
+  const heading = headingDegrees(ctx.startPoint, centerLine[1])
+  const angle = length > 0 ? smallestJunctionAngle(heading, pendingAngles) : null
   const parts = [
     `${length.toFixed(1)}m`,
-    `${headingDegrees(ctx.startPoint, target.point).toFixed(0)}°`,
+    `宽 ${profile.totalWidth}m`,
+    `方向 ${heading.toFixed(0)}°`,
+    ...(angle === null ? [] : [`最小夹角 ${angle.toFixed(0)}°`]),
     `${slope.toFixed(1)}%`,
     `¥${cost.toLocaleString()}`,
   ]
-  if (ctx.currentElevationMode !== 'GROUND') parts.push(`高差 ${relativeHeight.toFixed(1)}m`)
+  if (ctx.currentElevationMode !== 'GROUND' || ctx.endElevation || relativeHeight) {
+    parts.push(`终点 ${ctx.endElevation.toFixed(2)}m · 高差 ${relativeHeight.toFixed(2)}m`)
+  }
   hud.metrics = parts.join(' · ')
   const validation = validateSegment({
     centerLine,
@@ -513,12 +540,37 @@ function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile): Dra
     slopePct: slope,
     slopeLimit: SLOPE_LIMITS[ctx.currentElevationMode],
     allowSteep: editorStore.allowSteepSlope,
-    existingSegments: roadStore.segments.values(),
-    startNodeId: ctx.startNodeId,
   })
   if (!validation.valid) {
     hud.invalid = true
     hud.reason = validation.reason
+    return hud
+  }
+  if (junctionFull(target)) return { ...hud, invalid: true, reason: JUNCTION_LIMIT_MESSAGE }
+  const path = { centerLine, elevation: { startZ: ctx.startElevation, endZ: ctx.endElevation } }
+  if (overlapsRoad(path, roadStore.segments.values())) {
+    return { ...hud, invalid: true, reason: '与已有道路重叠，请换个方向' }
+  }
+  if (ctx.mode === 'STRAIGHT') {
+    const { warning, minGap } = straightJunctionPreview(path, roadStore)
+    if (warning) return { ...hud, invalid: true, reason: warning }
+    if (minGap !== undefined) {
+      hud.metrics += ` · 跨层不连通，最小高差 ${minGap.toFixed(2)}m`
+      if (minGap < BRIDGE_MIN_CLEARANCE) hud.metrics += '，请核对净空'
+    }
+  }
+  if (target.kind === 'SEGMENT') {
+    const placement = resolveSegmentPlacement(target)
+    if ('error' in placement) {
+      hud.invalid = true
+      hud.reason = placement.error
+    } else if (pendingStart?.kind === 'SEGMENT') {
+      const startPlacement = resolveSegmentPlacement(pendingStart)
+      if ('error' in startPlacement) {
+        hud.invalid = true
+        hud.reason = `起点不可用：${startPlacement.error}`
+      }
+    }
   }
   return hud
 }
@@ -575,12 +627,38 @@ function playConfirmTone(): void {
   }
 }
 
+function junctionFull(target: DrawSnapTarget): boolean {
+  return !!target.nodeId && (roadStore.getNode(target.nodeId)?.connectedSegmentIds.length ?? 0) >= MAX_JUNCTION_ARMS
+}
+
 /** 起点确认：记录吸附目标并进入绘制状态，不立即落地节点 */
-function beginDrawAt(target: DrawSnapTarget): void {
+function beginDrawAt(target: DrawSnapTarget, continuedProfile?: CrossSectionProfile): void {
   const ctx = roadStore.drawingContext
+  if (junctionFull(target)) {
+    if (!continuedProfile) {
+      editorStore.showNotification({ type: 'warning', message: JUNCTION_LIMIT_MESSAGE, durationMs: 2500 })
+    }
+    return
+  }
+  let startElevation = ctx.endElevation
+  if (target.kind === 'SEGMENT') {
+    const placement = resolveSegmentPlacement(target)
+    if ('error' in placement) {
+      editorStore.showNotification({ type: 'warning', message: placement.error, durationMs: 2500 })
+      return
+    }
+    startElevation = placement.plan.elevation
+  }
   pendingStart = target
+  lastDrawRaw = null
   const startNodeId = target.kind === 'NODE' ? (target.nodeId ?? null) : null
-  roadStore.startDrawing(ctx.mode, { ...target.point }, startNodeId)
+  const node = startNodeId ? roadStore.getNode(startNodeId) : undefined
+  const inherited = node?.connectedSegmentIds.length === 1
+    ? roadStore.getSegment(node.connectedSegmentIds[0])?.profile
+    : undefined
+  pendingProfile = continuedProfile ?? inherited ?? getProfileById(editorStore.activeProfileId)
+  pendingAngles = drawAnchorAngles(target.point, startNodeId, target.segmentId, roadStore.segments, roadStore.nodes)
+  roadStore.startDrawing(ctx.mode, { ...target.point }, startNodeId, node?.elevation ?? startElevation)
   lastPreviewTarget = target
   if (startNodeId) flashNode(startNodeId)
   drawHud.value = {
@@ -595,9 +673,14 @@ function beginDrawAt(target: DrawSnapTarget): void {
 /** 取消未确认段：回到悬停态但保留工具（右键第二下 / 失焦 / Esc 首层） */
 function cancelCurrentSegment(): void {
   pendingStart = null
+  drawPointer = null
+  pendingProfile = null
+  pendingAngles = []
+  pointerDownSample = null
+  lastDrawRaw = null
   freehandCapturing.value = false
   freehandPoints.length = 0
-  resetCurveState()
+  curveEnd.value = null
   roadStore.cancelDrawing()
   clearPreview()
   clearDrawHud()
@@ -606,13 +689,13 @@ function cancelCurrentSegment(): void {
 }
 
 /** 把起点连续绘制到已确认的节点 */
-function continueFromNode(nodeId: string): void {
+function continueFromNode(nodeId: string, profile: CrossSectionProfile): void {
   const node = roadStore.getNode(nodeId)
   if (!node) {
     roadStore.cancelDrawing()
     return
   }
-  beginDrawAt({ kind: 'NODE', point: { ...node.position }, nodeId, distancePx: 0 })
+  beginDrawAt({ kind: 'NODE', point: { ...node.position }, nodeId, distancePx: 0 }, profile)
 }
 
 interface LaneAnchor {
@@ -629,15 +712,101 @@ const isDragging = ref(false)
 const dragNodeId = ref<string | null>(null)
 const dragStartNodePos = ref<Point2D | null>(null)
 
-// Curve drawing state: after setting start+end, mouse controls the Bezier handle
-const curveEndPoint = ref<Point2D | null>(null)
-const curveEndNodeId = ref<string | null>(null)
-const curveEndNodeCreated = ref(false)
-const curveEndNode = ref<RoadNode | null>(null)
+// 第二次点击锁定完整吸附目标，确认控制点之前不切分宿主。
+const curveEnd = shallowRef<DrawSnapTarget | null>(null)
+const curveOverlay = shallowRef<SVGSVGElement | null>(null)
+const editableCurve = computed(() => {
+  if (editorStore.activeTool !== 'SELECT' || roadStore.selectedSegmentIds.size !== 1) return null
+  const segment = roadStore.getSegment([...roadStore.selectedSegmentIds][0])
+  return segment?.isCurved && segment.controlPoint ? segment : null
+})
+const curveEdit = shallowRef<{ source: RoadSegment; point: Point2D; session: HistorySessionId } | null>(null)
+const curveGuide = computed(() => {
+  const seg = editableCurve.value
+  if (seg?.controlPoint) {
+    return [seg.centerLine[0], curveEdit.value?.point ?? seg.controlPoint, seg.centerLine[seg.centerLine.length - 1]]
+  }
+  const ctx = roadStore.drawingContext
+  if (ctx.startPoint && ctx.controlPoint && curveEnd.value) {
+    return [ctx.startPoint, ctx.controlPoint, curveEnd.value.point]
+  }
+  return null
+})
 
-// Smart snap state
+/** 在同一相机下投影辅助线和拖动手柄，尺寸保持为 CSS 像素。 */
+function positionCurveGuide(): void {
+  const svg = curveOverlay.value
+  const camera = cameraRef.value
+  const guide = curveGuide.value
+  if (!svg || !camera || !guide) return
+  const width = svg.clientWidth, height = svg.clientHeight
+  const points = guide.map(p => new THREE.Vector3(p.x, 0, p.y).project(camera))
+  svg.style.visibility = points[1].z > 1 ? 'hidden' : 'visible'
+  const screen = points.map(p => [(1 + p.x) * width / 2, (1 - p.y) * height / 2])
+  svg.querySelector('polyline')?.setAttribute('points', screen.map(p => p.join(',')).join(' '))
+  const handle = svg.querySelector('circle')
+  handle?.setAttribute('cx', String(screen[1][0]))
+  handle?.setAttribute('cy', String(screen[1][1]))
+}
+
+function beginCurveEdit(event: PointerEvent): void {
+  const source = editableCurve.value
+  const session = editorStore.historySessionId
+  if (event.button !== 0 || !source?.controlPoint || session === null) return
+  curveEdit.value = { source, point: source.controlPoint, session }
+}
+
+function previewCurveEdit(raw: Point2D): void {
+  const edit = curveEdit.value
+  if (!edit) return
+  const point = snapPointForDraw(raw, true).point
+  curveEdit.value = { ...edit, point }
+  const seg = edit.source
+  const line = buildQuadraticCenterLine(seg.centerLine[0], point, seg.centerLine[seg.centerLine.length - 1])
+  const reason = reshapeWarning(seg, line, roadStore.segments)
+  drawHud.value = {
+    snapLabel: `控制点 (${point.x.toFixed(1)}, ${point.y.toFixed(1)})`,
+    metrics: `长度 ${polylineLength(line).toFixed(1)}m`,
+    reason, invalid: !!reason,
+  }
+  drawPreviewRoad(line[0], line[line.length - 1], seg.profile, line, seg.elevation.startZ)
+}
+
+function cancelCurveEdit(): void {
+  if (!curveEdit.value) return
+  curveEdit.value = null
+  clearPreview()
+  clearDrawHud()
+}
+
+async function commitCurveEdit(): Promise<void> {
+  const edit = curveEdit.value
+  if (!edit) return
+  const { source, point, session } = edit
+  const warning = drawHud.value?.reason
+  if (warning) editorStore.showNotification({ type: 'warning', message: warning, durationMs: 3000 })
+  if (warning || !source.controlPoint || distance(point, source.controlPoint) < 1e-6) {
+    cancelCurveEdit()
+    return
+  }
+  const line = buildQuadraticCenterLine(source.centerLine[0], point, source.centerLine[source.centerLine.length - 1])
+  try {
+    const meshData = await buildRoadMesh(line, source.profile, source.elevation.startZ)
+    if (curveEdit.value !== edit || editableCurve.value !== source || !isCurrentHistorySession(session)) return
+    await executeHistoryCommand(new UpdateSegmentCommand(source.id, {
+      controlPoint: point, centerLine: line, length: polylineLength(line), meshData,
+    }), session)
+  } catch (err) {
+    if (isCurrentHistorySession(session)) editorStore.showNotification({
+      type: 'error', message: err instanceof Error ? err.message : '调整曲线失败', durationMs: 3000,
+    })
+  } finally {
+    if (curveEdit.value === edit) cancelCurveEdit()
+  }
+}
+
+watch(editableCurve, cancelCurveEdit)
 const shiftHeld = ref(false)
-const lastSnapResult = ref<SnapResult | null>(null)
 let guideLineMesh: THREE.Line | null = null
 let snapHighlightMesh: THREE.Mesh | null = null
 const snapHighlightGeometry = new THREE.RingGeometry(0.8, 1.2, 16)
@@ -677,10 +846,12 @@ const dragTangentStartDir = ref<Point3D | null>(null)
 const dragTangentStartLen = ref<number>(0)
 
 // Box selection state (BULLDOZER batch delete)
-const boxSelectActive = ref(false)
+const props = defineProps<{ deletionPreview?: string[] }>()
+const emit = defineEmits<{ 'request-delete': [targets: DeleteTargets] }>()
 const boxSelectStart = ref<{ x: number; y: number } | null>(null)
 const boxSelectEnd = ref<{ x: number; y: number } | null>(null)
-const boxSelectedSegmentIds = ref<Set<string>>(new Set())
+const boxTargets = shallowRef<DeleteTargets>({ segmentIds: [], nodeIds: [] })
+const boxRoadCount = ref(0)
 
 // Gizmo drag tracking — commit MoveNodeCommand on drag end
 const gizmoDragNodeId = ref<string | null>(null)
@@ -713,13 +884,6 @@ const previewCenterLineMaterial = new THREE.LineBasicMaterial({
   color: 0xffcc00,
   transparent: true,
   opacity: 0.8,
-})
-const previewCenterLineDashedMaterial = new THREE.LineDashedMaterial({
-  color: 0xffcc00,
-  dashSize: 1,
-  gapSize: 0.5,
-  transparent: true,
-  opacity: 0.6,
 })
 const previewEdgeMaterial = new THREE.LineBasicMaterial({
   color: 0x666666,
@@ -1159,12 +1323,15 @@ function drawPreviewRoad(
   const group = new THREE.Group()
 
   // Semi-transparent road surface — red if slope exceeds limit
-  const elevDiff = (roadStore.drawingContext.endElevation ?? 0) - (roadStore.drawingContext.startElevation ?? 0)
+  const editing = curveEdit.value?.source.elevation
+  const elevDiff = editing ? editing.endZ - editing.startZ : roadStore.drawingContext.endElevation - roadStore.drawingContext.startElevation
   const slopePct = length > 0.01 ? Math.abs(elevDiff / length * 100) : 0
-  const elevationMode: ElevationMode = roadStore.drawingContext.currentElevationMode
+  const elevationMode: ElevationMode = editing?.mode ?? roadStore.drawingContext.currentElevationMode
   const slopeLimit = SLOPE_LIMITS[elevationMode]
   const slopeOverLimit = slopePct > slopeLimit
-  const surfaceMat = slopeOverLimit ? previewSurfaceOverLimitMaterial : previewSurfaceMaterial
+  group.name = 'road-preview'
+  const surfaceMat = drawHud.value?.invalid || (slopeOverLimit && !editorStore.allowSteepSlope)
+    ? previewSurfaceOverLimitMaterial : previewSurfaceMaterial
 
   // Build ribbon surface from centerLine
   const leftEdge = offsetCenterLineLocal(pts, halfWidth)
@@ -1190,31 +1357,17 @@ function drawPreviewRoad(
     group.add(new THREE.Mesh(surfGeom, surfaceMat))
   }
 
-  // Lane divider lines (dashed white)
-  const totalLaneW = profile.lanes.reduce((s, l) => s + l.width, 0)
-  let lanePos = -totalLaneW / 2
-  for (let i = 0; i < profile.lanes.length - 1; i++) {
-    lanePos += profile.lanes[i].width
-    const divPts = offsetCenterLineLocal(pts, lanePos)
-    if (divPts.length >= 2) {
-      const lg = new THREE.BufferGeometry().setFromPoints(
-        divPts.map(p => new THREE.Vector3(p.x, E + 0.01, p.y))
-      )
-      const line = new THREE.Line(lg, previewLaneDividerMaterial)
-      line.computeLineDistances()
-      group.add(line)
-    }
-  }
-
-  // Center line (yellow — solid if median, dashed otherwise)
-  const clPoints = pts.map(p => new THREE.Vector3(p.x, E + 0.01, p.y))
-  const clGeom = new THREE.BufferGeometry().setFromPoints(clPoints)
-  if (profile.median && profile.median.width > 0) {
-    group.add(new THREE.Line(clGeom, previewCenterLineMaterial))
-  } else {
-    const cl = new THREE.Line(clGeom, previewCenterLineDashedMaterial)
-    cl.computeLineDistances()
-    group.add(cl)
+  // 预览与成路共用断面布局，包括非对称人行道和隔离带。
+  for (const { offset, kind } of buildMarkingSpecs(profile)) {
+    const points = offsetCenterLineLocal(pts, offset)
+    const geometry = new THREE.BufferGeometry().setFromPoints(
+      points.map(p => new THREE.Vector3(p.x, E + 0.01, p.y)),
+    )
+    const material = kind === 'YELLOW_SOLID' ? previewCenterLineMaterial
+      : kind === 'WHITE_DASHED' ? previewLaneDividerMaterial : previewEdgeMaterial
+    const line = new THREE.Line(geometry, material)
+    if (kind === 'WHITE_DASHED') line.computeLineDistances()
+    group.add(line)
   }
 
   // Edge lines (road surface boundary)
@@ -1229,7 +1382,7 @@ function drawPreviewRoad(
 
   // Measurement label (length + slope + mode)
   const midIdx = Math.floor(pts.length / 2)
-  const midPt = pts[midIdx]
+  const midPt = pts.length === 2 ? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 } : pts[midIdx]
   const dx = end.x - start.x
   const dy = end.y - start.y
   const baseLen = Math.hypot(dx, dy) || 1
@@ -1271,124 +1424,17 @@ function offsetCenterLineLocal(centerLine: Point2D[], offset: number): Point2D[]
   return result
 }
 
-type NetworkSnapshot = Parameters<typeof roadStore.restoreNetwork>[0]
-
-/**
- * 拓扑愈合失败后的整体回滚。
- * 愈合会先删除被交点打断的旧路段（级联删除车道/半边/孤立节点），
- * 中途失败必须恢复快照，否则旧路段被拆掉却没有替代路段，路网永久损坏。
- */
-function rollbackTopologyHealing(
-  snapshot: NetworkSnapshot,
-  result: SplitResult,
-  newSegment: RoadSegment,
-): void {
-  roadStore.restoreNetwork(snapshot)
-
-  // 渲染层与恢复后的 store 对齐：只修复本次愈合涉及的对象
-  const touchedSegmentIds = new Set([
-    ...result.removedSegmentIds,
-    ...result.newSegments.map((seg) => seg.id),
-  ])
-  for (const segId of touchedSegmentIds) {
-    const seg = roadStore.segments.get(segId)
-    if (seg) {
-      roadRenderer.addSegment(seg)
-    } else {
-      roadRenderer.removeSegment(segId)
-    }
-  }
-
-  const touchedNodeIds = new Set<string>([
-    newSegment.startNodeId,
-    newSegment.endNodeId,
-    ...result.newNodes.map((node) => node.id),
-  ])
-  for (const segId of result.removedSegmentIds) {
-    const seg = snapshot.segments.get(segId)
-    if (!seg) continue
-    touchedNodeIds.add(seg.startNodeId)
-    touchedNodeIds.add(seg.endNodeId)
-  }
-  for (const nodeId of touchedNodeIds) {
-    if (roadStore.nodes.has(nodeId)) {
-      roadRenderer.addNode(roadStore.nodes.get(nodeId)!)
-      recalculateBoundaryForNode(nodeId)
-    } else {
-      roadRenderer.removeNode(nodeId)
-      roadRenderer.updateIntersectionPolygon(nodeId, [])
-    }
-  }
-}
-
-function applyTopologyHealing(newSegment: RoadSegment): void {
-  // 拓扑愈合/交点边界计算属于增强效果：失败不能阻断画路主流程
-  // 快照在首次变更前采集，失败时整体回滚（含渲染层），保证 store 与场景一致
-  const snapshot: NetworkSnapshot = {
-    nodes: new Map(roadStore.nodes),
-    segments: new Map(roadStore.segments),
-    lanes: new Map(roadStore.lanes),
-    laneArrows: new Map(roadStore.laneArrows),
-    halfEdges: new Map(roadStore.halfEdges),
-  }
-  let result: SplitResult | null = null
-  try {
-    const network = { nodes: roadStore.nodes, segments: roadStore.segments, lanes: roadStore.lanes, laneArrows: roadStore.laneArrows, halfEdges: roadStore.halfEdges }
-    result = healOnSegmentAdd(newSegment, network, genId)
-    // Remove old half-edges for replaced segments
-    for (const heId of result.removedHalfEdgeIds) {
-      roadStore.removeHalfEdge(heId)
-    }
-    // Remove replaced segments
-    for (const segId of result.removedSegmentIds) {
-      roadStore.removeSegment(segId)
-      roadRenderer.removeSegment(segId)
-    }
-    // Add new nodes
-    for (const node of result.newNodes) {
-      roadStore.addNode(node)
-      roadRenderer.addNode(node)
-    }
-    // Add new segments (addSegment auto-creates half-edges via ensureSegmentHalfEdges)
-    for (const seg of result.newSegments) {
-      roadStore.addSegment(seg)
-      roadRenderer.addSegment(seg)
-    }
-    // Recalculate boundary polygons for affected nodes
-    recalculateBoundaryForNode(newSegment.startNodeId)
-    recalculateBoundaryForNode(newSegment.endNodeId)
-    for (const node of result.newNodes) {
-      recalculateBoundaryForNode(node.id)
-    }
-  } catch (err) {
-    if (result) {
-      rollbackTopologyHealing(snapshot, result, newSegment)
-    }
-    editorStore.showNotification({
-      type: 'warning',
-      message: '拓扑愈合失败，本次打断已回滚',
-      durationMs: 3000,
-    })
-  }
-}
-
-/** 判断两个节点之间是否已存在路段（双向） */
-function hasSegmentBetween(nodeAId: string, nodeBId: string): boolean {
-  for (const seg of roadStore.segments.values()) {
-    if (
-      (seg.startNodeId === nodeAId && seg.endNodeId === nodeBId) ||
-      (seg.startNodeId === nodeBId && seg.endNodeId === nodeAId)
-    ) {
-      return true
-    }
-  }
-  return false
-}
 
 function recalculateBoundaryForNode(nodeId: string): void {
+  const node = roadStore.getNode(nodeId)
+  if (!node) {
+    roadRenderer.updateIntersectionPolygon(nodeId, [])
+    return
+  }
   const boundary = recalculateBoundary(nodeId, roadStore.nodes, roadStore.segments)
-  roadStore.updateNode(nodeId, { polygonVertices: boundary })
-  roadRenderer.updateIntersectionPolygon(nodeId, boundary)
+  // 边界是几何派生数据：不走 updateNode，避免触发全局拓扑重建
+  roadStore.updateNodeBoundary(nodeId, boundary)
+  roadRenderer.updateIntersectionPolygon(nodeId, boundary, node.elevation)
 }
 
 // ============================================================
@@ -1780,128 +1826,169 @@ function toSnapResult(target: DrawSnapTarget, guide: GuideLine | null): SnapResu
 
 /** 悬停态：显示吸附标签与高亮，不生成任何几何 */
 function updateHoverFeedback(target: DrawSnapTarget): void {
+  const placement = target.kind === 'SEGMENT' ? resolveSegmentPlacement(target) : null
+  const reason = junctionFull(target) ? JUNCTION_LIMIT_MESSAGE : placement && 'error' in placement ? placement.error : null
   drawHud.value = {
     snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
-    metrics: '',
-    reason: null,
-    invalid: false,
+    metrics: `起点高程 ${roadStore.drawingContext.endElevation.toFixed(2)}m`,
+    reason,
+    invalid: !!reason,
   }
-  drawCursor.value = target.kind === 'NODE' || target.kind === 'SEGMENT' ? 'copy' : 'crosshair'
+  drawCursor.value = reason ? 'not-allowed' : target.kind === 'NODE' || target.kind === 'SEGMENT' ? 'copy' : 'crosshair'
   updateSnapVisuals(toSnapResult(target, null))
 }
 
-/** 绘制态：更新预览几何 + HUD + 光标 */
-function updateDrawFeedback(target: DrawSnapTarget, guide: GuideLine | null, baseElevation: number): void {
-  const ctx = roadStore.drawingContext
-  const profile = getProfileById(editorStore.activeProfileId)
-  if (!ctx.startPoint) return
-  roadStore.updatePreview(target.point, null, ctx.endElevation)
-  updateSnapVisuals(toSnapResult(target, guide))
-  const hud = buildDrawHud(target, profile)
-  drawHud.value = hud
-  drawCursor.value = hud.invalid ? 'not-allowed' : 'crosshair'
-  drawPreviewRoad(ctx.startPoint, target.point, profile, undefined, baseElevation)
+/** 预览和提交共用最终路径。控制点只吸附网格，不改变路网连接。 */
+interface DrawPath {
+  target: DrawSnapTarget
+  line: Point2D[]
+  control?: Point2D
+  guide?: GuideLine
 }
 
-/** 指针移动入口（ROAD_DRAW）：自由手绘采集 / 悬停 / 绘制预览 */
-function updateDrawPreview(raw: Point2D): void {
-  const ctx = roadStore.drawingContext
-  if (freehandCapturing.value) {
-    updateFreehandPreview(raw)
-    return
+function resolveDrawPath(raw: Point2D, start: Point2D): DrawPath {
+  if (curveEnd.value) {
+    const control = snapPointForDraw(raw, true).point
+    const target = curveEnd.value
+    return { target, control, line: buildQuadraticCenterLine(start, control, target.point) }
   }
   const target = snapPointForDraw(raw)
-  if (ctx.state === 'IDLE' || !ctx.startPoint) {
-    updateHoverFeedback(target)
+  const ctx = roadStore.drawingContext
+  if (ctx.mode === 'FREE') {
+    const line = freehandPoints.slice(0, -1)
+    if (!line.length) line.push(start)
+    // 末端吸附后去掉被拖过的短尾，防止路径在节点前折返。
+    const radius = Math.max(0.5, distance(raw, target.point))
+    while (line.length > 1 && distance(line[line.length - 1], target.point) <= radius) line.pop()
+    return { target, line: [...line, target.point] }
+  }
+  const aligned = shiftHeld.value ? constrainByShift(target, start, ctx.startNodeId) : null
+  const end = aligned?.target ?? target
+  return { target: end, line: [start, end.point], guide: aligned?.guide }
+}
+
+function updateDrawFeedback(path: DrawPath): DrawHudState {
+  const ctx = roadStore.drawingContext
+  const profile = pendingProfile ?? getProfileById(editorStore.activeProfileId)
+  const { target, guide, line, control } = path
+  roadStore.updatePreview(target.point, control ?? null, ctx.endElevation)
+  updateSnapVisuals(toSnapResult(target, guide ?? null))
+  const hud = buildDrawHud(target, profile, line)
+  if (control) hud.snapLabel = `控制点 (${control.x.toFixed(1)}, ${control.y.toFixed(1)}) · 终点已锁定`
+  if (guide) hud.snapLabel = '约束：' + ({ PARALLEL: '平行', PERPENDICULAR: '垂直', ANGLE: '15° 倍数' })[guide.type]
+  drawHud.value = hud
+  drawCursor.value = hud.invalid ? 'not-allowed' : 'crosshair'
+  drawPreviewRoad(line[0], target.point, profile, line, ctx.startElevation)
+  return hud
+}
+
+function updateDrawPreview(raw: Point2D, sample = true): void {
+  if (pendingStart && submitting === pendingStart) return
+  lastDrawRaw = raw
+  const ctx = roadStore.drawingContext
+  if (!ctx.startPoint || ctx.state === 'IDLE') {
+    updateHoverFeedback(snapPointForDraw(raw))
     clearPreview()
     return
   }
-  const constrained = shiftHeld.value
-    ? constrainByShift(target, ctx.startPoint, ctx.startNodeId)
-    : null
-  updateDrawFeedback(constrained?.target ?? target, constrained?.guide ?? null, ctx.startElevation)
-}
-
-/** 自由手绘：按下采集轨迹起点 */
-function beginFreehandCapture(raw: Point2D): void {
-  const ctx = roadStore.drawingContext
-  if (ctx.state === 'IDLE' || !ctx.startPoint) beginDrawAt(snapPointForDraw(raw))
-  freehandPoints.length = 0
-  const startPoint = roadStore.drawingContext.startPoint
-  if (startPoint) freehandPoints.push({ ...startPoint })
-  freehandCapturing.value = true
-  drawHud.value = { snapLabel: '自由手绘中…', metrics: '', reason: null, invalid: false }
-}
-
-/** 自由手绘：拖拽实时追加控制点（0.5m 内不重复采点） */
-function updateFreehandPreview(raw: Point2D): void {
-  const ctx = roadStore.drawingContext
-  if (!ctx.startPoint) return
-  const last = freehandPoints[freehandPoints.length - 1]
-  if (last) {
-    const dx = raw.x - last.x
-    const dy = raw.y - last.y
-    if (Math.hypot(dx, dy) < 0.5) return
+  if (ctx.mode === 'FREE') {
+    if (!freehandCapturing.value) return
+    const last = freehandPoints[freehandPoints.length - 1]
+    if (sample && distance(last, raw) >= 0.5) {
+      freehandRewound = false
+      freehandPoints.push(raw)
+    }
   }
-  freehandPoints.push({ ...raw })
-  const profile = getProfileById(editorStore.activeProfileId)
-  const hud = buildDrawHud({ kind: 'FREE', point: raw, distancePx: 0 }, profile)
-  drawHud.value = hud
-  drawCursor.value = hud.invalid ? 'not-allowed' : 'crosshair'
-  roadStore.updatePreview(raw, null, ctx.endElevation)
-  drawPreviewRoad(ctx.startPoint, raw, profile, [...freehandPoints], ctx.startElevation)
+  updateDrawFeedback(resolveDrawPath(raw, ctx.startPoint))
 }
 
-/** 自由手绘：松开确认（少于 2 点视为无效，保持悬停态） */
-async function finishFreehandCapture(sessionId: HistorySessionId): Promise<void> {
-  freehandCapturing.value = false
-  const points = [...freehandPoints]
+function beginFreehandCapture(raw: Point2D): void {
+  if (pendingStart && submitting === pendingStart) return
+  const target = snapPointForDraw(raw)
+  // 松开后从另一处起笔时，不把两笔之间的空白连成直线。
+  if (pendingStart && (!target.nodeId || pendingStart.nodeId !== target.nodeId)) cancelCurrentSegment()
+  if (!pendingStart) beginDrawAt(target)
+  const start = roadStore.drawingContext.startPoint
+  if (!start) return
   freehandPoints.length = 0
-  const ctx = roadStore.drawingContext
-  if (!ctx.startPoint || points.length < 2) {
+  freehandPoints.push({ ...start })
+  freehandRewound = false
+  freehandCapturing.value = true
+  if (distance(start, raw) >= 0.5) updateDrawPreview(raw)
+}
+
+async function finishFreehandCapture(raw: Point2D | null, sessionId: HistorySessionId): Promise<void> {
+  const start = roadStore.drawingContext.startPoint
+  if (!start || !raw) {
     cancelCurrentSegment()
     return
   }
-  const target = snapPointForDraw(points[points.length - 1])
-  await confirmDrawSegment(target, sessionId, points)
-}
-
-/** 起点点击：记录吸附目标，进入绘制态 */
-async function handleDrawClick(raw: Point2D, sessionId: HistorySessionId): Promise<void> {
-  const ctx = roadStore.drawingContext
-  const target = snapPointForDraw(raw)
-  if (ctx.state === 'IDLE' || !ctx.startPoint) {
-    beginDrawAt(target)
+  // Backspace 回退后，如果鼠标尚未移动，保留已回退的末点。
+  if (!freehandRewound) updateDrawPreview(raw)
+  freehandCapturing.value = false
+  if (freehandPoints.length < 2) {
+    cancelCurrentSegment()
     return
   }
-  await confirmDrawSegment(target, sessionId)
+  const path = resolveDrawPath(freehandRewound ? freehandPoints[freehandPoints.length - 1] : raw, start)
+  freehandPoints.length = 0
+  const origin = pendingStart
+  await confirmDrawSegment(path, sessionId)
+  if (origin && pendingStart === origin && drawHud.value?.invalid) {
+    const message = drawHud.value.reason ?? '手绘失败，请重新起笔'
+    cancelCurrentSegment()
+    editorStore.showNotification({ type: 'warning', message, durationMs: 3000 })
+  }
 }
 
-/** 终点确认：校验 → 落地节点 → 建段入历史 → 连续绘制 */
-async function confirmDrawSegment(
-  target: DrawSnapTarget,
-  sessionId: HistorySessionId,
-  freehandLine?: Point2D[],
-): Promise<void> {
+async function handleDrawClick(raw: Point2D, sessionId: HistorySessionId): Promise<void> {
   const ctx = roadStore.drawingContext
-  const startPoint = ctx.startPoint
-  if (!startPoint) return
+  if (!ctx.startPoint || ctx.state === 'IDLE') {
+    beginDrawAt(snapPointForDraw(raw))
+    return
+  }
+  if (submitting === pendingStart) return
+  const path = resolveDrawPath(raw, ctx.startPoint)
+  if (ctx.mode === 'CURVE' && !curveEnd.value) {
+    if (distance(ctx.startPoint, path.target.point) < 1e-6 || junctionFull(path.target)) {
+      updateDrawFeedback(path)
+      shakeDrawHud()
+      return
+    }
+    if (path.target.kind === 'SEGMENT' && 'error' in resolveSegmentPlacement(path.target)) {
+      updateDrawFeedback(path)
+      shakeDrawHud()
+      return
+    }
+    curveEnd.value = path.target
+    lastDrawRaw = raw
+    updateDrawPreview(raw)
+    return
+  }
+  await confirmDrawSegment(path, sessionId)
+}
 
-  const constrained = shiftHeld.value ? constrainByShift(target, startPoint, ctx.startNodeId) : null
-  const finalTarget = constrained?.target ?? target
-  const profile = getProfileById(editorStore.activeProfileId)
-  const hud = buildDrawHud(finalTarget, profile)
-  drawHud.value = hud
+async function confirmDrawSegment(path: DrawPath, sessionId: HistorySessionId): Promise<void> {
+  const ctx = roadStore.drawingContext
+  const origin = pendingStart
+  if (!ctx.startPoint || !origin || submitting === origin) return
+  const { target: finalTarget, line: centerLine, control } = path
+  const profile = pendingProfile ?? getProfileById(editorStore.activeProfileId)
+  const hud = updateDrawFeedback(path)
   if (hud.invalid) {
     shakeDrawHud()
     return
   }
 
-  const endResolved = materializeDrawNode(finalTarget)
-  if (!endResolved) return
-  const startResolved = pendingStart ? materializeDrawNode(pendingStart) : null
-  if (!startResolved) {
-    editorStore.showNotification({ type: 'warning', message: '起点已失效，请重新点击起点', durationMs: 2500 })
+  const endResolved = materializeDrawNode(finalTarget, ctx.endElevation)
+  if (!endResolved.ok) {
+    drawHud.value = { snapLabel: hud.snapLabel, metrics: hud.metrics, reason: endResolved.error, invalid: true }
+    shakeDrawHud()
+    return
+  }
+  const startResolved = materializeDrawNode(origin, ctx.startElevation)
+  if (!startResolved.ok) {
+    editorStore.showNotification({ type: 'warning', message: `起点不可用：${startResolved.error}`, durationMs: 2500 })
     cancelCurrentSegment()
     return
   }
@@ -1911,77 +1998,78 @@ async function confirmDrawSegment(
     return
   }
 
-  const centerLine: Point2D[] = freehandLine && freehandLine.length >= 2
-    ? [...freehandLine.slice(0, -1), { ...finalTarget.point }]
-    : [{ ...startResolved.node.position }, { ...finalTarget.point }]
-  const elevation = { startZ: ctx.startElevation, endZ: ctx.endElevation, mode: ctx.currentElevationMode }
-  const meshData = await buildRoadMesh(centerLine, profile, elevation.startZ)
-  if (!isCurrentHistorySession(sessionId)) return
-
-  const segment = createSegmentFromPoints({
-    id: genId(),
-    startNodeId: startResolved.node.id,
-    endNodeId: endResolved.node.id,
-    centerLine,
-    profile,
-    elevation,
-    isCurved: centerLine.length > 2,
-    meshData,
-  })
-  const cmd = new DrawRoadCommand(
-    segment, startResolved.node, endResolved.node, startResolved.created, endResolved.created,
-  )
-  await executeHistoryCommand(cmd, sessionId)
-  if (!isCurrentHistorySession(sessionId)) return
-
-  if (startResolved.created) roadRenderer.addNode(startResolved.node)
-  if (endResolved.created) roadRenderer.addNode(endResolved.node)
-  roadRenderer.addSegment(segment)
-  applyTopologyHealing(segment)
-  clearPreview()
-  clearDrawHud()
-  playConfirmTone()
-  flashNode(endResolved.node.id)
-  if (editorStore.continuousDrawing) {
-    continueFromNode(endResolved.node.id)
-  } else {
-    pendingStart = null
-    roadStore.cancelDrawing()
+  centerLine[0] = { ...startResolved.node.position }
+  centerLine[centerLine.length - 1] = { ...endResolved.node.position }
+  const elevation = { startZ: startResolved.node.elevation, endZ: endResolved.node.elevation, mode: ctx.currentElevationMode }
+  submitting = origin
+  try {
+    const meshData = await buildRoadMesh(centerLine, profile, elevation.startZ)
+    if (!isCurrentHistorySession(sessionId) || pendingStart !== origin || editorStore.activeTool !== 'ROAD_DRAW') return
+    const segment = createSegmentFromPoints({
+      id: genId(),
+      startNodeId: startResolved.node.id,
+      endNodeId: endResolved.node.id,
+      centerLine,
+      profile,
+      elevation,
+      isCurved: centerLine.length > 2,
+      controlPoint: control,
+      meshData,
+    })
+    const cmd = new DrawRoadCommand(
+      segment, startResolved.node, endResolved.node,
+      startResolved.created, endResolved.created, startResolved.split, endResolved.split,
+    )
+    await executeHistoryCommand(cmd, sessionId)
+    if (!isCurrentHistorySession(sessionId) || pendingStart !== origin) return
+    syncRendererWithStore()
+    cancelCurrentSegment()
+    playConfirmTone()
+    const endId = cmd.getResolvedEndpointNodeIds().end
+    if (editorStore.continuousDrawing) continueFromNode(endId, profile)
+    else flashNode(endId)
+  } catch (err) {
+    if (!isCurrentHistorySession(sessionId) || pendingStart !== origin) return
+    const message = err instanceof Error ? err.message : '建段失败，请重试'
+    drawHud.value = { ...hud, invalid: true, reason: message }
+    editorStore.showNotification({ type: 'error', message, durationMs: 3000 })
+  } finally {
+    if (submitting === origin) submitting = null
   }
 }
 
 /** 高程步进：夹紧后刷新预览与 HUD */
 function applyElevationDelta(delta: number): void {
   const ctx = roadStore.drawingContext
-  if (ctx.state === 'IDLE' || !ctx.startPoint) return
-  const nextEnd = adjustElevation((ctx.endElevation ?? 0) + delta, ctx.currentElevationMode, delta)
-  const endPoint = lastPreviewTarget?.point ?? ctx.previewEndPoint ?? ctx.startPoint
-  roadStore.updatePreview(endPoint, null, nextEnd)
-  const profile = getProfileById(editorStore.activeProfileId)
-  const target = lastPreviewTarget ?? { kind: 'FREE' as const, point: endPoint, distancePx: 0 }
-  drawHud.value = buildDrawHud(target, profile)
-  drawPreviewRoad(ctx.startPoint, endPoint, profile, undefined, ctx.startElevation)
+  // F1/F2/F3 回到该层的默认高程；落笔后起点固定，只移动终点。
+  const nextEnd = adjustElevation(delta === 0 ? 0 : ctx.endElevation, ctx.currentElevationMode, delta)
+  if (ctx.state === 'IDLE') {
+    roadStore.setIdleElevation(nextEnd)
+  } else if (ctx.startPoint) {
+    if (curveEnd.value && !sameElevation(nextEnd, ctx.endElevation)) {
+      // 控制点阶段只锁定平面坐标，换层不能继续引用原层的路段或节点。
+      curveEnd.value = { kind: 'FREE', point: curveEnd.value.point, distancePx: 0 }
+    }
+    roadStore.updatePreview(ctx.previewEndPoint ?? ctx.startPoint, null, nextEnd)
+  }
+  if (lastDrawRaw && drawPointer) {
+    const raw = screenToWorld(drawPointer)
+    if (raw) updateDrawPreview(raw, false)
+  }
 }
 
-/** 自由手绘中退格删除最后一个临时控制点 */
 function popFreehandPoint(): void {
   if (freehandPoints.length <= 1) return
   freehandPoints.pop()
-  const ctx = roadStore.drawingContext
-  if (!ctx.startPoint) return
-  const last = freehandPoints[freehandPoints.length - 1]
-  const profile = getProfileById(editorStore.activeProfileId)
-  roadStore.updatePreview(last, null, ctx.endElevation)
-  drawPreviewRoad(ctx.startPoint, last, profile, [...freehandPoints], ctx.startElevation)
+  freehandRewound = true
+  updateDrawPreview(freehandPoints[freehandPoints.length - 1], false)
 }
 
 /** 工具切换/失焦：丢弃未确认段，保留工具状态 */
 function clearDrawInteraction(): void {
-  if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value || pointerDownSample) {
+  if (roadStore.drawingContext.state !== 'IDLE' || pendingStart || drawHud.value || pointerDownSample) {
     cancelCurrentSegment()
   }
-  pointerDownSample = null
-  freehandPoints.length = 0
 }
 
 /** 滚轮调整终点高程（捕获阶段拦截，避免触发相机缩放） */
@@ -1995,49 +2083,36 @@ function onWheel(event: WheelEvent): void {
 }
 
 /** 鼠标离开视口 / 窗口失焦：取消未确认段，不退出工具 */
-function onPointerLeave(): void {
-  if (editorStore.activeTool !== 'ROAD_DRAW') return
-  if (roadStore.drawingContext.state === 'IDLE') {
-    clearDrawHud()
-    clearSnapVisuals()
-    return
+function onPointerLeave(event: Event): void {
+  cancelDeleteGesture()
+  cancelCurveEdit()
+  rightClickStart = null
+  if (event.type === 'blur') {
+    shiftHeld.value = false
+    altHeld.value = false
+    ctrlHeld.value = false
   }
-  cancelCurrentSegment()
+  if (editorStore.activeTool === 'ROAD_DRAW') clearDrawInteraction()
 }
 
 function onPointerMove(event: MouseEvent): void {
+  if (boxSelectStart.value) {
+    if (event.buttons & 1) updateDeleteBox(event)
+    else cancelDeleteGesture()
+    return
+  }
+  if (rightClickStart &&
+      Math.hypot(event.clientX - rightClickStart.x, event.clientY - rightClickStart.y) >= CLICK_MAX_MOVE_PX) {
+    rightClickStart = null
+  }
+  if (pointerDownSample &&
+      Math.hypot(event.clientX - pointerDownSample.x, event.clientY - pointerDownSample.y) >= CLICK_MAX_MOVE_PX) {
+    pointerDownSample = null
+  }
   const world = screenToWorld(event)
   if (!world) return
-  // Box selection drag for BULLDOZER batch delete
-  if (boxSelectActive.value && boxSelectStart.value) {
-    boxSelectEnd.value = { x: event.clientX, y: event.clientY }
-    // Compute which segments are inside the box
-    const x1 = Math.min(boxSelectStart.value.x, boxSelectEnd.value.x)
-    const y1 = Math.min(boxSelectStart.value.y, boxSelectEnd.value.y)
-    const x2 = Math.max(boxSelectStart.value.x, boxSelectEnd.value.x)
-    const y2 = Math.max(boxSelectStart.value.y, boxSelectEnd.value.y)
-    const cam = cameraRef.value
-    const canvas = renderer.state.value?.renderer?.domElement
-    if (!cam || !canvas) return
-    const w = canvas.clientWidth
-    const h = canvas.clientHeight
-    const selected = new Set<string>()
-    for (const seg of roadStore.segments.values()) {
-      const startNode = roadStore.getNode(seg.startNodeId)
-      const endNode = roadStore.getNode(seg.endNodeId)
-      if (!startNode || !endNode) continue
-      // Project segment midpoint to screen
-      const midX = (startNode.position.x + endNode.position.x) / 2
-      const midY = (startNode.position.y + endNode.position.y) / 2
-      const midZ = (startNode.elevation + endNode.elevation) / 2
-      const v = new THREE.Vector3(midX, midZ, midY).project(cam)
-      const sx = (v.x * 0.5 + 0.5) * w + canvas.getBoundingClientRect().left
-      const sy = (-v.y * 0.5 + 0.5) * h + canvas.getBoundingClientRect().top
-      if (sx >= x1 && sx <= x2 && sy >= y1 && sy <= y2) {
-        selected.add(seg.id)
-      }
-    }
-    boxSelectedSegmentIds.value = selected
+  if (curveEdit.value && (event.buttons & 1)) {
+    previewCurveEdit(world)
     return
   }
   if (isDragging.value && dragNodeId.value) {
@@ -2113,189 +2188,12 @@ function onPointerMove(event: MouseEvent): void {
     }
     return
   }
-  if (editorStore.activeTool === 'ROAD_DRAW' && roadStore.drawingContext.mode !== 'CURVE') {
+  if (editorStore.activeTool === 'ROAD_DRAW') {
+    if (cameraControls.state.isDragging || cameraControls.state.isOrbiting) return
     updateDrawPreview(world)
     return
   }
-  const snapped = snapPoint(world)
-  if (editorStore.activeTool === 'ROAD_DRAW' && (roadStore.drawingContext.state === 'DRAWING' || roadStore.drawingContext.state === 'PREVIEW')) {
-    roadStore.updatePreview(snapped)
-    updateSnapVisuals(lastSnapResult.value)
-    if (roadStore.drawingContext.startPoint) {
-      const profile = getProfileById(editorStore.activeProfileId)
-      // In CURVE mode with endpoint set, mouse controls the Bezier handle
-      if (roadStore.drawingContext.mode === 'CURVE' && curveEndPoint.value) {
-        const curveCenterLine = buildQuadraticCenterLine(
-          roadStore.drawingContext.startPoint,
-          snapped,
-          curveEndPoint.value,
-          32,
-        )
-        drawPreviewRoad(roadStore.drawingContext.startPoint, curveEndPoint.value, profile, curveCenterLine)
-      } else {
-        drawPreviewRoad(roadStore.drawingContext.startPoint, snapped, profile)
-      }
-    }
-  } else {
-    clearSnapVisuals()
-  }
-}
-
-function findOrCreateNode(point: Point2D): { id: string; created: boolean; node: RoadNode } {
-  const SNAP_RADIUS = 2
-  for (const node of roadStore.nodes.values()) {
-    const dx = node.position.x - point.x
-    const dy = node.position.y - point.y
-    if (Math.sqrt(dx * dx + dy * dy) < SNAP_RADIUS) return { id: node.id, created: false, node }
-  }
-  const id = genId()
-  return {
-    id,
-    created: true,
-    node: {
-      id,
-      position: point,
-      elevation: 0,
-      controlMode: 'NONE',
-      connectedSegmentIds: [],
-      polygonVertices: [],
-    },
-  }
-}
-
-/** 拒绝重复路段：同一对节点之间已存在路段时提示并跳过，避免状态机卡在 PREVIEW */
-function rejectDuplicateSegment(startNodeId: string, endNodeId: string): boolean {
-  if (startNodeId === endNodeId) return true
-  if (!hasSegmentBetween(startNodeId, endNodeId)) return false
-  editorStore.showNotification({
-    type: 'warning',
-    message: '这两个节点之间已存在路段',
-    durationMs: 2500,
-  })
-  return true
-}
-
-async function handleRoadDraw(point: Point2D, sessionId: HistorySessionId): Promise<void> {
-  const ctx = roadStore.drawingContext
-
-  if (ctx.state === 'IDLE') {
-    const found = findOrCreateNode(point)
-    if (found.created) {
-      roadStore.addNode(found.node)
-      roadRenderer.addNode(found.node)
-    }
-    roadStore.startDrawing(ctx.mode, point, found.id)
-
-  } else if ((ctx.state === 'DRAWING' || ctx.state === 'PREVIEW') && ctx.startNodeId) {
-    if (ctx.mode === 'CURVE' && !curveEndPoint.value) {
-      // CURVE step 2: set endpoint, then mouse controls the Bezier handle
-      const found = findOrCreateNode(point)
-      if (found.id === ctx.startNodeId) return
-      if (found.created) {
-        roadStore.addNode(found.node)
-        roadRenderer.addNode(found.node)
-      }
-      curveEndPoint.value = point
-      curveEndNodeId.value = found.id
-      curveEndNodeCreated.value = found.created
-      curveEndNode.value = found.node
-    } else if (ctx.mode === 'CURVE' && curveEndPoint.value) {
-      // CURVE step 3: set control point and create the curved segment
-      const startNode = roadStore.getNode(ctx.startNodeId)
-      if (!startNode) return
-      if (rejectDuplicateSegment(ctx.startNodeId, curveEndNodeId.value!)) {
-        clearPreview()
-        resetCurveState()
-        return
-      }
-      const profile = getProfileById(editorStore.activeProfileId)
-      const curveCenterLine = buildQuadraticCenterLine(
-        ctx.startPoint!,
-        point,
-        curveEndPoint.value,
-        32,
-      )
-      const elevation = {
-        startZ: ctx.startElevation,
-        endZ: ctx.endElevation,
-        mode: ctx.currentElevationMode,
-      }
-      const segment: RoadSegment = createSegmentFromPoints({
-        id: genId(),
-        startNodeId: ctx.startNodeId,
-        endNodeId: curveEndNodeId.value!,
-        centerLine: curveCenterLine,
-        profile,
-        elevation,
-        isCurved: true,
-        controlPoint: point,
-        meshData: await buildRoadMesh(curveCenterLine, profile, elevation.startZ),
-      })
-      if (!isCurrentHistorySession(sessionId)) return
-      const cmd = new DrawRoadCommand(segment, startNode, curveEndNode.value!, true, curveEndNodeCreated.value)
-      await executeHistoryCommand(cmd, sessionId)
-      if (!isCurrentHistorySession(sessionId)) return
-      roadRenderer.addSegment(segment)
-      applyTopologyHealing(segment)
-      clearPreview()
-      resetCurveState()
-      if (editorStore.continuousDrawing) {
-        roadStore.startDrawing(ctx.mode, curveEndPoint.value, curveEndNodeId.value)
-      } else {
-        roadStore.cancelDrawing()
-      }
-    } else {
-      // STRAIGHT mode: two-click create segment
-      const found = findOrCreateNode(point)
-      if (found.id === ctx.startNodeId) return
-      if (!found.created && rejectDuplicateSegment(ctx.startNodeId, found.id)) {
-        clearPreview()
-        return
-      }
-      const startNode = roadStore.getNode(ctx.startNodeId)
-      if (!startNode) return
-      if (found.created) {
-        roadStore.addNode(found.node)
-        roadRenderer.addNode(found.node)
-      }
-      const profile = getProfileById(editorStore.activeProfileId)
-      const centerLine = [startNode.position, point]
-      const elevation = {
-        startZ: roadStore.drawingContext.startElevation,
-        endZ: roadStore.drawingContext.endElevation,
-        mode: roadStore.drawingContext.currentElevationMode,
-      }
-      const segment: RoadSegment = createSegmentFromPoints({
-        id: genId(),
-        startNodeId: ctx.startNodeId,
-        endNodeId: found.id,
-        centerLine,
-        profile,
-        elevation,
-        isCurved: false,
-        meshData: await buildRoadMesh(centerLine, profile, elevation.startZ),
-      })
-      if (!isCurrentHistorySession(sessionId)) return
-      const cmd = new DrawRoadCommand(segment, startNode, found.node, false, found.created)
-      await executeHistoryCommand(cmd, sessionId)
-      if (!isCurrentHistorySession(sessionId)) return
-      roadRenderer.addSegment(segment)
-      applyTopologyHealing(segment)
-      clearPreview()
-      if (editorStore.continuousDrawing) {
-        roadStore.startDrawing(ctx.mode, point, found.id)
-      } else {
-        roadStore.cancelDrawing()
-      }
-    }
-  }
-}
-
-function resetCurveState(): void {
-  curveEndPoint.value = null
-  curveEndNodeId.value = null
-  curveEndNodeCreated.value = false
-  curveEndNode.value = null
+  clearSnapVisuals()
 }
 
 function pickSceneObject(event: MouseEvent): { segmentId?: string; nodeId?: string } | null {
@@ -2322,6 +2220,7 @@ function pickSceneObject(event: MouseEvent): { segmentId?: string; nodeId?: stri
 
 function handleSelect(event: MouseEvent): void {
   const picked = pickSceneObject(event)
+  roadStore.clearSelection()
   if (picked?.segmentId) roadStore.selectSegment(picked.segmentId)
   else if (picked?.nodeId) roadStore.selectNode(picked.nodeId)
   else roadStore.clearSelection()
@@ -2379,15 +2278,25 @@ function rebuildSegmentsForNode(nodeId: string): void {
 }
 
 function onPointerUp(event: MouseEvent): void {
+  if (event.button === 2 && editorStore.activeTool === 'ROAD_DRAW' && rightClickStart) {
+    rightClickStart = null
+    cancelOrExitDrawing()
+    return
+  }
+  if (event.button !== 0) return
+  if (curveEdit.value) {
+    void commitCurveEdit()
+    return
+  }
   // 画路：自由手绘松开确认 / 主模式点击与拖拽判定
   if (editorStore.activeTool === 'ROAD_DRAW') {
     const mode = roadStore.drawingContext.mode
     if (mode === 'FREE' && freehandCapturing.value) {
       const sessionId = editorStore.historySessionId
-      if (sessionId !== null) void finishFreehandCapture(sessionId)
+      if (sessionId !== null) void finishFreehandCapture(screenToWorld(event), sessionId)
       return
     }
-    if (mode === 'STRAIGHT' && pointerDownSample) {
+    if (mode !== 'FREE' && pointerDownSample) {
       const down = pointerDownSample
       pointerDownSample = null
       const sessionId = editorStore.historySessionId
@@ -2401,35 +2310,16 @@ function onPointerUp(event: MouseEvent): void {
       return
     }
   }
-  // Box selection for BULLDOZER batch delete
-  if (boxSelectActive.value && boxSelectStart.value && boxSelectEnd.value) {
-    const dx = Math.abs(boxSelectEnd.value.x - boxSelectStart.value.x)
-    const dy = Math.abs(boxSelectEnd.value.y - boxSelectStart.value.y)
-    const sessionId = editorStore.historySessionId
-
-    if (dx < 5 && dy < 5) {
-      // Click (not drag) — single delete via pickSceneObject
-      if (sessionId !== null) {
-        const fakeEvent = { clientX: boxSelectStart.value.x, clientY: boxSelectStart.value.y } as MouseEvent
-        void handleBulldozer(fakeEvent, sessionId)
-      }
-    } else if (boxSelectedSegmentIds.value.size > 0 && sessionId !== null) {
-      // Drag — batch delete
-      const ids = Array.from(boxSelectedSegmentIds.value)
-      void executeHistoryCommand(new BatchDeleteCommand(ids), sessionId)
-        .then(() => {
-          editorStore.showNotification({
-            type: 'info',
-            message: `已批量删除 ${ids.length} 条路段`,
-            durationMs: 3000,
-          })
-          syncRendererWithStore()
-        })
-    }
-    boxSelectActive.value = false
-    boxSelectStart.value = null
-    boxSelectEnd.value = null
-    boxSelectedSegmentIds.value = new Set()
+  if (boxSelectStart.value) {
+    if (editorStore.activeTool !== 'BULLDOZER') return cancelDeleteGesture()
+    updateDeleteBox(event)
+    const picked = boxSelectEnd.value ? null : pickSceneObject(event)
+    const targets = picked ? {
+      segmentIds: picked.segmentId ? [picked.segmentId] : [],
+      nodeIds: picked.nodeId ? [picked.nodeId] : [],
+    } : boxTargets.value
+    cancelDeleteGesture()
+    if (targets.segmentIds.length || targets.nodeIds.length) emit('request-delete', targets)
     return
   }
   // Node adjust vertex drag commit
@@ -2538,11 +2428,56 @@ function onPointerUp(event: MouseEvent): void {
   dragStartNodePos.value = null
 }
 
-async function handleBulldozer(event: MouseEvent, sessionId: HistorySessionId): Promise<void> {
-  const picked = pickSceneObject(event)
-  if (!picked?.segmentId) return
-  await executeHistoryCommand(new DeleteSegmentCommand(picked.segmentId), sessionId)
-  syncRendererWithStore()
+function cancelDeleteGesture(): void {
+  if (!boxSelectStart.value) return
+  boxSelectStart.value = null
+  boxSelectEnd.value = null
+  boxTargets.value = { segmentIds: [], nodeIds: [] }
+  boxRoadCount.value = 0
+  roadRenderer.highlightSegments(new Set())
+}
+
+function updateDeleteBox(event: MouseEvent): void {
+  const start = boxSelectStart.value
+  const camera = cameraRef.value
+  const rect = containerRef.value?.getBoundingClientRect()
+  if (!start || !camera || !rect) return
+  const end = { x: event.clientX, y: event.clientY }
+  // 一旦开始拖动，回到起点也不能意外触发单击删除。
+  if (!boxSelectEnd.value && Math.hypot(end.x - start.x, end.y - start.y) < CLICK_MAX_MOVE_PX) return
+  boxSelectEnd.value = end
+  const left = Math.min(start.x, end.x)
+  const right = Math.max(start.x, end.x)
+  const top = Math.min(start.y, end.y)
+  const bottom = Math.max(start.y, end.y)
+  const projected = new THREE.Vector3()
+  const inside = (point: Point2D, elevation: number) => {
+    projected.set(point.x, elevation, point.y).project(camera)
+    if (projected.z < -1 || projected.z > 1) return false
+    const x = rect.left + (1 + projected.x) * rect.width / 2
+    const y = rect.top + (1 - projected.y) * rect.height / 2
+    return x >= left && x <= right && y >= top && y <= bottom
+  }
+  const segmentIds: string[] = []
+  const nodeIds: string[] = []
+  const highlighted = new Set<string>()
+  if (right > left && bottom > top) {
+    for (const seg of roadStore.segments.values()) {
+      const mid = pointAtArc(seg.centerLine, polylineLength(seg.centerLine) / 2)
+      if (inside(mid, (seg.elevation.startZ + seg.elevation.endZ) / 2)) {
+        segmentIds.push(seg.id)
+        highlighted.add(seg.id)
+      }
+    }
+    for (const node of roadStore.nodes.values()) {
+      if (!inside(node.position, node.elevation)) continue
+      nodeIds.push(node.id)
+      for (const id of node.connectedSegmentIds) highlighted.add(id)
+    }
+  }
+  boxTargets.value = { segmentIds, nodeIds }
+  boxRoadCount.value = highlighted.size
+  roadRenderer.highlightSegments(highlighted)
 }
 
 async function handleRoadUpgrade(event: MouseEvent, sessionId: HistorySessionId): Promise<void> {
@@ -2555,7 +2490,8 @@ async function handleRoadUpgrade(event: MouseEvent, sessionId: HistorySessionId)
 
   try {
     const meshData = await buildRoadMesh(segment.centerLine, profile, segment.elevation.startZ)
-    if (!isCurrentHistorySession(sessionId)) return
+    if (!isCurrentHistorySession(sessionId) || roadStore.getSegment(segment.id) !== segment ||
+      editorStore.activeTool !== 'ROAD_UPGRADE') return
     command = new UpgradeSegmentCommand(segment.id, profile, meshData)
     await executeHistoryCommand(command, sessionId)
     if (!isCurrentHistorySession(sessionId)) return
@@ -2572,63 +2508,60 @@ async function handleRoadUpgrade(event: MouseEvent, sessionId: HistorySessionId)
   editorStore.clearError()
 }
 
-async function handleParallelRoad(event: MouseEvent, sessionId: HistorySessionId): Promise<void> {
-  const picked = pickSceneObject(event)
-  if (!picked?.segmentId) return
+const parallelOffset = ref<number | ''>('')
+const parallelBusy = ref(false)
+const parallelSourceId = computed(() => roadStore.selectedSegmentIds.size === 1
+  ? [...roadStore.selectedSegmentIds][0] : undefined)
+
+watch([() => editorStore.activeTool, () => editorStore.activeProfileId], ([tool]) => {
+  if (tool === 'PARALLEL_ROAD') parallelOffset.value = getProfileById(editorStore.activeProfileId).totalWidth
+})
+
+async function createParallelRoad(sourceId?: string): Promise<void> {
+  const sessionId = editorStore.historySessionId
+  if (sessionId === null || parallelBusy.value || !sourceId) return
+  const source = roadStore.getSegment(sourceId)
+  if (!source) return
   const profile = getProfileById(editorStore.activeProfileId)
+  const offsetDistance = Number(parallelOffset.value)
+  const minimum = (profile.totalWidth + source.profile.totalWidth) / 2
+  if (!Number.isFinite(offsetDistance) || Math.abs(offsetDistance) < minimum) {
+    editorStore.showNotification({ type: 'warning', message: `避免路面重叠，中心线间距至少 ${minimum}m`, durationMs: 3000 })
+    return
+  }
   const draft = roadStore.createParallelSegmentDraft({
-    sourceSegmentId: picked.segmentId,
-    profile,
-    offsetDistance: profile.totalWidth + 2,
-    segmentId: genId(),
-    startNodeId: genId(),
-    endNodeId: genId(),
+    sourceSegmentId: sourceId, profile, offsetDistance,
+    segmentId: genId(), startNodeId: genId(), endNodeId: genId(),
   })
   if (!draft) return
-  draft.segment.meshData = await buildRoadMesh(draft.segment.centerLine, profile, draft.segment.elevation.startZ)
-  if (!isCurrentHistorySession(sessionId)) return
-  await executeHistoryCommand(new CreateParallelSegmentCommand(
-    draft.segment,
-    draft.startNode,
-    draft.endNode,
-    true,
-    true,
-  ), sessionId)
-  if (!isCurrentHistorySession(sessionId)) return
-  roadStore.selectSegment(draft.segment.id)
-  syncRendererWithStore()
+  parallelBusy.value = true
+  try {
+    draft.segment.meshData = await buildRoadMesh(draft.segment.centerLine, profile, draft.segment.elevation.startZ)
+    if (!isCurrentHistorySession(sessionId) || editorStore.activeTool !== 'PARALLEL_ROAD' ||
+        roadStore.getSegment(sourceId) !== source) return
+    await executeHistoryCommand(new CreateParallelSegmentCommand(
+      draft.segment, draft.startNode, draft.endNode, true, true,
+    ), sessionId)
+    if (!isCurrentHistorySession(sessionId)) return
+    roadStore.selectSegment(draft.segment.id)
+    syncRendererWithStore()
+  } catch (err) {
+    if (isCurrentHistorySession(sessionId)) editorStore.showNotification({
+      type: 'error', message: err instanceof Error ? err.message : '平行路生成失败', durationMs: 3000,
+    })
+  } finally {
+    parallelBusy.value = false
+  }
 }
 
 function getLaneAnchorPositions(segmentId: string): LaneAnchor[] {
   const segment = roadStore.getSegment(segmentId)
   if (!segment) return []
-  const lanes = roadStore.getLanesBySegment(segmentId)
-  if (lanes.length === 0) return []
-  const centerLine = segment.centerLine
-  const start = centerLine[0]
-  const end = centerLine[centerLine.length - 1]
-  const dx = end.x - start.x
-  const dy = end.y - start.y
-  const len = Math.hypot(dx, dy) || 1
-  const nx = -dy / len
-  const ny = dx / len
-  const midX = (start.x + end.x) / 2
-  const midY = (start.y + end.y) / 2
-  const elevation = segment.elevation.startZ
-  const anchors: LaneAnchor[] = []
-  let offset = -segment.profile.totalWidth / 2
-  for (const lane of lanes) {
-    offset += lane.width / 2
-    anchors.push({
-      segmentId,
-      laneId: lane.id,
-      laneIndex: lane.index,
-      point: { x: midX + nx * offset, y: midY + ny * offset },
-      elevation,
-    })
-    offset += lane.width / 2
-  }
-  return anchors
+  const points = laneAnchors(segment)
+  return roadStore.getLanesBySegment(segmentId).map(lane => ({
+    segmentId, laneId: lane.id, laneIndex: lane.index,
+    point: points[lane.index], elevation: segment.elevation.startZ,
+  }))
 }
 
 function updateLaneAnchorMeshes(): void {
@@ -2690,16 +2623,21 @@ function pickLaneAnchor(event: MouseEvent): LaneAnchor | null {
   const camera = cameraRef.value
   if (!camera || !containerRef.value) return null
   const rect = containerRef.value.getBoundingClientRect()
-  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
-  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
-  raycaster.setFromCamera(pointer, camera)
-  const anchors = Array.from(laneAnchorMeshes.values())
-  if (anchors.length === 0) return null
-  const intersects = raycaster.intersectObjects(anchors, false)
-  if (intersects.length > 0) {
-    return intersects[0].object.userData.laneAnchor as LaneAnchor
+  // 远景锚点可能不足一个像素。用屏幕距离选最近的中心，避免命中依赖下一帧矩阵。
+  let nearest: LaneAnchor | null = null
+  let radius = 5
+  for (const mesh of laneAnchorMeshes.values()) {
+    const point = mesh.position.clone().project(camera)
+    if (point.z < -1 || point.z > 1) continue
+    const x = rect.left + (1 + point.x) * rect.width / 2
+    const y = rect.top + (1 - point.y) * rect.height / 2
+    const distance = Math.hypot(x - event.clientX, y - event.clientY)
+    if (distance < radius) {
+      radius = distance
+      nearest = mesh.userData.laneAnchor
+    }
   }
-  return null
+  return nearest
 }
 
 async function handleLaneConnector(event: MouseEvent, sessionId: HistorySessionId): Promise<void> {
@@ -2729,7 +2667,7 @@ async function handleLaneConnector(event: MouseEvent, sessionId: HistorySessionI
     return
   }
   const connector: LaneConnector = {
-    id: `lc_${from.laneId}_${anchor.laneId}`,
+    id: `lc_${genId()}`,
     fromLaneId: from.laneId,
     toLaneId: anchor.laneId,
     fromAnchor: { x: from.point.x, y: from.point.y },
@@ -2895,6 +2833,10 @@ async function handleTrafficLight(event: MouseEvent, sessionId: HistorySessionId
 }
 
 async function onPointerDown(event: MouseEvent): Promise<void> {
+  if (event.button === 2 && editorStore.activeTool === 'ROAD_DRAW') {
+    rightClickStart = { x: event.clientX, y: event.clientY }
+    return
+  }
   if (event.button !== 0) return
   const sessionId = editorStore.historySessionId
   if (sessionId === null) return
@@ -2902,10 +2844,8 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
   if (!world) return
   if (editorStore.activeTool === 'ROAD_DRAW') {
     const mode = roadStore.drawingContext.mode
-    // 曲线模式保留旧的三步点击流程
-    if (mode === 'CURVE') {
-      await handleRoadDraw(snapPoint(world), sessionId)
-    } else if (mode === 'FREE') {
+    if (mode === 'FREE') {
+      if (event.shiftKey) return
       beginFreehandCapture(world)
     } else {
       // 主模式：按下只记录采样点，由 pointerup 判定点击/拖拽
@@ -2915,13 +2855,10 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
   }
   if (editorStore.activeTool === 'SELECT') handleSelect(event)
   else if (editorStore.activeTool === 'ROAD_UPGRADE') await handleRoadUpgrade(event, sessionId)
-  else if (editorStore.activeTool === 'PARALLEL_ROAD') await handleParallelRoad(event, sessionId)
+  else if (editorStore.activeTool === 'PARALLEL_ROAD') await createParallelRoad(pickSceneObject(event)?.segmentId)
   else if (editorStore.activeTool === 'BULLDOZER') {
-    // Start box selection for batch delete
+    cancelDeleteGesture()
     boxSelectStart.value = { x: event.clientX, y: event.clientY }
-    boxSelectEnd.value = { x: event.clientX, y: event.clientY }
-    boxSelectActive.value = true
-    boxSelectedSegmentIds.value = new Set()
   }
   else if (editorStore.activeTool === 'TRAFFIC_LIGHT') await handleTrafficLight(event, sessionId)
   else if (editorStore.activeTool === 'LANE_CONNECTOR') await handleLaneConnector(event, sessionId)
@@ -2941,6 +2878,16 @@ function syncRendererWithStore(): void {
   }
   for (const seg of roadStore.segments.values()) roadRenderer.addSegment(seg)
   for (const node of roadStore.nodes.values()) roadRenderer.addNode(node)
+  // 路口铺面与 store 的 polygonVertices 对齐：撤销/删除后节点可能已不存在或边界为空
+  for (const id of Array.from(roadRenderer.intersectionMeshes.keys())) {
+    const node = roadStore.nodes.get(id)
+    if (!node || node.polygonVertices.length < 3) roadRenderer.updateIntersectionPolygon(id, [])
+  }
+  for (const node of roadStore.nodes.values()) {
+    if (node.polygonVertices.length >= 3) {
+      roadRenderer.updateIntersectionPolygon(node.id, node.polygonVertices, node.elevation)
+    }
+  }
   updateTrafficLightRender()
   decalRenderer.syncAllDecals()
 }
@@ -2967,18 +2914,11 @@ async function onMeshRebuildNeeded(): Promise<void> {
         seg.profile,
         seg.elevation.startZ,
       )
+      if (roadStore.getSegment(seg.id) !== seg) continue
       roadStore.updateSegment(seg.id, { meshData })
-      // 直接更新 renderer 中的 mesh geometry
-      const existingMesh = roadRenderer.segmentMeshes.get(seg.id)
-      if (existingMesh) {
-        const oldGeo = existingMesh.geometry
-        existingMesh.geometry = new THREE.BufferGeometry()
-        existingMesh.geometry.setAttribute('position', new THREE.BufferAttribute(meshData.positions, 3))
-        existingMesh.geometry.setAttribute('normal', new THREE.BufferAttribute(meshData.normals, 3))
-        existingMesh.geometry.setAttribute('uv', new THREE.BufferAttribute(meshData.uvs, 2))
-        existingMesh.geometry.setIndex(new THREE.BufferAttribute(meshData.indices, 1))
-        oldGeo.dispose()
-      }
+      // 统一走 addSegment：重建 mesh 时同步 UV 平铺与默认车道标线
+      const updated = roadStore.getSegment(seg.id)
+      if (updated) roadRenderer.addSegment(updated)
     } catch {
       // fallback geometry 已在 syncRendererWithStore 中设置，无需额外处理
     }
@@ -2991,26 +2931,15 @@ async function onMeshRebuildNeeded(): Promise<void> {
 
 function onContextMenu(event: MouseEvent): void {
   event.preventDefault()
-  // 画路：绘制中取消当前段回 Hover，Hover 态退出工具
-  if (editorStore.activeTool === 'ROAD_DRAW') {
-    if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value) {
-      cancelCurrentSegment()
-    } else {
-      clearDrawInteraction()
-      editorStore.setActiveTool('SELECT')
-    }
-    return
-  }
+  cancelCurveEdit()
+  if (editorStore.activeTool === 'ROAD_DRAW') return
   roadStore.cancelDrawing()
-  resetCurveState()
+  curveEnd.value = null
   clearPreview()
   clearLaneConnectorState()
   clearMeasureState()
   clearNodeAdjustState()
-  boxSelectActive.value = false
-  boxSelectStart.value = null
-  boxSelectEnd.value = null
-  boxSelectedSegmentIds.value = new Set()
+  cancelDeleteGesture()
 }
 
 const RESTRICTION_LABEL_MAP: Record<string, string> = {
@@ -3044,10 +2973,18 @@ function isEditableTarget(event: KeyboardEvent): boolean {
   const target = event.target as HTMLElement | null
   if (!target) return false
   const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+  return (tag === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox') ||
+    tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+function cancelOrExitDrawing(): void {
+  const idle = roadStore.drawingContext.state === 'IDLE' && !freehandCapturing.value
+  clearDrawInteraction()
+  if (idle) editorStore.setActiveTool('SELECT')
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+  if (isEditableTarget(event)) return
   if (event.key === 'Shift') {
     shiftHeld.value = true
     return
@@ -3061,14 +2998,13 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Escape') {
+    if (curveEdit.value) {
+      cancelCurveEdit()
+      return
+    }
     // 画路：先取消未确认段（回 Hover），再次 Esc 退出工具
     if (editorStore.activeTool === 'ROAD_DRAW') {
-      if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value) {
-        cancelCurrentSegment()
-      } else {
-        clearDrawInteraction()
-        editorStore.setActiveTool('SELECT')
-      }
+      cancelOrExitDrawing()
       return
     }
     if (isDragging.value && dragNodeId.value && dragStartNodePos.value) {
@@ -3096,16 +3032,13 @@ function onKeyDown(event: KeyboardEvent): void {
       updateNodeAdjustVisuals()
     }
     roadStore.cancelDrawing()
-    resetCurveState()
+    curveEnd.value = null
     clearPreview()
     clearLaneConnectorState()
     clearMeasureState()
     arrowPickerVisible.value = false
     trPickerVisible.value = false
-    boxSelectActive.value = false
-    boxSelectStart.value = null
-    boxSelectEnd.value = null
-    boxSelectedSegmentIds.value = new Set()
+    cancelDeleteGesture()
   } else if ((event.ctrlKey || event.metaKey) && event.key === 'z' && !event.shiftKey) {
     event.preventDefault()
     // 画路：先取消未确认段，未确认段不存在时才撤销上一段
@@ -3160,7 +3093,7 @@ function onKeyDown(event: KeyboardEvent): void {
   } else if (event.key === 'PageDown' && editorStore.activeTool === 'ROAD_DRAW') {
     event.preventDefault()
     applyElevationDelta(event.shiftKey ? -ELEVATION_STEP_FINE : -ELEVATION_STEP_COARSE)
-  } else if ((event.key === 'c' || event.key === 'C') && editorStore.activeTool === 'ROAD_DRAW') {
+  } else if (event.key.toLowerCase() === 'c' && !event.ctrlKey && !event.metaKey && editorStore.activeTool === 'ROAD_DRAW') {
     event.preventDefault()
     const nextMode: Record<DrawingMode, DrawingMode> = { STRAIGHT: 'CURVE', CURVE: 'FREE', FREE: 'STRAIGHT' }
     roadStore.setDrawingMode(nextMode[roadStore.drawingContext.mode])
@@ -3170,17 +3103,11 @@ function onKeyDown(event: KeyboardEvent): void {
     if (freehandCapturing.value) popFreehandPoint()
     return
   } else if ((event.key === 'Delete' || event.key === 'Backspace') && !isEditableTarget(event)) {
-    // Delete selected segment
     event.preventDefault()
-    const selectedSegId = Array.from(roadStore.selectedSegmentIds)[0]
-    if (selectedSegId) {
-      const sessionId = editorStore.historySessionId
-      if (sessionId !== null) {
-        void historyStack.execute(new DeleteSegmentCommand(selectedSegId), sessionId).catch((err: unknown) => {
-          editorStore.setError(err instanceof Error ? err.message : '删除失败')
-        })
-      }
-    }
+    if (event.repeat || boxSelectStart.value) return
+    emit('request-delete', {
+      segmentIds: [...roadStore.selectedSegmentIds], nodeIds: [...roadStore.selectedNodeIds],
+    })
   } else if (editorStore.activeTool === 'NODE_ADJUST' && !event.ctrlKey && !event.metaKey && !event.altKey && !isEditableTarget(event)) {
     // W/E/R Gizmo mode shortcuts (only in NODE_ADJUST tool)
     const gizmoKey = event.key.toLowerCase()
@@ -3196,6 +3123,11 @@ function onKeyDown(event: KeyboardEvent): void {
     }
   } else if (!event.ctrlKey && !event.metaKey && !event.altKey && !isEditableTarget(event)) {
     // Tool-switching shortcuts (only when not in input/textarea)
+    if (event.key.toLowerCase() === 'q' && editorStore.activeTool === 'ROAD_DRAW') {
+      event.preventDefault()
+      if (!event.repeat) editorStore.toggleContinuousDrawing()
+      return
+    }
     const toolKey = TOOL_KEY_MAP[event.key.toLowerCase()]
     if (toolKey) {
       event.preventDefault()
@@ -3204,11 +3136,6 @@ function onKeyDown(event: KeyboardEvent): void {
         editorStore.setActiveTool('SELECT')
       } else {
         editorStore.setActiveTool(toolKey)
-      }
-      // Q 键切换连续绘制
-      if (event.key.toLowerCase() === 'q') {
-        event.preventDefault()
-        editorStore.toggleContinuousDrawing()
       }
     }
   }
@@ -3264,6 +3191,10 @@ watch(
 watch(
   () => roadStore.topologyVersion,
   () => {
+    if (editorStore.activeTool === 'LANE_CONNECTOR' || editorStore.activeTool === 'LANE_ARROW') {
+      selectedLaneAnchor.value = null
+      updateLaneAnchorMeshes()
+    }
     syncRendererWithStore()
     decalRenderer.syncAllDecals()
     updateAngleAnnotations()
@@ -3281,6 +3212,19 @@ watch(
     updateNodeAdjustVisuals()
   },
   { deep: true },
+)
+
+watch(() => editorStore.showGrid, visible => groundGrid.setVisible(visible))
+watch(() => editorStore.activeTool, cancelDeleteGesture)
+watch(() => props.deletionPreview, ids => roadRenderer.highlightSegments(new Set(ids)))
+watch(() => roadStore.drawingContext.mode, clearDrawInteraction)
+watch(
+  [shiftHeld, altHeld, ctrlHeld, () => editorStore.snapToGrid, () => editorStore.snapToRoad, () => editorStore.gridSize],
+  () => {
+    if (editorStore.activeTool === 'ROAD_DRAW' && lastDrawRaw) {
+      updateDrawPreview(lastDrawRaw, false)
+    }
+  },
 )
 
 watch(
@@ -3310,6 +3254,7 @@ watch(
   () => simStore.state,
   (newState) => {
     if (newState === 'IDLE') {
+      vehicleRenderer.clear()
       evaluationStore.clear()
       heatmap.clearHeatmap()
       losBadges.value?.clearLOSBadges()
@@ -3341,28 +3286,30 @@ function updateTrafficLightRender(): void {
   }
 }
 
-// Cross-section editor 3D preview: rebuild target segment mesh when profile changes
+// 断面草稿只替换渲染网格。关闭、切换工具或拒绝提交时恢复当前 Store 中的路面。
 watch(
-  () => [csEditor.previewDirty, csEditor.profile?.totalWidth, csEditor.targetSegmentId],
-  async () => {
-    const segId = csEditor.targetSegmentId
-    if (!segId || !csEditor.profile) return
-    const seg = roadStore.getSegment(segId)
-    if (!seg) return
-    const meshData = await buildSegmentGeometry(seg.centerLine, csEditor.profile, seg.elevation.startZ)
-    roadStore.updateSegment(segId, { profile: csEditor.profile, meshData })
-    const updated = roadStore.getSegment(segId)
-    if (updated) {
-      roadRenderer.removeSegment(segId)
-      roadRenderer.addSegment(updated)
-    }
+  () => {
+    if (!csEditor.previewDirty || !csEditor.profile || editorStore.activeTool !== 'SELECT' ||
+      !editorStore.panelState.leftPanelOpen || roadStore.selectedSegmentIds.size !== 1) return
+    const segment = roadStore.getSegment([...roadStore.selectedSegmentIds][0])
+    if (!segment) return
+    return { segment, profile: csEditor.profile, version: roadStore.topologyVersion }
   },
+  (draft, previous) => {
+    if (previous && previous.segment.id !== draft?.segment.id) {
+      const original = roadStore.getSegment(previous.segment.id)
+      if (original) roadRenderer.addSegment(original)
+    }
+    if (draft) roadRenderer.addSegment({ ...draft.segment, profile: draft.profile, meshData: undefined })
+  },
+  { flush: 'post' },
 )
 
 onMounted(() => {
   // renderer.state.value is already set by the composable's own onMounted
   vehicleRenderer.init()
   groundGrid.init()
+  groundGrid.setVisible(editorStore.showGrid)
   cameraControls.attach()
   // Initialize LOS badges (CSS2DRenderer already in useThreeRenderer's render loop)
   if (sceneRef.value) {
@@ -3373,6 +3320,7 @@ onMounted(() => {
   containerRef.value?.addEventListener('pointerup', onPointerUp)
   containerRef.value?.addEventListener('contextmenu', onContextMenu)
   containerRef.value?.addEventListener('pointerleave', onPointerLeave)
+  containerRef.value?.addEventListener('pointercancel', cancelDeleteGesture)
   // 滚轮调整高程：捕获阶段拦截，避免相机缩放抢先处理
   containerRef.value?.addEventListener('wheel', onWheel, { capture: true, passive: false })
   window.addEventListener('keydown', onKeyDown)
@@ -3381,13 +3329,13 @@ onMounted(() => {
   storeEventBus.on('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
   syncRendererWithStore()
   renderer.startRenderLoop(() => {
-    if (
-      ['SIMULATION', 'TRAFFIC_VOLUME', 'TRAFFIC_ROUTES'].includes(editorStore.viewMode) &&
-      simStore.state === 'RUNNING'
-    ) {
+    positionCurveGuide()
+    if (simStore.state === 'RUNNING') {
       if (!simTickInFlight) {
         simTickInFlight = true
-        void simStore.tick().finally(() => {
+        void simStore.tick().catch((error: unknown) => {
+          editorStore.setError(error instanceof Error ? '仿真暂停：' + error.message : '仿真计算失败，已暂停')
+        }).finally(() => {
           simTickInFlight = false
           updateTrafficLightRender()
           // Bridge lane metrics: evaluationStore now subscribes
@@ -3464,11 +3412,13 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  cancelCurveEdit()
   containerRef.value?.removeEventListener('pointermove', onPointerMove)
   containerRef.value?.removeEventListener('pointerdown', onPointerDown)
   containerRef.value?.removeEventListener('pointerup', onPointerUp)
   containerRef.value?.removeEventListener('contextmenu', onContextMenu)
   containerRef.value?.removeEventListener('pointerleave', onPointerLeave)
+  containerRef.value?.removeEventListener('pointercancel', cancelDeleteGesture)
   containerRef.value?.removeEventListener('wheel', onWheel, { capture: true })
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
@@ -3490,7 +3440,6 @@ onBeforeUnmount(() => {
   previewSurfaceOverLimitMaterial.dispose()
   previewLaneDividerMaterial.dispose()
   previewCenterLineMaterial.dispose()
-  previewCenterLineDashedMaterial.dispose()
   previewEdgeMaterial.dispose()
   clearSnapVisuals()
   snapHighlightGeometry.dispose()
@@ -3554,6 +3503,48 @@ onBeforeUnmount(() => {
   pointer-events: none;
   z-index: 10;
 }
+.curve-guide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 8;
+}
+.curve-handle {
+  pointer-events: all;
+  cursor: grab;
+  touch-action: none;
+}
+.curve-handle:hover { fill: #009ee0; }
+.curve-handle:active { cursor: grabbing; }
+.parallel-offset {
+  position: absolute;
+  top: 54px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid #425570;
+  border-radius: 8px;
+  background: #18202e;
+  color: #e1eaf6;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.parallel-offset input, .parallel-offset button {
+  padding: 5px 8px;
+  border: 1px solid #516584;
+  border-radius: 4px;
+  background: #101721;
+  color: inherit;
+}
+.parallel-offset input { width: 76px; }
+.parallel-offset button { cursor: pointer; background: #215f9f; }
+.parallel-offset button:disabled { opacity: 0.5; cursor: default; }
 .draw-hud {
   position: absolute;
   bottom: 24px;

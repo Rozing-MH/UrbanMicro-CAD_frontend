@@ -124,6 +124,8 @@ export interface LaneMetricSnapshot {
 }
 
 export interface SimulationFrame {
+  /** 普通 ArrayBuffer 模式下随帧传回有效车辆槽位。 */
+  vehicleData?: Float32Array
   time: number
   vehicleCount: number
   stats: SimulationStats

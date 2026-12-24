@@ -5,6 +5,7 @@ import type { ProjectPayload, SceneRebuildResult } from './types'
 import { serializeScene } from './serialize-scene'
 import { migratePayload } from './migrate-payload'
 import { rebuildTopology, rebuildRules } from './rebuild-topology'
+import { laneArrowKey } from '@/utils/roadGeometry'
 
 // ============================================================
 // SceneSerializer 领域服务 — 对齐设计文档 §4.5.2
@@ -41,7 +42,8 @@ export class SceneSerializer {
       odMatrix,
       vehicleMix,
       requiresMeshRebuild,
-      pendingLaneArrows,
+      // 拓扑里的箭头保留手动标记，仅用旧规则补缺。
+      pendingLaneArrows: pendingLaneArrows.filter(arrow => !network.laneArrows.has(laneArrowKey(arrow))),
     }
   }
 }

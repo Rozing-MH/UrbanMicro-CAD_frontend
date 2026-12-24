@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { healOnSegmentAdd, healOnSegmentRemove, splitIntersections, mergeDegenerateNodes } from '@/services/topologyHealingService'
+import {
+  healOnSegmentAdd,
+  healOnSegmentRemove,
+  splitIntersections,
+  reshapeWarning,
+  straightJunctionPreview,
+  mergeDegenerateNodes,
+  recalculateBoundary,
+} from '@/services/topologyHealingService'
 import type { RoadNode, RoadSegment, RoadNetwork, Point2D } from '@/types/road-network'
 
 // ============================================================
@@ -54,10 +62,64 @@ function makeNetwork(nodes: RoadNode[] = [], segments: RoadSegment[] = []): Road
 // healOnSegmentAdd
 // ============================================================
 
+describe('G01 elevation-aware crossings', () => {
+  function horizontal(id: string, z: number) {
+    return makeSegment(id, id + 'a', id + 'b', { x: -50, y: 0 }, { x: 50, y: 0 }, z, z)
+  }
+  function vertical(id: string, z: number, x = 0) {
+    return makeSegment(id, id + 'c', id + 'd', { x, y: -50 }, { x, y: 50 }, z, z)
+  }
+
+  it('groups two independent junctions at the same XY in a batch', () => {
+    const network = makeNetwork([], [horizontal('a', 0), vertical('b', 10), horizontal('c', 10), vertical('d', 0)])
+    const result = splitIntersections(network, genId)
+    expect(result.newNodes).toHaveLength(2)
+    expect(result.newSegments).toHaveLength(8)
+    for (const node of result.newNodes) {
+      const arms = result.newSegments.filter(s => s.startNodeId === node.id || s.endNodeId === node.id)
+      expect(arms).toHaveLength(4)
+      expect(arms.every(s => s.elevation.startZ === node.elevation && s.elevation.endZ === node.elevation)).toBe(true)
+    }
+  })
+
+  it('uses distance along the whole polyline for both profiles, independent of mode and order', () => {
+    const slope = horizontal('s', 0)
+    slope.centerLine = [{ x: -20, y: -10 }, { x: -20, y: 0 }, { x: 70, y: 0 }]
+    slope.elevation.endZ = 10
+    const crossing = vertical('v', 5)
+    crossing.elevation = { startZ: 5, endZ: 1, mode: 'BRIDGE' }
+    for (const [draw, host] of [[slope, crossing], [crossing, slope]]) {
+      const result = healOnSegmentAdd(draw, makeNetwork([], [host]), genId)
+      expect(result.newNodes.map(n => n.elevation)).toEqual([3])
+      expect(result.newSegments).toHaveLength(4)
+    }
+    crossing.elevation.endZ = 2
+    expect(splitIntersections(makeNetwork([], [slope, crossing]), genId).newSegments).toHaveLength(0)
+  })
+
+  it.each([[1e-6, 4], [1.1e-6, 1], [-2, 1], [10, 1]])('shares a node only within tolerance at %f m', (z, count) => {
+    const draw = vertical('v', z)
+    draw.elevation.mode = 'ANARCHY'
+    expect(healOnSegmentAdd(draw, makeNetwork([], [horizontal('h', 0)]), genId).newSegments).toHaveLength(count)
+  })
+
+  it('ignores short pieces and reshape intersections on another layer, including collinear spans', () => {
+    const net = makeNetwork([], [horizontal('h', 0)])
+    const draw = vertical('v', 10, 49)
+    expect(straightJunctionPreview(draw, net)).toEqual({ minGap: 10 })
+    expect(reshapeWarning(draw, draw.centerLine, net.segments)).toBeNull()
+    const parallel = horizontal('p', 10)
+    expect(reshapeWarning(parallel, parallel.centerLine, net.segments)).toBeNull()
+    parallel.elevation.endZ = -10
+    expect(reshapeWarning(parallel, parallel.centerLine, net.segments)).toMatch(/重叠/)
+    expect(straightJunctionPreview(vertical('v', 0, 49), net).warning).toMatch(/5m/)
+  })
+})
+
 describe('healOnSegmentAdd', () => {
   beforeEach(resetIdCounter)
 
-  it('returns empty result when no intersections', () => {
+  it('returns drawn segment unchanged when no intersections', () => {
     const n1 = makeNode('n1', { x: 0, y: 0 })
     const n2 = makeNode('n2', { x: 100, y: 0 })
     const n3 = makeNode('n3', { x: 0, y: 100 })
@@ -68,8 +130,13 @@ describe('healOnSegmentAdd', () => {
 
     const result = healOnSegmentAdd(newSeg, network, genId)
     expect(result.newNodes).toHaveLength(0)
-    expect(result.newSegments).toHaveLength(0)
-    expect(result.removedSegmentIds).toHaveLength(0)
+    // 新路段总是被重新登记（可能被端点吸附改写），未打断时是原样克隆
+    expect(result.newSegments).toHaveLength(1)
+    expect(result.newSegments[0].id).toBe('s2')
+    expect(result.removedSegmentIds).toEqual(['s2'])
+    expect(result.newSegmentSplits.points).toHaveLength(0)
+    expect(result.tJunctionNodeIds).toHaveLength(0)
+    expect(result.mergedNodeIds).toHaveLength(0)
   })
 
   it('detects intersection and splits the existing segment', () => {
@@ -100,9 +167,12 @@ describe('healOnSegmentAdd', () => {
     const network = makeNetwork([n1, n2, n3], [seg1])
 
     const result = healOnSegmentAdd(seg2, network, genId)
-    // Segments sharing an endpoint should NOT be considered intersecting
+    // Segments sharing an endpoint should NOT be considered intersecting:
+    // 共享端点已连通，不打断，新路段只是原样重新登记
     expect(result.newNodes).toHaveLength(0)
-    expect(result.newSegments).toHaveLength(0)
+    expect(result.newSegments).toHaveLength(1)
+    expect(result.newSegments[0].id).toBe('s2')
+    expect(result.removedSegmentIds).toEqual(['s2'])
   })
 
   it('generates half-edge definitions for new segments', () => {
@@ -199,6 +269,21 @@ describe('mergeDegenerateNodes', () => {
 // ============================================================
 
 describe('splitIntersections', () => {
+  it('R03 splits the same host at all crossings in one pass, regardless of input order', () => {
+    const points = [[0, 0], [100, 0], [75, -50], [75, 50], [25, -50], [25, 50]]
+    const nodes = points.map(([x, y], i) => makeNode('n' + i, { x, y }))
+    const segments = [0, 2, 4].map(i => makeSegment('s' + i, nodes[i].id, nodes[i + 1].id,
+      nodes[i].position, nodes[i + 1].position))
+    const result = splitIntersections(makeNetwork(nodes, segments), genId)
+    expect(result.removedSegmentIds.sort()).toEqual(['s0', 's2', 's4'])
+    expect(result.newNodes).toHaveLength(2)
+    expect(result.newSegments).toHaveLength(7)
+    expect(result.halfEdgeDefs).toHaveLength(14)
+    for (const n of result.newNodes) {
+      expect(result.newSegments.filter(s => [s.startNodeId, s.endNodeId].includes(n.id))).toHaveLength(4)
+    }
+  })
+
   beforeEach(resetIdCounter)
 
   it('finds no intersections for non-crossing segments', () => {
@@ -226,10 +311,163 @@ describe('splitIntersections', () => {
 
     const result = splitIntersections(network, genId)
 
-    // Both segments should be split at the crossing point
-    expect(result.newNodes.length).toBeGreaterThanOrEqual(2)
-    expect(result.newSegments.length).toBeGreaterThanOrEqual(4)
+    // R03: both segments share the same junction, including in the batch API.
+    expect(result.newNodes).toHaveLength(1)
+    expect(result.newSegments).toHaveLength(4)
+    for (const seg of result.newSegments) {
+      expect([seg.startNodeId, seg.endNodeId]).toContain(result.newNodes[0].id)
+    }
     expect(result.removedSegmentIds).toContain('s1')
     expect(result.removedSegmentIds).toContain('s2')
+  })
+})
+
+// ============================================================
+// healOnSegmentAdd：十字路口 / T 型连接 / 端点合并
+// ============================================================
+
+describe('healOnSegmentAdd junction topology', () => {
+  beforeEach(resetIdCounter)
+
+  it('creates a four-way junction: both segments split at one shared node', () => {
+    const n1 = makeNode('n1', { x: 0, y: 50 })
+    const n2 = makeNode('n2', { x: 100, y: 50 })
+    const n3 = makeNode('n3', { x: 50, y: 0 })
+    const n4 = makeNode('n4', { x: 50, y: 100 })
+    const s1 = makeSegment('s1', 'n1', 'n2', { x: 0, y: 50 }, { x: 100, y: 50 })
+    const s2 = makeSegment('s2', 'n3', 'n4', { x: 50, y: 0 }, { x: 50, y: 100 })
+    const network = makeNetwork([n1, n2, n3, n4], [s1, s2])
+
+    const result = healOnSegmentAdd(s2, network, genId)
+
+    // 仅新建 1 个路口节点，既有段与新段各拆成两半
+    expect(result.newNodes).toHaveLength(1)
+    const junctionNodeId = result.newNodes[0].id
+    expect(result.newSegments).toHaveLength(4)
+    expect(result.removedSegmentIds.sort()).toEqual(['s1', 's2'])
+
+    // 4 条半路段的端点都引用同一个路口节点
+    const references = result.newSegments.flatMap((seg) => [seg.startNodeId, seg.endNodeId])
+    expect(references.filter((id) => id === junctionNodeId)).toHaveLength(4)
+
+    // 半边：4 段 × 2 条，其中 4 条以路口节点为起点
+    expect(result.halfEdgeDefs).toHaveLength(8)
+    expect(result.halfEdgeDefs.filter((he) => he.originNodeId === junctionNodeId)).toHaveLength(4)
+
+    // 新路段自身的打断计划与路口节点一致
+    expect(result.newSegmentSplits.points).toHaveLength(1)
+    expect(result.newSegmentSplits.nodeIds).toEqual([junctionNodeId])
+  })
+
+  it('creates a T junction that reuses the drawn endpoint node id', () => {
+    const n1 = makeNode('n1', { x: 0, y: 50 })
+    const n2 = makeNode('n2', { x: 100, y: 50 })
+    const n3 = makeNode('n3', { x: 50, y: 0 })
+    const n4 = makeNode('n4', { x: 50, y: 50 })
+    const s1 = makeSegment('s1', 'n1', 'n2', { x: 0, y: 50 }, { x: 100, y: 50 })
+    const s2 = makeSegment('s2', 'n3', 'n4', { x: 50, y: 0 }, { x: 50, y: 50 })
+    const network = makeNetwork([n1, n2, n3, n4], [s1, s2])
+
+    const result = healOnSegmentAdd(s2, network, genId)
+
+    // 不新建节点：既有段用绘制端点节点 id 打断（T 型连接）
+    expect(result.newNodes).toHaveLength(0)
+    expect(result.tJunctionNodeIds).toEqual(['n4'])
+
+    // 既有段拆成两半（另加原样登记的新段），两半都在 n4 处相接
+    const halves = result.newSegments.filter(
+      (seg) => seg.id !== 's2' && (seg.startNodeId === 'n4' || seg.endNodeId === 'n4'),
+    )
+    expect(halves).toHaveLength(2)
+    expect(result.newSegments).toHaveLength(3)
+    expect(halves.map((seg) => seg.id)).not.toContain('s1')
+
+    // 新段自身无内部打断
+    expect(result.newSegmentSplits.nodeIds).toHaveLength(0)
+    expect(result.mergedNodeIds).toHaveLength(0)
+  })
+
+  it('merges a drawn endpoint onto an existing node when within 0.5 m', () => {
+    const n1 = makeNode('n1', { x: 0, y: 50 })
+    const n2 = makeNode('n2', { x: 100, y: 50 })
+    const n3 = makeNode('n3', { x: 50, y: 0 })
+    const n4 = makeNode('n4', { x: 0.3, y: 50 })
+    const s1 = makeSegment('s1', 'n1', 'n2', { x: 0, y: 50 }, { x: 100, y: 50 })
+    const s2 = makeSegment('s2', 'n3', 'n4', { x: 50, y: 0 }, { x: 0.3, y: 50 })
+    const network = makeNetwork([n1, n2, n3, n4], [s1, s2])
+
+    const result = healOnSegmentAdd(s2, network, genId)
+
+    // 端点并入既有节点 n1，不打断既有段、不新建节点
+    expect(result.mergedNodeIds).toEqual(['n4'])
+    expect(result.tJunctionNodeIds).toHaveLength(0)
+    expect(result.newNodes).toHaveLength(0)
+    expect(result.newSegments).toHaveLength(1)
+    expect(result.newSegments[0].endNodeId).toBe('n1')
+    expect(result.newSegmentSplits.nodeIds).toHaveLength(0)
+  })
+
+  it('does not connect when the endpoint is farther than the contact tolerance', () => {
+    const n1 = makeNode('n1', { x: 0, y: 50 })
+    const n2 = makeNode('n2', { x: 100, y: 50 })
+    const n3 = makeNode('n3', { x: 50, y: 0 })
+    // 端点在既有段前 3m 停下（不穿越），3m > min(2, 半宽 3.5)
+    const n4 = makeNode('n4', { x: 50, y: 47 })
+    const s1 = makeSegment('s1', 'n1', 'n2', { x: 0, y: 50 }, { x: 100, y: 50 })
+    const s2 = makeSegment('s2', 'n3', 'n4', { x: 50, y: 0 }, { x: 50, y: 47 })
+    const network = makeNetwork([n1, n2, n3, n4], [s1, s2])
+
+    const result = healOnSegmentAdd(s2, network, genId)
+
+    expect(result.tJunctionNodeIds).toHaveLength(0)
+    expect(result.mergedNodeIds).toHaveLength(0)
+    expect(result.newNodes).toHaveLength(0)
+    expect(result.removedSegmentIds).toEqual(['s2'])
+  })
+})
+
+// ============================================================
+// recalculateBoundary：局部 ribbon 并集（不是整段铺面）
+// ============================================================
+
+function polygonArea(polygon: { x: number; y: number }[]): number {
+  let sum = 0
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i]
+    const b = polygon[(i + 1) % polygon.length]
+    sum += a.x * b.y - b.x * a.y
+  }
+  return Math.abs(sum) / 2
+}
+
+describe('recalculateBoundary', () => {
+  it('unions only local junction arms instead of full-length ribbons', () => {
+    const halfWidth = 3.5
+    const junction = makeNode('j', { x: 50, y: 50 }, ['s1', 's2'])
+    const n1 = makeNode('n1', { x: 100, y: 50 })
+    const n2 = makeNode('n2', { x: 50, y: 100 })
+    const s1 = makeSegment('s1', 'j', 'n1', { x: 50, y: 50 }, { x: 100, y: 50 })
+    const s2 = makeSegment('s2', 'j', 'n2', { x: 50, y: 50 }, { x: 50, y: 100 })
+    const nodes = new Map([junction, n1, n2].map((n) => [n.id, n]))
+    const segments = new Map([s1, s2].map((s) => [s.id, s]))
+
+    const polygon = recalculateBoundary('j', nodes, segments)
+    expect(polygon.length).toBeGreaterThanOrEqual(3)
+
+    // 两条 4.5×7 的局部臂并集 ≈ 50.75 m²；整段 ribbon 会是 2×50×7=700 m²
+    const area = polygonArea(polygon)
+    expect(area).toBeGreaterThan(40)
+    expect(area).toBeLessThan(120)
+    expect(area).toBeLessThan(2 * 50 * halfWidth * 2)
+  })
+
+  it('returns empty when the node has fewer than two connected segments', () => {
+    const junction = makeNode('j', { x: 50, y: 50 }, ['s1'])
+    const n1 = makeNode('n1', { x: 100, y: 50 })
+    const s1 = makeSegment('s1', 'j', 'n1', { x: 50, y: 50 }, { x: 100, y: 50 })
+    const nodes = new Map([junction, n1].map((n) => [n.id, n]))
+    const segments = new Map([[s1.id, s1]])
+
+    expect(recalculateBoundary('j', nodes, segments)).toEqual([])
   })
 })

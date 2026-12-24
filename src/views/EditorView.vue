@@ -1,6 +1,21 @@
 <template>
   <div class="editor-page">
-    <TopToolbar />
+    <TopToolbar @save="onSave" @save-as="openCopy" />
+    <dialog ref="copyDialog" class="copy-dialog" aria-labelledby="copy-title" @keydown.stop
+      @cancel="project.isSaving && $event.preventDefault()">
+      <form @submit.prevent="submitCopy">
+        <h2 id="copy-title">另存为新工程</h2>
+        <p>包含当前未保存的修改。另存后打开副本，原工程和历史保持不变。</p>
+        <label>新工程名称
+          <input v-model="copyName" required maxlength="100" autofocus :disabled="project.isSaving" />
+        </label>
+        <p v-if="copyError" role="alert">{{ copyError }}</p>
+        <footer>
+          <button type="button" :disabled="project.isSaving" @click="copyDialog?.close()">取消</button>
+          <button type="submit" :disabled="!copyName.trim() || project.isSaving">{{ project.isSaving ? '另存中…' : '另存并打开' }}</button>
+        </footer>
+      </form>
+    </dialog>
 
     <div class="editor-body">
       <LeftAssetPanel />
@@ -17,13 +32,14 @@
             <ArrowLeftIcon :size="14" /> 返回工作台
           </button>
         </div>
-        <ThreeViewport v-else />
+        <ThreeViewport v-else :deletion-preview="deleteDialog?.segmentIds" @request-delete="deleteDialog?.open($event)" />
       </div>
 
-      <RightPropertyPanel />
+      <RightPropertyPanel @request-delete="deleteDialog?.open($event)" />
     </div>
 
     <BottomTimeline />
+    <RoadDeleteDialog ref="deleteDialog" />
 
     <div
       v-if="editor.notification"
@@ -44,7 +60,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
+import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import {
   LoaderIcon,
   CircleAlertIcon,
@@ -57,6 +73,7 @@ import {
 import TopToolbar from '@/components/toolbar/TopToolbar.vue'
 import LeftAssetPanel from '@/components/panels/LeftAssetPanel.vue'
 import RightPropertyPanel from '@/components/panels/RightPropertyPanel.vue'
+import RoadDeleteDialog from '@/components/panels/RoadDeleteDialog.vue'
 import BottomTimeline from '@/components/panels/BottomTimeline.vue'
 import ThreeViewport from '@/components/viewport/ThreeViewport.vue'
 import { useEditorStateStore, type NotificationType } from '@/stores/editorStateStore'
@@ -65,7 +82,6 @@ import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { useSimulationStore } from '@/stores/simulationStore'
 import { historyStack } from '@/commands/HistoryStack'
-import { projectApi } from '@/api/projectApi'
 import { disposeWorkers } from '@/workers'
 
 const route = useRoute()
@@ -77,9 +93,36 @@ const rules = useTrafficRuleStore()
 const sim = useSimulationStore()
 
 const loading = ref(true)
+const deleteDialog = ref<InstanceType<typeof RoadDeleteDialog>>()
 const loadError = ref('')
-const saving = ref(false)
 let isEditorUnmounted = false
+const copyDialog = ref<HTMLDialogElement>()
+const copyName = ref('')
+const copyError = ref('')
+let savedCopyId: string | undefined
+
+function openCopy(): void {
+  if (project.isSaving || !project.currentProject) return
+  copyName.value = project.currentProject.name.slice(0, 95) + ' - 副本'
+  copyError.value = ''
+  copyDialog.value?.showModal()
+  copyDialog.value?.querySelector('input')?.select()
+}
+
+async function submitCopy(): Promise<void> {
+  if (project.isSaving) return
+  copyError.value = ''
+  try {
+    const copy = await project.saveAs(copyName.value)
+    if (!copy || isEditorUnmounted) return
+    savedCopyId = copy.id
+    await router.push('/editor/' + copy.id)
+  } catch (err) {
+    copyError.value = err instanceof Error ? err.message : '另存失败'
+  } finally {
+    savedCopyId = undefined
+  }
+}
 
 function resetHistoryState(): void {
   historyStack.clear()
@@ -121,21 +164,27 @@ onMounted(async () => {
     if (!isEditorUnmounted) loading.value = false
   }
   window.addEventListener('keydown', onGlobalKeyDown)
+  window.addEventListener('beforeunload', onBeforeUnload)
 })
 
-onBeforeRouteLeave((_to, _from, next) => {
-  if (project.isDirty) {
-    if (!confirm('当前项目有未保存的修改，确认离开？')) {
-      next(false)
-      return
-    }
-  }
-  next()
-})
+function onBeforeUnload(event: BeforeUnloadEvent): void {
+  if (!project.isDirty) return
+  event.preventDefault()
+  event.returnValue = true
+}
+
+function confirmLeave(): boolean {
+  return !project.isDirty || confirm('当前项目有未保存的修改，确认离开？')
+}
+
+onBeforeRouteLeave(confirmLeave)
+onBeforeRouteUpdate((to, from) => to.params.projectId === from.params.projectId ||
+  (savedCopyId !== undefined && to.params.projectId === savedCopyId) || confirmLeave())
 
 onBeforeUnmount(() => {
   isEditorUnmounted = true
   window.removeEventListener('keydown', onGlobalKeyDown)
+  window.removeEventListener('beforeunload', onBeforeUnload)
   editor.dismissNotification()
   disposeWorkers()
   road.clear()
@@ -158,29 +207,17 @@ function notificationLabel(type: NotificationType): string {
 }
 
 async function onSave(): Promise<void> {
-  if (!project.currentProject || saving.value) return
-  saving.value = true
+  if (!project.currentProject || project.isSaving) return
   try {
-    const topology = {
-      nodes: Array.from(road.nodes.values()),
-      segments: Array.from(road.segments.values()),
-      lanes: Array.from(road.lanes.values()),
-      laneArrows: Array.from(road.laneArrows.values()),
-      halfEdges: Array.from(road.halfEdges.values()),
-      version: road.topologyVersion,
+    await project.saveProject()
+    if (isEditorUnmounted) return
+    if (project.isDirty) {
+      editor.showNotification({ type: 'warning', message: '已保存提交时的版本，后续修改仍需保存' })
+    } else {
+      editor.showNotification({ type: 'success', message: '项目已保存', durationMs: 2500 })
     }
-    await projectApi.save(project.currentProject.id, {
-      meta: project.currentProject,
-      topology,
-      rules: rules.serialize(sim.odMatrix, sim.vehicleMix),
-      odMatrix: sim.odMatrix,
-    })
-    project.markSaved()
-    editor.showNotification({ type: 'success', message: '项目已保存', durationMs: 2500 })
   } catch (err) {
-    editor.setError(err instanceof Error ? err.message : '保存失败')
-  } finally {
-    saving.value = false
+    if (!isEditorUnmounted) editor.setError(err instanceof Error ? err.message : '保存失败')
   }
 }
 
@@ -197,6 +234,20 @@ function backToDashboard(): void {
 </script>
 
 <style scoped>
+.copy-dialog {
+  margin: auto; padding: 24px; width: min(400px, 92vw); border-radius: 8px;
+  background: var(--color-bg-panel); color: var(--color-text-primary); border: 1px solid var(--color-border);
+  font-size: 13px;
+}
+.copy-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.copy-dialog h2 { font-size: 16px; }
+.copy-dialog p { color: var(--color-text-muted); margin: 14px 0; line-height: 1.6; }
+.copy-dialog p[role=alert] { color: #ff9999; }
+.copy-dialog input { display: block; width: 100%; padding: 8px; margin-top: 6px; }
+.copy-dialog footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.copy-dialog button { border-radius: 4px; padding: 7px 14px; background: #4a5160; color: white; }
+.copy-dialog button[type=submit] { background: #2c5d99; }
+.copy-dialog button:disabled { opacity: .5; }
 .editor-page {
   display: flex; flex-direction: column;
   height: 100%; width: 100%;

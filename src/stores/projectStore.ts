@@ -12,6 +12,7 @@ import { useEditorStateStore } from '@/stores/editorStateStore'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { historyStack } from '@/commands/HistoryStack'
 import { SceneSerializer } from '@/domain/scene-serializer'
+import { EXPORT_FORMAT_VERSION, readProjectData, readProjectFile } from '@/domain/scene-serializer/project-file'
 import type { ProjectPayload, SceneRebuildResult } from '@/domain/scene-serializer'
 
 export interface ProjectMeta {
@@ -63,28 +64,17 @@ export interface ProjectExportData {
   ruleData: RuleData
 }
 
-/** 当前导出格式版本 */
-const EXPORT_FORMAT_VERSION = 1
-
 /** SceneSerializer 单例 */
 const serializer = new SceneSerializer()
 
-/** 将 ProjectSnapshot 转为 SceneSerializer 输入格式 */
-function snapshotToPayload(snapshot: ProjectSnapshot): ProjectPayload {
-  return {
-    topologyData: snapshot.topology,
-    ruleData: snapshot.rules,
-    version: snapshot.topology.version,
-  }
-}
-
-/** 验证导入数据的结构完整性 */
-function validateExportData(data: unknown): data is ProjectExportData {
-  if (typeof data !== 'object' || data === null) return false
-  const d = data as Record<string, unknown>
-  if (!d.topologyData || typeof d.topologyData !== 'object') return false
-  if (!d.ruleData || typeof d.ruleData !== 'object') return false
-  return true
+/** 仅远端允许初始化空对象和旧版空箭头表。校验成功后才替换本地场景。 */
+function readRemote(snapshot: ProjectSnapshot): SceneRebuildResult {
+  const empty = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length
+  const topology = snapshot.topology
+  const topologyData = empty(topology) ? { nodes: [], segments: [] }
+    : empty(topology.laneArrows) ? { ...topology, laneArrows: [] } : topology
+  const ruleData = empty(snapshot.rules) ? { ruleSets: [] } : snapshot.rules
+  return readProjectData({ topologyData, ruleData }, serializer).scene
 }
 
 export const useProjectStore = defineStore('project', () => {
@@ -99,16 +89,23 @@ export const useProjectStore = defineStore('project', () => {
   const snapshotsTotal = ref(0)
   const isLoadingSnapshots = ref(false)
 
-  // ---- 回滚竞态防护 ----
-  let rollbackGeneration = 0
+  const isSaving = ref(false)
+  let projectSession = 0
+  const editRevision = ref(0)
+  let restoreGeneration = 0
 
   function setCurrentProject(meta: ProjectMeta | null): void {
+    clearSnapshots()
+    projectSession++
+    restoreGeneration++
+    isSaving.value = false
     currentProject.value = meta
     isDirty.value = false
     lastSavedAt.value = meta ? new Date().toISOString() : null
   }
 
   function markDirty(): void {
+    editRevision.value++
     isDirty.value = true
   }
 
@@ -128,7 +125,7 @@ export const useProjectStore = defineStore('project', () => {
   function updateProjectMeta(patch: Partial<ProjectMeta>): void {
     if (!currentProject.value) return
     currentProject.value = { ...currentProject.value, ...patch, updatedAt: new Date().toISOString() }
-    isDirty.value = true
+    markDirty()
   }
 
   /**
@@ -136,7 +133,14 @@ export const useProjectStore = defineStore('project', () => {
    * 提取公共逻辑，避免 3 处重复。
    */
   function applySceneResult(result: SceneRebuildResult): void {
+    restoreGeneration++
+    const editor = useEditorStateStore()
+    editor.setActiveTool('SELECT')
+    editor.setViewMode('EDIT')
     const roadStore = useRoadNetworkStore()
+    roadStore.clearSelection()
+    roadStore.setHoveredSegment(null)
+    roadStore.cancelDrawing()
     roadStore.restoreNetwork(result.network)
 
     // 路由 legacy 规则中的车道箭头到 roadNetworkStore
@@ -145,9 +149,11 @@ export const useProjectStore = defineStore('project', () => {
     }
 
     const ruleStore = useTrafficRuleStore()
+    ruleStore.selectLight(null)
     ruleStore.restoreRules(result.ruleSets)
 
     const simStore = useSimulationStore()
+    simStore.reset()
     simStore.setODMatrix(result.odMatrix)
     simStore.setVehicleMix(result.vehicleMix)
 
@@ -168,64 +174,61 @@ export const useProjectStore = defineStore('project', () => {
     editor.updateHistoryState(-1, 0)
   }
 
-  /**
-   * 加载工程并恢复所有 Store。
-   * 使用 SceneSerializer 协调反序列化，修复 5 个已知 Bug：
-   * 1. vehicleMix 未恢复 → 现在 restoreRules 提取并恢复
-   * 2. 加载后无 meshData → requiresMeshRebuild 标记 + 事件
-   * 3. 跨 Store 写入 laneArrow → pendingLaneArrows 显式路由
-   * 4. OD 数据分裂 → SceneRebuildResult 统一输出
-   * 5. 重复恢复路径 → EditorView 应使用本方法
-   */
+  /** 退出、切换或替换工程后丢弃旧请求，反序列化成功才切换元数据。 */
   async function loadProject(projectId: string): Promise<void> {
+    const gen = ++restoreGeneration
     const snapshot = await projectApi.get(projectId)
+    if (gen !== restoreGeneration) return
+    const result = readRemote(snapshot)
     setCurrentProject(snapshot.meta)
-
-    const payload = snapshotToPayload(snapshot)
-    const result = serializer.deserialize(payload)
     applySceneResult(result)
     resetHistoryAfterRestore()
   }
 
-  /**
-   * 保存当前工程状态到后端。
-   * 使用 SceneSerializer 协调序列化。
-   */
+  function serializeCurrentScene(): ProjectPayload {
+    const road = useRoadNetworkStore()
+    const sim = useSimulationStore()
+    const rules = useTrafficRuleStore().serialize(sim.odMatrix, sim.vehicleMix)
+    return serializer.serialize(road, rules.ruleSets, sim.odMatrix, sim.vehicleMix)
+  }
+
   async function saveProject(): Promise<void> {
-    if (!currentProject.value) throw new Error('No project loaded')
+    await submitScene()
+  }
 
-    const roadStore = useRoadNetworkStore()
-    const ruleStore = useTrafficRuleStore()
-    const simStore = useSimulationStore()
+  async function saveAs(name: string): Promise<ProjectMeta | undefined> {
+    if (!name.trim()) throw new Error('工程名称不能为空')
+    return submitScene(name.trim())
+  }
 
-    // 构建 RoadNetwork 域对象
-    const network = {
-      nodes: roadStore.nodes,
-      segments: roadStore.segments,
-      lanes: roadStore.lanes,
-      laneArrows: roadStore.laneArrows,
-      halfEdges: roadStore.halfEdges,
+  async function submitScene(copyName?: string): Promise<ProjectMeta | undefined> {
+    if (!currentProject.value) throw new Error('未加载工程')
+    if (isSaving.value) return
+    const session = projectSession
+    const revision = editRevision.value
+    isSaving.value = true
+    try {
+      const payload = serializeCurrentScene()
+      const snapshot = {
+        meta: currentProject.value,
+        topology: payload.topologyData,
+        rules: payload.ruleData,
+        odMatrix: { pairs: payload.ruleData.odConfig.pairs },
+      }
+      if (copyName) {
+        const copy = await projectApi.saveAs(snapshot.meta.id, copyName, snapshot)
+        if (session !== projectSession) return
+        if (revision !== editRevision.value) {
+          throw new Error('副本已创建，后续修改仍在当前工程，请单独保存')
+        }
+        return copy
+      }
+      await projectApi.save(snapshot.meta.id, snapshot)
+      // 旧请求只确认提交时的版本，不能清除随后编辑或重新打开工程的未保存状态。
+      if (session === projectSession && revision === editRevision.value) markSaved()
+    } finally {
+      if (session === projectSession) isSaving.value = false
     }
-
-    // 序列化规则（仍使用 store 的 serialize 来生成 per-node ruleSets）
-    const rules = ruleStore.serialize(simStore.odMatrix, simStore.vehicleMix)
-
-    const payload = serializer.serialize(
-      network,
-      rules.ruleSets,
-      simStore.odMatrix,
-      simStore.vehicleMix,
-    )
-
-    const snapshot: ProjectSnapshot = {
-      meta: currentProject.value,
-      topology: payload.topologyData,
-      rules: payload.ruleData,
-      odMatrix: simStore.odMatrix,
-    }
-
-    await projectApi.save(currentProject.value.id, snapshot)
-    markSaved()
   }
 
   /**
@@ -236,6 +239,7 @@ export const useProjectStore = defineStore('project', () => {
     isLoadingSnapshots.value = true
     try {
       const result = await projectApi.listSnapshots(projectId, page, size)
+      if (currentProject.value?.id !== projectId) return
       snapshots.value = result.items
       snapshotsTotal.value = result.total
     } finally {
@@ -246,22 +250,22 @@ export const useProjectStore = defineStore('project', () => {
   /**
    * 加载指定版本快照并恢复所有 Store。
    * 对齐设计文档 FR5.3：GET /api/projects/{id}/snapshots/{version}
-   * 回滚操作：用户选择历史版本 → 反序列化覆盖当前状态 → 重建 3D mesh
-   * 包含竞态防护：连续点击回滚时，仅最新请求生效。
+   * 只替换本地场景，返回是否成功应用，避免过期请求提示加载成功。
    */
-  async function loadSnapshot(projectId: string, version: number): Promise<void> {
-    const gen = ++rollbackGeneration
+  async function loadSnapshot(projectId: string, version: number): Promise<boolean> {
+    if (projectId !== currentProject.value?.id) return false
+    const gen = ++restoreGeneration
+    const revision = editRevision.value
     const snapshot = await projectApi.getSnapshot(projectId, version)
-    // 如果有更新的回滚请求，丢弃本请求的结果
-    if (gen !== rollbackGeneration) return
+    if (gen !== restoreGeneration) return false
+    if (revision !== editRevision.value) throw new Error('加载期间工程有新修改，请重新选择历史版本')
 
-    const payload = snapshotToPayload(snapshot)
-    const result = serializer.deserialize(payload)
+    const result = readRemote(snapshot)
     applySceneResult(result)
     resetHistoryAfterRestore()
 
-    // 回滚后标记为 dirty（与当前后端保存的版本不同）
     markDirty()
+    return true
   }
 
   /**
@@ -271,25 +275,7 @@ export const useProjectStore = defineStore('project', () => {
   function exportToJson(): string {
     if (!currentProject.value) throw new Error('No project loaded')
 
-    const roadStore = useRoadNetworkStore()
-    const ruleStore = useTrafficRuleStore()
-    const simStore = useSimulationStore()
-
-    const network = {
-      nodes: roadStore.nodes,
-      segments: roadStore.segments,
-      lanes: roadStore.lanes,
-      laneArrows: roadStore.laneArrows,
-      halfEdges: roadStore.halfEdges,
-    }
-
-    const rules = ruleStore.serialize(simStore.odMatrix, simStore.vehicleMix)
-    const payload = serializer.serialize(
-      network,
-      rules.ruleSets,
-      simStore.odMatrix,
-      simStore.vehicleMix,
-    )
+    const payload = serializeCurrentScene()
 
     const exportData: ProjectExportData = {
       name: currentProject.value.name,
@@ -309,36 +295,17 @@ export const useProjectStore = defineStore('project', () => {
    * 使用运行时验证确保导入数据结构完整。
    */
   function importFromJson(jsonStr: string): void {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(jsonStr)
-    } catch {
-      throw new Error('无效的工程文件：JSON 解析失败')
-    }
-
-    if (!validateExportData(parsed)) {
-      throw new Error('无效的工程文件：缺少 topologyData 或 ruleData')
-    }
-
-    const payload: ProjectPayload = {
-      topologyData: parsed.topologyData,
-      ruleData: parsed.ruleData,
-      version: parsed.topologyData.version,
-    }
-
-    const result = serializer.deserialize(payload)
-    applySceneResult(result)
+    const { scene, name, description } = readProjectFile(jsonStr, serializer)
+    applySceneResult(scene)
     resetHistoryAfterRestore()
-
-    // 更新项目元数据（如果有当前项目）
     if (currentProject.value) {
       updateProjectMeta({
-        name: parsed.name ?? currentProject.value.name,
-        description: parsed.description ?? currentProject.value.description,
+        name: name ?? currentProject.value.name,
+        description: description ?? currentProject.value.description,
       })
+    } else {
+      markDirty()
     }
-
-    markDirty()
   }
 
   /**
@@ -347,7 +314,9 @@ export const useProjectStore = defineStore('project', () => {
    * 获取模板的 snapshotData，通过 SceneSerializer 反序列化后恢复到各 Store。
    */
   async function loadFromTemplate(templateId: string): Promise<void> {
+    const gen = ++restoreGeneration
     const template = await templateApi.getTemplate(templateId)
+    if (gen !== restoreGeneration) return
     if (!template) throw new Error('模板不存在')
 
     const snapshot = template.snapshotData as
@@ -385,10 +354,10 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   return {
-    currentProject, isDirty, lastSavedAt, projectList, isLoadingList,
+    currentProject, isDirty, isSaving, editRevision, lastSavedAt, projectList, isLoadingList,
     snapshots, snapshotsTotal, isLoadingSnapshots,
     setCurrentProject, markDirty, markSaved, setProjectList, setLoadingList, updateProjectMeta,
-    loadProject, saveProject,
+    loadProject, saveProject, saveAs,
     fetchSnapshots, loadSnapshot, clearSnapshots,
     exportToJson, importFromJson, loadFromTemplate,
   }

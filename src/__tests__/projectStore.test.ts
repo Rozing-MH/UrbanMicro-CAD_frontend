@@ -1,0 +1,199 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { projectApi } from '@/api/projectApi'
+import { useProjectStore, type ProjectExportData } from '@/stores/projectStore'
+import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
+import { useEditorStateStore } from '@/stores/editorStateStore'
+import { useSimulationStore } from '@/stores/simulationStore'
+import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
+import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
+
+const meta = { id: 'p1', name: '原工程', description: '', createdAt: '', updatedAt: '' }
+
+beforeEach(() => {
+  vi.restoreAllMocks()
+  setActivePinia(createPinia())
+  const project = useProjectStore()
+  project.setCurrentProject(meta)
+  const road = useRoadNetworkStore()
+  for (const [id, x] of [['a', 0], ['b', 60]] as const) {
+    road.addNode({ id, position: { x, y: 0 }, elevation: 0, controlMode: 'NONE',
+      connectedSegmentIds: [], polygonVertices: [] })
+  }
+  road.addSegment({ id: 's', startNodeId: 'a', endNodeId: 'b', centerLine: [{ x: 0, y: 0 }, { x: 60, y: 0 }],
+    profile: DEFAULT_PROFILE, elevation: { mode: 'GROUND', startZ: 0, endZ: 0 }, length: 60, isCurved: false,
+    meshData: { positions: new Float32Array(3), indices: new Uint32Array(1), normals: new Float32Array(3), uvs: new Float32Array(2) } })
+  road.selectSegment('s')
+  road.startDrawing('STRAIGHT', { x: 0, y: 0 }, 'a')
+  useTrafficRuleStore().addCrosswalk({ id: 'c', nodeId: 'a', position: 'WEST', isActive: true })
+  useSimulationStore().setODMatrix({ pairs: [{ fromNodeId: 'a', toNodeId: 'b', volumePerHour: 10 }] })
+  useEditorStateStore().updateHistoryState(0, 2)
+  project.markDirty()
+})
+
+function exported(): ProjectExportData {
+  return JSON.parse(useProjectStore().exportToJson())
+}
+
+describe('P01 local history', () => {
+  function historyRequest() {
+    const { topologyData, ruleData } = exported()
+    return vi.spyOn(projectApi, 'getSnapshot').mockResolvedValue({
+      meta, topology: topologyData, rules: ruleData, odMatrix: { pairs: [] },
+    })
+  }
+
+  it('does not report success or replace the scene after switching projects', async () => {
+    const project = useProjectStore()
+    const request = historyRequest()
+    const pending = project.loadSnapshot(meta.id, 2)
+    project.setCurrentProject({ ...meta, id: 'p2' })
+    useRoadNetworkStore().clear()
+    expect(await pending).toBe(false)
+    expect(await project.loadSnapshot(meta.id, 2)).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(useRoadNetworkStore().segments.size).toBe(0)
+    expect(project.isDirty).toBe(false)
+  })
+
+  it('preserves edits made after confirming a history load', async () => {
+    const project = useProjectStore()
+    historyRequest()
+    const pending = project.loadSnapshot(meta.id, 2)
+    useRoadNetworkStore().clear()
+    project.markDirty()
+    await expect(pending).rejects.toThrow(/有新修改/)
+    expect(useRoadNetworkStore().segments.size).toBe(0)
+    expect(project.isDirty).toBe(true)
+  })
+})
+
+describe('P02 工程另存和远端校验', () => {
+  it('另存提交当前内容，不清除原工程的未保存状态', async () => {
+    const store = useProjectStore()
+    const copy = { ...meta, id: 'p2', name: '方案 B' }
+    const api = vi.spyOn(projectApi, 'saveAs').mockResolvedValue(copy)
+    const before = exported()
+    expect(await store.saveAs('  方案 B  ')).toEqual(copy)
+    expect(api).toHaveBeenCalledWith('p1', copy.name, expect.objectContaining({
+      topology: before.topologyData, rules: before.ruleData,
+    }))
+    expect(store.currentProject).toEqual(meta)
+    expect(store.isDirty).toBe(true)
+    expect(useEditorStateStore().historyLength).toBe(2)
+  })
+
+  it('另存期间继续编辑或切换会话时不打开副本', async () => {
+    const store = useProjectStore()
+    vi.spyOn(projectApi, 'saveAs').mockResolvedValue({ ...meta, id: 'p2' })
+    const pending = store.saveAs('副本')
+    store.markDirty()
+    await expect(pending).rejects.toThrow(/后续修改/)
+    expect(store.isDirty).toBe(true)
+    const late = store.saveAs('另一副本')
+    store.setCurrentProject(null)
+    expect(await late).toBeUndefined()
+    expect(store.isSaving).toBe(false)
+  })
+
+  it('拒绝损坏的远端历史，保留原图和历史', async () => {
+    const store = useProjectStore()
+    const before = exported()
+    const file = exported()
+    file.ruleData.odConfig.pairs[0].fromNodeId = 'gone'
+    vi.spyOn(projectApi, 'getSnapshot').mockResolvedValue({
+      meta, topology: file.topologyData, rules: file.ruleData, odMatrix: { pairs: [] },
+    })
+    await expect(store.loadSnapshot(meta.id, 1)).rejects.toThrow(/OD/)
+    expect(exported().topologyData).toEqual(before.topologyData)
+    expect(exported().ruleData).toEqual(before.ruleData)
+    expect(store.isDirty).toBe(true)
+    expect(useEditorStateStore().historyLength).toBe(2)
+  })
+})
+
+describe('R08 local project', () => {
+  const corruptions: [string, (data: ProjectExportData) => void][] = [
+    ['future format', d => { d.formatVersion = 999 }],
+    ['duplicate node', d => { d.topologyData.nodes.push(d.topologyData.nodes[0]) }],
+    ['position', d => { d.topologyData.nodes[0].position.x = NaN }],
+    ['endpoint', d => { d.topologyData.segments[0].endNodeId = 'missing' }],
+    ['incidence', d => { d.topologyData.nodes[0].connectedSegmentIds = [] }],
+    ['lane', d => { d.topologyData.lanes[0].segmentId = 'missing' }],
+    ['partial lanes', d => { d.topologyData.lanes.pop() }],
+    ['edge', d => { d.topologyData.halfEdges[0].twinId = 'missing' }],
+    ['profile', d => { d.topologyData.segments[0].profile.lanes[0].width = -1 }],
+    ['sidewalk', d => { d.topologyData.segments[0].profile.sidewalk.leftWidth = NaN }],
+    ['duplicate crosswalk', d => {
+      const set = d.ruleData.ruleSets[0]
+      set.crosswalks?.push(...set.crosswalks)
+    }],
+    ['empty mix', d => { d.ruleData.odConfig.vehicleMix.ratios = [] }],
+    ['OD', d => { d.ruleData.odConfig.pairs[0].toNodeId = 'missing' }],
+    ['mix', d => { d.ruleData.odConfig.vehicleMix.ratios[0].ratio = NaN }],
+    ['crosswalk', d => { d.ruleData.ruleSets[0].crosswalks = JSON.parse('[null]') }],
+    ['connector', d => { d.ruleData.ruleSets[0].laneConnectors = JSON.parse('[null]') }],
+    ['arrow', d => { d.ruleData.ruleSets[0].laneArrows = JSON.parse('[{"laneId":"s:lane:0","nodeId":"a"}]') }],
+  ]
+  it.each(corruptions)('rejects %s before replacing any store', (_label, corrupt) => {
+    const project = useProjectStore()
+    const road = useRoadNetworkStore()
+    const original = road.segments.get('s')
+    const file = exported()
+    file.name = '坏文件'
+    corrupt(file)
+    expect(() => project.importFromJson(JSON.stringify(file))).toThrow(/无效的工程文件/)
+    expect(road.segments.get('s')).toBe(original)
+    expect(road.selectedSegmentIds.has('s') && road.isDrawing).toBe(true)
+    expect(project.currentProject).toEqual(meta)
+    expect(project.isDirty).toBe(true)
+    expect(useEditorStateStore().historyLength).toBe(2)
+    expect(useTrafficRuleStore().crosswalks.size).toBe(1)
+    expect(useSimulationStore().odMatrix.pairs).toHaveLength(1)
+  })
+
+  it('omits runtime meshes, restores empty files and drops old drawing state only on success', () => {
+    const project = useProjectStore()
+    const road = useRoadNetworkStore()
+    expect(exported().topologyData.segments[0]).not.toHaveProperty('meshData')
+    expect(road.segments.get('s')?.meshData).toBeDefined()
+    project.importFromJson(JSON.stringify({ topologyData: { nodes: [], segments: [] }, ruleData: { ruleSets: [] } }))
+    expect(road.segments.size).toBe(0)
+    expect(road.selectedSegmentIds.size).toBe(0)
+    expect(road.isDrawing).toBe(false)
+    expect(useEditorStateStore().historyLength).toBe(0)
+    expect(project.isDirty).toBe(true)
+  })
+
+  it('keeps the legacy OD config when migrating flat rules', () => {
+    const file = exported()
+    const { odConfig } = file.ruleData
+    useProjectStore().importFromJson(JSON.stringify({ ...file, ruleData: { trafficLights: [], odConfig } }))
+    expect(exported().ruleData.odConfig).toEqual(odConfig)
+  })
+
+  it('ignores late saves after switching projects, including the same id reopened', async () => {
+    const project = useProjectStore()
+    let finish!: () => void
+    vi.spyOn(projectApi, 'save').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const saving = project.saveProject()
+    project.setCurrentProject(null)
+    project.setCurrentProject(meta)
+    project.markDirty()
+    finish()
+    await saving
+    expect(project.isDirty).toBe(true)
+  })
+
+  it('ignores a stale load after the editor closes', async () => {
+    const project = useProjectStore()
+    const file = exported()
+    vi.spyOn(projectApi, 'get').mockResolvedValue({ meta, topology: file.topologyData, rules: file.ruleData, odMatrix: { pairs: [] } })
+    const loading = project.loadProject('p1')
+    project.setCurrentProject(null)
+    useRoadNetworkStore().clear()
+    await loading
+    expect(project.currentProject).toBeNull()
+    expect(useRoadNetworkStore().segments.size).toBe(0)
+  })
+})

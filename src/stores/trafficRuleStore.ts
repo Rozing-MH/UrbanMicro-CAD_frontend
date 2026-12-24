@@ -10,6 +10,7 @@ import type {
   RuleData,
   LegacyRuleData,
   TrafficRuleSetData,
+  SegmentRules,
 } from '@/types/traffic-rule'
 import type { ODMatrix, VehicleMixConfig } from '@/types/simulation'
 import { DEFAULT_VEHICLE_MIX } from '@/types/simulation'
@@ -68,6 +69,19 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     return segment?.startNodeId ?? null
   }
 
+  function connectorNodeId(connector: LaneConnector): string | null {
+    const road = useRoadNetworkStore()
+    const from = road.lanes.get(connector.fromLaneId)
+    const to = road.lanes.get(connector.toLaneId)
+    const a = from && road.segments.get(from.segmentId)
+    const b = to && road.segments.get(to.segmentId)
+    if (!a) return null
+    if (!b) return a.startNodeId
+    // 旧数据若没有唯一公共节点，仍保留原分组以便校验和修正。
+    return [a.startNodeId, a.endNodeId].find(id => id === b.startNodeId || id === b.endNodeId)
+      ?? a.startNodeId
+  }
+
   function collectNodeIds(): Set<string> {
     const road = useRoadNetworkStore()
     const nodeIds = new Set<string>()
@@ -80,7 +94,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
       if (nodeId) nodeIds.add(nodeId)
     }
     for (const connector of laneConnectors.value.values()) {
-      const nodeId = resolveLaneRuleNodeId(connector.fromLaneId)
+      const nodeId = connectorNodeId(connector)
       if (nodeId) nodeIds.add(nodeId)
     }
     return nodeIds
@@ -184,7 +198,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
         (restriction) => resolveLaneRuleNodeId(restriction.laneId) === nodeId,
       )
       const nodeConnectors = Array.from(laneConnectors.value.values()).filter(
-        (connector) => resolveLaneRuleNodeId(connector.fromLaneId) === nodeId,
+        (connector) => connectorNodeId(connector) === nodeId,
       )
       return {
         nodeId,
@@ -265,6 +279,25 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     ruleVersion.value++
   }
 
+  function captureSegmentRules(): SegmentRules {
+    return {
+      laneRestrictions: [...laneRestrictions.value.values()],
+      laneConnectors: [...laneConnectors.value.values()],
+      turnRestrictions: [...turnRestrictions.value.values()],
+      trafficLights: [...trafficLights.value.values()],
+    }
+  }
+
+  function restoreSegmentRules(data: SegmentRules & { crosswalks?: Crosswalk[] }): void {
+    laneRestrictions.value = new Map(data.laneRestrictions.map(r => [r.laneId, r]))
+    laneConnectors.value = new Map(data.laneConnectors.map(c => [c.id, c]))
+    turnRestrictions.value = new Map(data.turnRestrictions.map(t => [turnRestrictionKey(t), t]))
+    trafficLights.value = new Map(data.trafficLights.map(l => [l.id, l]))
+    if (data.crosswalks) crosswalks.value = new Map(data.crosswalks.map(c => [c.id, c]))
+    if (selectedLightId.value && !trafficLights.value.has(selectedLightId.value)) selectedLightId.value = null
+    ruleVersion.value++
+  }
+
   function clear(): void {
     trafficLights.value.clear()
     laneRestrictions.value.clear()
@@ -284,6 +317,6 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     addTurnRestriction, removeTurnRestriction,
     addCrosswalk, removeCrosswalk,
     selectLight, getConnectorsFrom,
-    serialize, deserialize, restoreRules, clear,
+    serialize, deserialize, restoreRules, captureSegmentRules, restoreSegmentRules, clear,
   }
 })

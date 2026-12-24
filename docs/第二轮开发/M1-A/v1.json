@@ -1,0 +1,192 @@
+{
+  "name": "M1-A 河湾街区",
+  "description": "",
+  "exportedAt": "2026-12-24T05:32:18.162Z",
+  "formatVersion": 1,
+  "topologyData": {
+    "version": 2,
+    "nodes": [
+      {
+        "id": "ea2uyuplqmy14k7z6",
+        "position": {
+          "x": -120,
+          "y": 0
+        },
+        "elevation": 0,
+        "controlMode": "NONE",
+        "connectedSegmentIds": [
+          "xry1acwfrmy14k80h"
+        ],
+        "polygonVertices": []
+      },
+      {
+        "id": "b9rg81ex0my14k7z6",
+        "position": {
+          "x": 120,
+          "y": 0
+        },
+        "elevation": 0,
+        "controlMode": "NONE",
+        "connectedSegmentIds": [
+          "xry1acwfrmy14k80h"
+        ],
+        "polygonVertices": []
+      }
+    ],
+    "segments": [
+      {
+        "id": "xry1acwfrmy14k80h",
+        "startNodeId": "ea2uyuplqmy14k7z6",
+        "endNodeId": "b9rg81ex0my14k7z6",
+        "centerLine": [
+          {
+            "x": -120,
+            "y": 0
+          },
+          {
+            "x": 120,
+            "y": 0
+          }
+        ],
+        "profile": {
+          "id": "default-2lane",
+          "name": "默认双车道",
+          "lanes": [
+            {
+              "id": "l1",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "FORWARD"
+            },
+            {
+              "id": "l2",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "BACKWARD"
+            }
+          ],
+          "median": {
+            "width": 0,
+            "type": "NONE"
+          },
+          "sidewalk": {
+            "leftWidth": 1.5,
+            "rightWidth": 1.5
+          },
+          "totalWidth": 10
+        },
+        "elevation": {
+          "startZ": 0,
+          "endZ": 0,
+          "mode": "GROUND"
+        },
+        "isCurved": false,
+        "length": 240
+      }
+    ],
+    "lanes": [
+      {
+        "id": "xry1acwfrmy14k80h:lane:0",
+        "segmentId": "xry1acwfrmy14k80h",
+        "index": 0,
+        "direction": "FORWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "xry1acwfrmy14k80h:lane:1",
+        "segmentId": "xry1acwfrmy14k80h",
+        "index": 1,
+        "direction": "BACKWARD",
+        "type": "CAR",
+        "width": 3.5
+      }
+    ],
+    "laneArrows": [],
+    "halfEdges": [
+      {
+        "id": "xry1acwfrmy14k80h:he:forward",
+        "originNodeId": "ea2uyuplqmy14k7z6",
+        "twinId": "xry1acwfrmy14k80h:he:backward",
+        "nextId": "",
+        "segmentId": "xry1acwfrmy14k80h",
+        "laneIndex": 0
+      },
+      {
+        "id": "xry1acwfrmy14k80h:he:backward",
+        "originNodeId": "b9rg81ex0my14k7z6",
+        "twinId": "xry1acwfrmy14k80h:he:forward",
+        "nextId": "",
+        "segmentId": "xry1acwfrmy14k80h",
+        "laneIndex": 0
+      }
+    ]
+  },
+  "ruleData": {
+    "ruleSets": [
+      {
+        "nodeId": "ea2uyuplqmy14k7z6",
+        "nodeControlMode": "NONE",
+        "crosswalkEnabled": false,
+        "turnRestrictions": [],
+        "laneArrows": [],
+        "laneConnectors": [],
+        "trafficLight": null,
+        "laneRestrictions": [
+          {
+            "laneId": "xry1acwfrmy14k80h:lane:0",
+            "restriction": {
+              "laneId": "xry1acwfrmy14k80h:lane:0",
+              "speedLimit": 30,
+              "allowedVehicleTypes": [
+                "CAR",
+                "BUS",
+                "TRUCK",
+                "BIKE",
+                "TRAM"
+              ],
+              "allowLeftChange": true,
+              "allowRightChange": true,
+              "markingType": "DASHED_WHITE",
+              "isBusOnly": false
+            }
+          }
+        ],
+        "crosswalks": []
+      }
+    ],
+    "odConfig": {
+      "pairs": [
+        {
+          "fromNodeId": "ea2uyuplqmy14k7z6",
+          "toNodeId": "b9rg81ex0my14k7z6",
+          "volumePerHour": 1800
+        }
+      ],
+      "vehicleMix": {
+        "ratios": [
+          {
+            "type": "CAR",
+            "ratio": 0.82
+          },
+          {
+            "type": "BUS",
+            "ratio": 0.06
+          },
+          {
+            "type": "TRUCK",
+            "ratio": 0.08
+          },
+          {
+            "type": "BIKE",
+            "ratio": 0.04
+          },
+          {
+            "type": "TRAM",
+            "ratio": 0
+          }
+        ]
+      }
+    }
+  }
+}

@@ -317,7 +317,6 @@ import { useEvaluationStore } from '@/stores/evaluationStore'
 import { useSimulationStore } from '@/stores/simulationStore'
 import { historyStack, type HistorySessionId } from '@/commands/HistoryStack'
 import {
-  DeleteSegmentCommand,
   RemoveLaneConnectorCommand,
   SetCrosswalkCommand,
   SetElevationCommand,
@@ -333,9 +332,11 @@ import { buildSegmentGeometry, rebuildCurvedCenterLine, calculatePolylineLength 
 import { getProfileById } from '@/utils/roadProfiles'
 import TrafficLightEditor from '@/components/panels/TrafficLightEditor.vue'
 import { useRuleValidation } from '@/composables/useRuleValidation'
+import type { DeleteTargets } from '@/commands/deleteRoadCommand'
 import type { ElevationMode, Lane, LaneArrow, LaneDirection, Point2D, RoadSegment, TurnDirection } from '@/types/road-network'
 import type { Crosswalk, LaneRestriction, MarkingType, TurnRestriction } from '@/types/traffic-rule'
 
+const emit = defineEmits<{ 'request-delete': [targets: DeleteTargets] }>()
 const editor = useEditorStateStore()
 const road = useRoadNetworkStore()
 const rules = useTrafficRuleStore()
@@ -504,15 +505,13 @@ async function executePanelCommand(
   }
 }
 
-async function updateSegment(patch: Partial<RoadSegment>): Promise<void> {
-  if (!selectedSegment.value) return
-  await executePanelCommand(new UpdateSegmentCommand(selectedSegment.value.id, patch))
-}
-
 async function onSegmentCurvedChange(ev: Event): Promise<void> {
   if (!selectedSegment.value) return
   const seg = selectedSegment.value
-  const curved = (ev.target as HTMLInputElement).checked
+  const session = editor.historySessionId
+  const checkbox = ev.target as HTMLInputElement
+  const curved = checkbox.checked
+  checkbox.checked = seg.isCurved
   const startNode = road.getNode(seg.startNodeId)
   const endNode = road.getNode(seg.endNodeId)
   if (!startNode || !endNode) return
@@ -535,13 +534,14 @@ async function onSegmentCurvedChange(ev: Event): Promise<void> {
   }
 
   const meshData = await buildSegmentGeometry(newCenterLine, seg.profile, seg.elevation.startZ)
-  await updateSegment({
+  if (road.getSegment(seg.id) !== seg || selectedSegment.value?.id !== seg.id) return
+  await executePanelCommand(new UpdateSegmentCommand(seg.id, {
     isCurved: curved,
     controlPoint: newControlPoint,
     centerLine: newCenterLine,
     length: calculatePolylineLength(newCenterLine),
     meshData,
-  })
+  }), session)
 }
 
 function defaultRestriction(laneId: string): LaneRestriction {
@@ -633,9 +633,9 @@ async function applyActiveProfile(): Promise<void> {
 
   try {
     const meshData = await buildSegmentGeometry(segment.centerLine, profile, segment.elevation.startZ)
-    if (!isCurrentHistorySession(sessionId)) return
+    if (!isCurrentHistorySession(sessionId) || selectedSegment.value !== segment) return
     command = new UpgradeSegmentCommand(segment.id, profile, meshData)
-    await executePanelCommand(command, sessionId)
+    await historyStack.execute(command, sessionId)
   } catch {
     editor.showNotification({
       type: command?.conflictMessage ? 'warning' : 'error',
@@ -647,10 +647,9 @@ async function applyActiveProfile(): Promise<void> {
   editor.clearError()
 }
 
-async function deleteSelected(): Promise<void> {
+function deleteSelected(): void {
   if (!selectedSegment.value) return
-  if (!confirm('确认删除选中的路段？')) return
-  await executePanelCommand(new DeleteSegmentCommand(selectedSegment.value.id))
+  emit('request-delete', { segmentIds: [selectedSegment.value.id], nodeIds: [] })
 }
 
 function onNodeElevationChange(ev: Event): void {

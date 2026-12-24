@@ -1,22 +1,23 @@
-import type { CrossSectionProfile } from '@/types/road-network'
+import type { CrossSectionProfile, RoadSegment } from '@/types/road-network'
+import { pointAtArc, polylineLength } from '@/services/polylineGeometry'
 
 export const DEFAULT_PROFILE: CrossSectionProfile = {
   id: 'default-2lane',
-  name: 'Default 2-lane road',
+  name: '默认双车道',
   lanes: [
     { id: 'l1', width: 3.5, type: 'CAR', direction: 'FORWARD' },
     { id: 'l2', width: 3.5, type: 'CAR', direction: 'BACKWARD' },
   ],
   median: { width: 0, type: 'NONE' },
   sidewalk: { leftWidth: 1.5, rightWidth: 1.5, hasCurb: true },
-  totalWidth: 8,
+  totalWidth: 10,
 }
 
 export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
   DEFAULT_PROFILE,
   {
     id: 'arterial-4lane-bus',
-    name: '4-lane arterial with bus lanes',
+    name: '四车道公交干道',
     lanes: [
       { id: 'l1', width: 3.5, type: 'BUS', direction: 'FORWARD' },
       { id: 'l2', width: 3.5, type: 'CAR', direction: 'FORWARD' },
@@ -28,6 +29,42 @@ export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
     totalWidth: 19.5,
   },
 ]
+
+export function sectionWidth({ lanes, median, sidewalk }: CrossSectionProfile): number {
+  const width = lanes.reduce((sum, l) => sum + l.width, 0)
+    + (median.type === 'NONE' ? 0 : median.width) + sidewalk.leftWidth + sidewalk.rightWidth
+  return Number(width.toFixed(6))
+}
+
+/** 车道按断面顺序从负偏移排至正偏移，隔离带放在第一处换向位置。 */
+export function laneLayout({ lanes, median, sidewalk }: CrossSectionProfile) {
+  const split = lanes.findIndex((lane, i) => i > 0 && lanes[i - 1].direction !== lane.direction)
+  const medianIndex = median?.type === 'NONE' || !median?.width ? -1
+    : split > 0 ? split : Math.floor(lanes.length / 2)
+  const medianWidth = medianIndex > 0 ? median.width : 0
+  const width = lanes.reduce((sum, l) => sum + l.width, 0) + medianWidth
+  const start = ((sidewalk?.leftWidth ?? 0) - (sidewalk?.rightWidth ?? 0) - width) / 2
+  let cursor = start
+  const centers = lanes.map((lane, i) => {
+    if (i === medianIndex) cursor += medianWidth
+    cursor += lane.width
+    return cursor - lane.width / 2
+  })
+  return { start, end: cursor, centers, medianIndex, medianWidth }
+}
+
+/** 连接器工具与断面迁移共用沿中心线半程的车道锚点。 */
+export function laneAnchors({ centerLine, profile }: RoadSegment) {
+  const mid = polylineLength(centerLine) / 2
+  const p = pointAtArc(centerLine, mid)
+  const a = pointAtArc(centerLine, mid - 0.01)
+  const b = pointAtArc(centerLine, mid + 0.01)
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1
+  return laneLayout(profile).centers.map(offset => ({
+    x: p.x - (b.y - a.y) / len * offset,
+    y: p.y + (b.x - a.x) / len * offset,
+  }))
+}
 
 const profileRegistry = new Map<string, CrossSectionProfile>(
   BUILT_IN_PROFILES.map((profile) => [profile.id, profile]),

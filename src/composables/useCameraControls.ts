@@ -13,6 +13,7 @@ interface CameraState {
 export function useCameraControls(
   camera: Ref<THREE.PerspectiveCamera | null>,
   domElement: Ref<HTMLElement | null>,
+  onCameraMove?: (event: MouseEvent) => void,
 ) {
   const state: CameraState = {
     isDragging: false,
@@ -28,6 +29,7 @@ export function useCameraControls(
     const offset = new THREE.Vector3().setFromSpherical(state.spherical)
     camera.value.position.copy(state.target).add(offset)
     camera.value.lookAt(state.target)
+    camera.value.updateMatrixWorld()
   }
 
   function onMouseDown(e: MouseEvent): void {
@@ -62,6 +64,7 @@ export function useCameraControls(
       state.target.addScaledVector(forward, -dy * panSpeed)
       updateCamera()
     }
+    if (state.isDragging || state.isOrbiting) onCameraMove?.(e)
   }
 
   function onMouseUp(): void {
@@ -74,17 +77,18 @@ export function useCameraControls(
     const zoomFactor = e.deltaY > 0 ? 1.1 : 0.9
     state.spherical.radius = Math.max(20, Math.min(2000, state.spherical.radius * zoomFactor))
     updateCamera()
+    onCameraMove?.(e)
   }
 
   function attach(): void {
     const el = domElement.value
     if (!el) return
+    if (camera.value) state.spherical.setFromVector3(camera.value.position.clone().sub(state.target))
     el.addEventListener('mousedown', onMouseDown)
     el.addEventListener('mousemove', onMouseMove)
     el.addEventListener('mouseup', onMouseUp)
     el.addEventListener('mouseleave', onMouseUp)
     el.addEventListener('wheel', onWheel, { passive: false })
-    el.addEventListener('contextmenu', (e) => e.preventDefault())
   }
 
   function detach(): void {

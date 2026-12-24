@@ -17,10 +17,6 @@ import type { CrossSectionProfile, Point2D, RoadNode, RoadSegment } from '@/type
 // 1 世界单位 = 10 像素
 const PX = 0.1
 
-function pxToUnits(px: number): number {
-  return px * PX
-}
-
 function makeNode(id: string, x: number, y: number): RoadNode {
   return {
     id,
@@ -65,12 +61,25 @@ function makeSegment(id: string, start: Point2D, end: Point2D, startNodeId = 'a'
 const baseSnapInput = {
   nodes: new Map<string, RoadNode>(),
   segments: new Map<string, RoadSegment>(),
-  pixelsToWorldUnits: pxToUnits,
+  project: ({x, y}: Point2D) => ({ x: x / PX, y: y / PX, depth: 1 }),
+  roadEnabled: true,
   gridEnabled: false,
   gridSize: 1,
   disableSnap: false,
   previous: null as DrawSnapTarget | null,
 }
+
+it('G01 filters node priority and hysteresis by local elevation before selecting the closest road', () => {
+  const ground = makeSegment('ground', { x: 0, y: 0 }, { x: 100, y: 0 })
+  const ramp = { ...ground, id: 'ramp', elevation: { ...ground.elevation, endZ: 10 } }
+  const input = { ...baseSnapInput, raw: { x: 30, y: 0 },
+    nodes: new Map([['n', makeNode('n', 30, 0)]]),
+    segments: new Map([['ground', ground], ['ramp', ramp]]) }
+  const previous = resolveDrawSnap(input)
+  expect(previous.nodeId).toBe('n')
+  expect(resolveDrawSnap({ ...input, previous, elevation: 3 }).segmentId).toBe('ramp')
+  expect(resolveDrawSnap({ ...input, previous, elevation: 5 }).kind).toBe('FREE')
+})
 
 // ============================================================
 // 点击 / 拖拽判定
@@ -95,6 +104,40 @@ describe('classifyPointerGesture', () => {
 // ============================================================
 
 describe('resolveDrawSnap', () => {
+  it('原点左下方吸附到零后与 JSON 往返结果一致', () => {
+    const { point } = resolveDrawSnap({ ...baseSnapInput, gridEnabled: true, raw: { x: -0.001, y: -0.1 } })
+    expect(point).toEqual({ x: 0, y: 0 })
+  })
+
+  it('相机背后的一端不影响可见部分的吸附', () => {
+    const segments = new Map([['s', makeSegment('s', { x: -20, y: 0 }, { x: 10, y: 0 })]])
+    const snap = resolveDrawSnap({
+      ...baseSnapInput, segments, raw: { x: 1, y: 1 },
+      project: ({ x, y }) => ({ x: x / (1 + x / 10), y, depth: 1 + x / 10 }),
+    })
+    expect(snap.kind).toBe('SEGMENT')
+    expect(snap.point.x).toBeCloseTo(1)
+  })
+
+  it('按透视投影反算路中落点，屏幕中点不等于世界中点', () => {
+    const segments = new Map([['s1', makeSegment('s1', { x: 0, y: 0 }, { x: 10, y: 0 })]])
+    const target = resolveDrawSnap({
+      ...baseSnapInput, segments, raw: { x: 10 / 3, y: 1 },
+      project: ({ x, y }) => ({ x: x * 10 / (1 + x / 10), y, depth: 1 + x / 10 }),
+    })
+    expect(target.point.x).toBeCloseTo(10 / 3)
+    expect(target.point.y).toBe(0)
+    expect(target.distancePx).toBeCloseTo(1)
+  })
+
+  it('分段滞回期间可优先吸附端点，关闭道路吸附后立即释放', () => {
+    const input = { ...baseSnapInput, nodes: new Map([['n', makeNode('n', 0, 0)]]),
+      segments: new Map([['s', makeSegment('s', { x: 0, y: 0 }, { x: 10, y: 0 })]]) }
+    const previous = resolveDrawSnap({ ...input, raw: { x: 5, y: 0 } })
+    const near = { ...input, previous, raw: { x: 0.6, y: 0 } }
+    expect(resolveDrawSnap(near).nodeId).toBe('n')
+    expect(resolveDrawSnap({ ...near, roadEnabled: false }).kind).toBe('FREE')
+  })
   it('节点优先于更近的网格交点', () => {
     const nodes = new Map([['n1', makeNode('n1', 0.4, 0)]])
     const target = resolveDrawSnap({
@@ -198,11 +241,23 @@ const validBase = {
   slopePct: 0,
   slopeLimit: 5,
   allowSteep: false,
-  existingSegments: [] as RoadSegment[],
-  startNodeId: null as string | null,
 }
 
 describe('validateSegment', () => {
+  it.each([
+    [[0,0],[100,0],[1,20],[1,-20]],
+    [[0,0],[50,0],[50,50],[0,0]],
+    [[0,0],[50,0],[20,0]],
+    [[0,0],[25,0],[50,0],[25,25],[25,0]],
+  ])('拒绝手绘近端自交、闭环、折返和采样点自接', (...points) => {
+    const centerLine = points.map(([x,y]) => ({ x, y }))
+    expect(validateSegment({ ...validBase, centerLine }).reason).toContain('自相交')
+  })
+
+  it.each([0.2, 0.5, 4.9, 4.99, 5, 5.1])('最短 5 米，验证 %sm', length => {
+    expect(validateSegment({ ...validBase, length }).valid).toBe(length >= 5)
+  })
+
   it('过短路段无效', () => {
     const result = validateSegment({ ...validBase, centerLine: [{ x: 0, y: 0 }, { x: 1, y: 0 }], length: MIN_SEGMENT_LENGTH - 0.5 })
     expect(result.valid).toBe(false)
@@ -214,17 +269,36 @@ describe('validateSegment', () => {
     expect(validateSegment({ ...validBase, slopePct: 8, allowSteep: true }).valid).toBe(true)
   })
 
-  it('与既有道路交叉判定为自相交', () => {
-    const crossing = [makeSegment('s2', { x: 10, y: -5 }, { x: 10, y: 5 }, 'c', 'd')]
-    const result = validateSegment({ ...validBase, existingSegments: crossing })
-    expect(result.valid).toBe(false)
-    expect(result.reason).toContain('自相交')
+  it('跨既有道路合法：路口由拓扑愈合生成', () => {
+    // 竖直折线穿过既有横向道路的位置，校验本身不再拦截
+    const result = validateSegment({
+      ...validBase,
+      centerLine: [{ x: 10, y: -5 }, { x: 10, y: 5 }],
+      length: 10,
+    })
+    expect(result.valid).toBe(true)
+    expect(result.reason).toBeNull()
   })
 
-  it('与起点节点相连的路段端点相接不算自相交', () => {
-    const attached = [makeSegment('s2', { x: 20, y: 0 }, { x: 20, y: 10 }, 'b', 'c')]
-    const result = validateSegment({ ...validBase, existingSegments: attached, startNodeId: 'b' })
+  it('端点落在既有道路中部（T 型连接）合法', () => {
+    const result = validateSegment({
+      ...validBase,
+      centerLine: [{ x: 0, y: 0 }, { x: 10, y: 0 }],
+      length: 10,
+    })
     expect(result.valid).toBe(true)
+  })
+
+  it('8 字形自交折线无效', () => {
+    const figureEight = [
+      { x: 0, y: 0 },
+      { x: 20, y: 20 },
+      { x: 0, y: 20 },
+      { x: 20, y: 0 },
+    ]
+    const result = validateSegment({ ...validBase, centerLine: figureEight, length: 76.57 })
+    expect(result.valid).toBe(false)
+    expect(result.reason).toContain('自相交')
   })
 })
 

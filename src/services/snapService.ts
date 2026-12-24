@@ -1,4 +1,5 @@
 import type { Point2D, RoadNode, RoadSegment } from '@/types/road-network'
+import { distance, projectOnSegment } from './polylineGeometry'
 
 // ============================================================
 // Smart Snap Types
@@ -185,6 +186,7 @@ export function snapAngle(
   nodes: Map<string, RoadNode>,
   startNodeId: string | null,
   freeMode: boolean = false,
+  constrainedAngles?: readonly number[],
 ): { end: Point2D; snappedAngle: number; originalAngle: number; guideLine: GuideLine | null } {
   const dx = endPoint.x - startPoint.x
   const dy = endPoint.y - startPoint.y
@@ -199,7 +201,7 @@ export function snapAngle(
   }
 
   // Check parallel/perpendicular to connected segments at start node
-  const anchorAngles = getAnchorAngles(startNodeId, segments, nodes)
+  const anchorAngles = constrainedAngles ?? getAnchorAngles(startNodeId, segments, nodes)
   for (const anchorAngle of anchorAngles) {
     for (const offset of [0, 90, -90, 180, -180]) {
       const targetAngle = normalizeAngle(anchorAngle + offset)
@@ -229,7 +231,7 @@ export function snapAngle(
   const step = ANGLE_STEP
   const nearestStep = Math.round(originalAngle / step) * step
   const diff = angleDiff(originalAngle, nearestStep)
-  if (Math.abs(diff) < ANGLE_SNAP_THRESHOLD) {
+  if (constrainedAngles || Math.abs(diff) < ANGLE_SNAP_THRESHOLD) {
     const rad = nearestStep * (Math.PI / 180)
     const snapped = {
       x: startPoint.x + Math.cos(rad) * length,
@@ -335,6 +337,30 @@ function projectPointOnSegment(p: Point2D, a: Point2D, b: Point2D): Point2D {
   if (abLen2 < 1e-10) return { x: a.x, y: a.y }
   const t = Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLen2))
   return { x: a.x + t * abx, y: a.y + t * aby }
+}
+
+/** 预览夹角与 Shift 对齐共用起点向外的道路方向。路中接入时取所在中心线的两个方向。 */
+export function drawAnchorAngles(
+  start: Point2D, nodeId: string | null, hostId: string | undefined,
+  segments: Map<string, RoadSegment>, nodes: Map<string, RoadNode>,
+): number[] {
+  const host = hostId && segments.get(hostId)
+  if (!host) return getAnchorAngles(nodeId, segments, nodes)
+  let nearest = Infinity
+  let tangent = 0
+  for (let i = 1; i < host.centerLine.length; i++) {
+    const a = host.centerLine[i - 1], b = host.centerLine[i]
+    if (distance(a, b) < 1e-6) continue
+    const d = distance(start, projectOnSegment(start, a, b))
+    if (d >= nearest) continue
+    nearest = d
+    tangent = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI
+  }
+  return Number.isFinite(nearest) ? [tangent, normalizeAngle(tangent + 180)] : []
+}
+
+export function smallestJunctionAngle(heading: number, anchors: readonly number[]): number | null {
+  return anchors.length ? Math.min(...anchors.map(angle => Math.abs(angleDiff(heading, angle)))) : null
 }
 
 function getAnchorAngles(

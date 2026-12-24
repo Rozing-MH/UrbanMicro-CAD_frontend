@@ -1,0 +1,1041 @@
+{
+  "name": "M1-A 河湾街区",
+  "description": "",
+  "exportedAt": "2026-12-24T05:32:19.533Z",
+  "formatVersion": 1,
+  "topologyData": {
+    "version": 2,
+    "nodes": [
+      {
+        "id": "ea2uyuplqmy14k7z6",
+        "position": {
+          "x": -120,
+          "y": 0
+        },
+        "elevation": 0,
+        "controlMode": "NONE",
+        "connectedSegmentIds": [
+          "iz0lir8ndmy14k8ja"
+        ],
+        "polygonVertices": []
+      },
+      {
+        "id": "b9rg81ex0my14k7z6",
+        "position": {
+          "x": 120,
+          "y": 0
+        },
+        "elevation": 0,
+        "controlMode": "NONE",
+        "connectedSegmentIds": [
+          "n36sy5my4my14k8l0"
+        ],
+        "polygonVertices": []
+      },
+      {
+        "id": "i1blb5sesmy14k8ja",
+        "position": {
+          "x": -45,
+          "y": 0
+        },
+        "elevation": 0,
+        "controlMode": "NONE",
+        "connectedSegmentIds": [
+          "iz0lir8ndmy14k8ja",
+          "lt85568xgmy14k8ja",
+          "rryswip7zmy14k8l0"
+        ],
+        "polygonVertices": [
+          {
+            "x": -39,
+            "y": -5
+          },
+          {
+            "x": -39,
+            "y": 5
+          },
+          {
+            "x": -40,
+            "y": 5
+          },
+          {
+            "x": -40,
+            "y": 6
+          },
+          {
+            "x": -45,
+            "y": 6
+          },
+          {
+            "x": -45,
+            "y": 9.75
+          },
+          {
+            "x": -55.75,
+            "y": 9.75
+          },
+          {
+            "x": -55.75,
+            "y": -9.75
+          },
+          {
+            "x": -45,
+            "y": -9.75
+          },
+          {
+            "x": -45,
+            "y": -5
+          }
+        ]
+      },
+      {
+        "id": "no3b5a6cjmy14k8j6",
+        "position": {
+          "x": -45,
+          "y": 65
+        },
+        "elevation": 0,
+        "controlMode": "NONE",
+        "connectedSegmentIds": [
+          "lt85568xgmy14k8ja",
+          "8eejwxkgdmy14k8ns"
+        ],
+        "polygonVertices": [
+          {
+            "x": -40,
+            "y": 62.507
+          },
+          {
+            "x": -39.231,
+            "y": 63.087
+          },
+          {
+            "x": -37.281,
+            "y": 64.46
+          },
+          {
+            "x": -43.042,
+            "y": 72.634
+          },
+          {
+            "x": -45.144,
+            "y": 71.152
+          },
+          {
+            "x": -48.009,
+            "y": 68.993
+          },
+          {
+            "x": -45,
+            "y": 65
+          },
+          {
+            "x": -50,
+            "y": 65
+          },
+          {
+            "x": -50,
+            "y": 59
+          },
+          {
+            "x": -40,
+            "y": 59
+          }
+        ]
+      },
+      {
+        "id": "uzj0fsq79my14k8kv",
+        "position": {
+          "x": 44.99999817052421,
+          "y": 0
+        },
+        "elevation": 0,
+        "controlMode": "NONE",
+        "connectedSegmentIds": [
+          "rryswip7zmy14k8l0",
+          "n36sy5my4my14k8l0",
+          "959uc08mhmy14k8kz"
+        ],
+        "polygonVertices": [
+          {
+            "x": 51,
+            "y": 5
+          },
+          {
+            "x": 50,
+            "y": 5
+          },
+          {
+            "x": 50,
+            "y": 6
+          },
+          {
+            "x": 40,
+            "y": 6
+          },
+          {
+            "x": 40,
+            "y": 5
+          },
+          {
+            "x": 39,
+            "y": 5
+          },
+          {
+            "x": 39,
+            "y": -5
+          },
+          {
+            "x": 51,
+            "y": -5
+          }
+        ]
+      },
+      {
+        "id": "kom5dvna4my14k8kv",
+        "position": {
+          "x": 45,
+          "y": 65
+        },
+        "elevation": 0,
+        "controlMode": "NONE",
+        "connectedSegmentIds": [
+          "959uc08mhmy14k8kz",
+          "8eejwxkgdmy14k8ns"
+        ],
+        "polygonVertices": [
+          {
+            "x": 50,
+            "y": 65
+          },
+          {
+            "x": 45,
+            "y": 65
+          },
+          {
+            "x": 48.009,
+            "y": 68.993
+          },
+          {
+            "x": 45.144,
+            "y": 71.152
+          },
+          {
+            "x": 43.042,
+            "y": 72.634
+          },
+          {
+            "x": 37.281,
+            "y": 64.46
+          },
+          {
+            "x": 39.231,
+            "y": 63.087
+          },
+          {
+            "x": 40,
+            "y": 62.507
+          },
+          {
+            "x": 40,
+            "y": 59
+          },
+          {
+            "x": 50,
+            "y": 59
+          }
+        ]
+      }
+    ],
+    "segments": [
+      {
+        "id": "iz0lir8ndmy14k8ja",
+        "startNodeId": "ea2uyuplqmy14k7z6",
+        "endNodeId": "i1blb5sesmy14k8ja",
+        "centerLine": [
+          {
+            "x": -120,
+            "y": 0
+          },
+          {
+            "x": -45,
+            "y": 0
+          }
+        ],
+        "profile": {
+          "id": "arterial-4lane-bus",
+          "name": "城市主干路（含公交车道）",
+          "lanes": [
+            {
+              "id": "l1",
+              "width": 3.5,
+              "type": "BUS",
+              "direction": "FORWARD"
+            },
+            {
+              "id": "l2",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "FORWARD"
+            },
+            {
+              "id": "l3",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "BACKWARD"
+            },
+            {
+              "id": "l4",
+              "width": 3.5,
+              "type": "BUS",
+              "direction": "BACKWARD"
+            }
+          ],
+          "median": {
+            "width": 1.5,
+            "type": "GRASS"
+          },
+          "sidewalk": {
+            "leftWidth": 2,
+            "rightWidth": 2
+          },
+          "totalWidth": 19.5
+        },
+        "elevation": {
+          "startZ": 0,
+          "endZ": 0,
+          "mode": "GROUND"
+        },
+        "isCurved": false,
+        "length": 75
+      },
+      {
+        "id": "lt85568xgmy14k8ja",
+        "startNodeId": "i1blb5sesmy14k8ja",
+        "endNodeId": "no3b5a6cjmy14k8j6",
+        "centerLine": [
+          {
+            "x": -45,
+            "y": 0
+          },
+          {
+            "x": -45,
+            "y": 65
+          }
+        ],
+        "profile": {
+          "id": "default-2lane",
+          "name": "默认双车道",
+          "lanes": [
+            {
+              "id": "l1",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "FORWARD"
+            },
+            {
+              "id": "l2",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "BACKWARD"
+            }
+          ],
+          "median": {
+            "width": 0,
+            "type": "NONE"
+          },
+          "sidewalk": {
+            "leftWidth": 1.5,
+            "rightWidth": 1.5
+          },
+          "totalWidth": 10
+        },
+        "elevation": {
+          "startZ": 0,
+          "endZ": 0,
+          "mode": "GROUND"
+        },
+        "isCurved": false,
+        "length": 65
+      },
+      {
+        "id": "rryswip7zmy14k8l0",
+        "startNodeId": "i1blb5sesmy14k8ja",
+        "endNodeId": "uzj0fsq79my14k8kv",
+        "centerLine": [
+          {
+            "x": -45,
+            "y": 0
+          },
+          {
+            "x": 44.99999817052421,
+            "y": 0
+          }
+        ],
+        "profile": {
+          "id": "default-2lane",
+          "name": "默认双车道",
+          "lanes": [
+            {
+              "id": "l1",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "FORWARD"
+            },
+            {
+              "id": "l2",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "BACKWARD"
+            }
+          ],
+          "median": {
+            "width": 0,
+            "type": "NONE"
+          },
+          "sidewalk": {
+            "leftWidth": 1.5,
+            "rightWidth": 1.5
+          },
+          "totalWidth": 10
+        },
+        "elevation": {
+          "startZ": 0,
+          "endZ": 0,
+          "mode": "GROUND"
+        },
+        "isCurved": false,
+        "length": 89.99999817052421
+      },
+      {
+        "id": "n36sy5my4my14k8l0",
+        "startNodeId": "uzj0fsq79my14k8kv",
+        "endNodeId": "b9rg81ex0my14k7z6",
+        "centerLine": [
+          {
+            "x": 44.99999817052421,
+            "y": 0
+          },
+          {
+            "x": 120,
+            "y": 0
+          }
+        ],
+        "profile": {
+          "id": "default-2lane",
+          "name": "默认双车道",
+          "lanes": [
+            {
+              "id": "l1",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "FORWARD"
+            },
+            {
+              "id": "l2",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "BACKWARD"
+            }
+          ],
+          "median": {
+            "width": 0,
+            "type": "NONE"
+          },
+          "sidewalk": {
+            "leftWidth": 1.5,
+            "rightWidth": 1.5
+          },
+          "totalWidth": 10
+        },
+        "elevation": {
+          "startZ": 0,
+          "endZ": 0,
+          "mode": "GROUND"
+        },
+        "isCurved": false,
+        "length": 75.00000182947579
+      },
+      {
+        "id": "959uc08mhmy14k8kz",
+        "startNodeId": "uzj0fsq79my14k8kv",
+        "endNodeId": "kom5dvna4my14k8kv",
+        "centerLine": [
+          {
+            "x": 44.99999817052421,
+            "y": 0
+          },
+          {
+            "x": 45,
+            "y": 65
+          }
+        ],
+        "profile": {
+          "id": "default-2lane",
+          "name": "默认双车道",
+          "lanes": [
+            {
+              "id": "l1",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "FORWARD"
+            },
+            {
+              "id": "l2",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "BACKWARD"
+            }
+          ],
+          "median": {
+            "width": 0,
+            "type": "NONE"
+          },
+          "sidewalk": {
+            "leftWidth": 1.5,
+            "rightWidth": 1.5
+          },
+          "totalWidth": 10
+        },
+        "elevation": {
+          "startZ": 0,
+          "endZ": 0,
+          "mode": "GROUND"
+        },
+        "isCurved": false,
+        "length": 65.00000000000003
+      },
+      {
+        "id": "8eejwxkgdmy14k8ns",
+        "startNodeId": "no3b5a6cjmy14k8j6",
+        "endNodeId": "kom5dvna4my14k8kv",
+        "centerLine": [
+          {
+            "x": -45,
+            "y": 65
+          },
+          {
+            "x": -42.1875,
+            "y": 67.119140625
+          },
+          {
+            "x": -39.375,
+            "y": 69.1015625
+          },
+          {
+            "x": -36.5625,
+            "y": 70.947265625
+          },
+          {
+            "x": -33.75,
+            "y": 72.65625
+          },
+          {
+            "x": -30.9375,
+            "y": 74.228515625
+          },
+          {
+            "x": -28.125,
+            "y": 75.6640625
+          },
+          {
+            "x": -25.3125,
+            "y": 76.962890625
+          },
+          {
+            "x": -22.5,
+            "y": 78.125
+          },
+          {
+            "x": -19.6875,
+            "y": 79.150390625
+          },
+          {
+            "x": -16.875,
+            "y": 80.0390625
+          },
+          {
+            "x": -14.0625,
+            "y": 80.791015625
+          },
+          {
+            "x": -11.25,
+            "y": 81.40625
+          },
+          {
+            "x": -8.4375,
+            "y": 81.884765625
+          },
+          {
+            "x": -5.625,
+            "y": 82.2265625
+          },
+          {
+            "x": -2.8125,
+            "y": 82.431640625
+          },
+          {
+            "x": 0,
+            "y": 82.5
+          },
+          {
+            "x": 2.8125,
+            "y": 82.431640625
+          },
+          {
+            "x": 5.625,
+            "y": 82.2265625
+          },
+          {
+            "x": 8.4375,
+            "y": 81.884765625
+          },
+          {
+            "x": 11.25,
+            "y": 81.40625
+          },
+          {
+            "x": 14.0625,
+            "y": 80.791015625
+          },
+          {
+            "x": 16.875,
+            "y": 80.0390625
+          },
+          {
+            "x": 19.6875,
+            "y": 79.150390625
+          },
+          {
+            "x": 22.5,
+            "y": 78.125
+          },
+          {
+            "x": 25.3125,
+            "y": 76.962890625
+          },
+          {
+            "x": 28.125,
+            "y": 75.6640625
+          },
+          {
+            "x": 30.9375,
+            "y": 74.228515625
+          },
+          {
+            "x": 33.75,
+            "y": 72.65625
+          },
+          {
+            "x": 36.5625,
+            "y": 70.947265625
+          },
+          {
+            "x": 39.375,
+            "y": 69.1015625
+          },
+          {
+            "x": 42.1875,
+            "y": 67.119140625
+          },
+          {
+            "x": 45,
+            "y": 65
+          }
+        ],
+        "profile": {
+          "id": "default-2lane",
+          "name": "默认双车道",
+          "lanes": [
+            {
+              "id": "l1",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "FORWARD"
+            },
+            {
+              "id": "l2",
+              "width": 3.5,
+              "type": "CAR",
+              "direction": "BACKWARD"
+            }
+          ],
+          "median": {
+            "width": 0,
+            "type": "NONE"
+          },
+          "sidewalk": {
+            "leftWidth": 1.5,
+            "rightWidth": 1.5
+          },
+          "totalWidth": 10
+        },
+        "elevation": {
+          "startZ": 0,
+          "endZ": 0,
+          "mode": "GROUND"
+        },
+        "isCurved": true,
+        "controlPoint": {
+          "x": 0,
+          "y": 100
+        },
+        "length": 98.38244394120244
+      }
+    ],
+    "lanes": [
+      {
+        "id": "iz0lir8ndmy14k8ja:lane:0",
+        "segmentId": "iz0lir8ndmy14k8ja",
+        "index": 0,
+        "direction": "FORWARD",
+        "type": "BUS",
+        "width": 3.5
+      },
+      {
+        "id": "iz0lir8ndmy14k8ja:lane:1",
+        "segmentId": "iz0lir8ndmy14k8ja",
+        "index": 1,
+        "direction": "FORWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "iz0lir8ndmy14k8ja:lane:2",
+        "segmentId": "iz0lir8ndmy14k8ja",
+        "index": 2,
+        "direction": "BACKWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "iz0lir8ndmy14k8ja:lane:3",
+        "segmentId": "iz0lir8ndmy14k8ja",
+        "index": 3,
+        "direction": "BACKWARD",
+        "type": "BUS",
+        "width": 3.5
+      },
+      {
+        "id": "lt85568xgmy14k8ja:lane:0",
+        "segmentId": "lt85568xgmy14k8ja",
+        "index": 0,
+        "direction": "FORWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "lt85568xgmy14k8ja:lane:1",
+        "segmentId": "lt85568xgmy14k8ja",
+        "index": 1,
+        "direction": "BACKWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "rryswip7zmy14k8l0:lane:0",
+        "segmentId": "rryswip7zmy14k8l0",
+        "index": 0,
+        "direction": "FORWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "rryswip7zmy14k8l0:lane:1",
+        "segmentId": "rryswip7zmy14k8l0",
+        "index": 1,
+        "direction": "BACKWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "n36sy5my4my14k8l0:lane:0",
+        "segmentId": "n36sy5my4my14k8l0",
+        "index": 0,
+        "direction": "FORWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "n36sy5my4my14k8l0:lane:1",
+        "segmentId": "n36sy5my4my14k8l0",
+        "index": 1,
+        "direction": "BACKWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "959uc08mhmy14k8kz:lane:0",
+        "segmentId": "959uc08mhmy14k8kz",
+        "index": 0,
+        "direction": "FORWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "959uc08mhmy14k8kz:lane:1",
+        "segmentId": "959uc08mhmy14k8kz",
+        "index": 1,
+        "direction": "BACKWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "8eejwxkgdmy14k8ns:lane:0",
+        "segmentId": "8eejwxkgdmy14k8ns",
+        "index": 0,
+        "direction": "FORWARD",
+        "type": "CAR",
+        "width": 3.5
+      },
+      {
+        "id": "8eejwxkgdmy14k8ns:lane:1",
+        "segmentId": "8eejwxkgdmy14k8ns",
+        "index": 1,
+        "direction": "BACKWARD",
+        "type": "CAR",
+        "width": 3.5
+      }
+    ],
+    "laneArrows": [],
+    "halfEdges": [
+      {
+        "id": "iz0lir8ndmy14k8ja:he:forward",
+        "originNodeId": "ea2uyuplqmy14k7z6",
+        "twinId": "iz0lir8ndmy14k8ja:he:backward",
+        "nextId": "",
+        "segmentId": "iz0lir8ndmy14k8ja",
+        "laneIndex": 0
+      },
+      {
+        "id": "iz0lir8ndmy14k8ja:he:backward",
+        "originNodeId": "i1blb5sesmy14k8ja",
+        "twinId": "iz0lir8ndmy14k8ja:he:forward",
+        "nextId": "",
+        "segmentId": "iz0lir8ndmy14k8ja",
+        "laneIndex": 0
+      },
+      {
+        "id": "lt85568xgmy14k8ja:he:forward",
+        "originNodeId": "i1blb5sesmy14k8ja",
+        "twinId": "lt85568xgmy14k8ja:he:backward",
+        "nextId": "",
+        "segmentId": "lt85568xgmy14k8ja",
+        "laneIndex": 0
+      },
+      {
+        "id": "lt85568xgmy14k8ja:he:backward",
+        "originNodeId": "no3b5a6cjmy14k8j6",
+        "twinId": "lt85568xgmy14k8ja:he:forward",
+        "nextId": "",
+        "segmentId": "lt85568xgmy14k8ja",
+        "laneIndex": 0
+      },
+      {
+        "id": "rryswip7zmy14k8l0:he:forward",
+        "originNodeId": "i1blb5sesmy14k8ja",
+        "twinId": "rryswip7zmy14k8l0:he:backward",
+        "nextId": "",
+        "segmentId": "rryswip7zmy14k8l0",
+        "laneIndex": 0
+      },
+      {
+        "id": "rryswip7zmy14k8l0:he:backward",
+        "originNodeId": "uzj0fsq79my14k8kv",
+        "twinId": "rryswip7zmy14k8l0:he:forward",
+        "nextId": "",
+        "segmentId": "rryswip7zmy14k8l0",
+        "laneIndex": 0
+      },
+      {
+        "id": "n36sy5my4my14k8l0:he:forward",
+        "originNodeId": "uzj0fsq79my14k8kv",
+        "twinId": "n36sy5my4my14k8l0:he:backward",
+        "nextId": "",
+        "segmentId": "n36sy5my4my14k8l0",
+        "laneIndex": 0
+      },
+      {
+        "id": "n36sy5my4my14k8l0:he:backward",
+        "originNodeId": "b9rg81ex0my14k7z6",
+        "twinId": "n36sy5my4my14k8l0:he:forward",
+        "nextId": "",
+        "segmentId": "n36sy5my4my14k8l0",
+        "laneIndex": 0
+      },
+      {
+        "id": "959uc08mhmy14k8kz:he:forward",
+        "originNodeId": "uzj0fsq79my14k8kv",
+        "twinId": "959uc08mhmy14k8kz:he:backward",
+        "nextId": "",
+        "segmentId": "959uc08mhmy14k8kz",
+        "laneIndex": 0
+      },
+      {
+        "id": "959uc08mhmy14k8kz:he:backward",
+        "originNodeId": "kom5dvna4my14k8kv",
+        "twinId": "959uc08mhmy14k8kz:he:forward",
+        "nextId": "",
+        "segmentId": "959uc08mhmy14k8kz",
+        "laneIndex": 0
+      },
+      {
+        "id": "8eejwxkgdmy14k8ns:he:forward",
+        "originNodeId": "no3b5a6cjmy14k8j6",
+        "twinId": "8eejwxkgdmy14k8ns:he:backward",
+        "nextId": "",
+        "segmentId": "8eejwxkgdmy14k8ns",
+        "laneIndex": 0
+      },
+      {
+        "id": "8eejwxkgdmy14k8ns:he:backward",
+        "originNodeId": "kom5dvna4my14k8kv",
+        "twinId": "8eejwxkgdmy14k8ns:he:forward",
+        "nextId": "",
+        "segmentId": "8eejwxkgdmy14k8ns",
+        "laneIndex": 0
+      }
+    ]
+  },
+  "ruleData": {
+    "ruleSets": [
+      {
+        "nodeId": "ea2uyuplqmy14k7z6",
+        "nodeControlMode": "NONE",
+        "crosswalkEnabled": false,
+        "turnRestrictions": [],
+        "laneArrows": [],
+        "laneConnectors": [],
+        "trafficLight": null,
+        "laneRestrictions": [
+          {
+            "laneId": "iz0lir8ndmy14k8ja:lane:1",
+            "restriction": {
+              "laneId": "iz0lir8ndmy14k8ja:lane:1",
+              "speedLimit": 30,
+              "allowedVehicleTypes": [
+                "CAR",
+                "BUS",
+                "TRUCK",
+                "BIKE",
+                "TRAM"
+              ],
+              "allowLeftChange": true,
+              "allowRightChange": true,
+              "markingType": "DASHED_WHITE",
+              "isBusOnly": false
+            }
+          }
+        ],
+        "crosswalks": []
+      },
+      {
+        "nodeId": "i1blb5sesmy14k8ja",
+        "nodeControlMode": "NONE",
+        "crosswalkEnabled": false,
+        "turnRestrictions": [],
+        "laneArrows": [],
+        "laneConnectors": [
+          {
+            "id": "lc_yfiopcwcymy14k8v7",
+            "fromLaneId": "iz0lir8ndmy14k8ja:lane:0",
+            "toLaneId": "rryswip7zmy14k8l0:lane:0",
+            "fromAnchor": {
+              "x": -82.5,
+              "y": -6
+            },
+            "toAnchor": {
+              "x": -9.14737896096085e-7,
+              "y": -1.75
+            }
+          }
+        ],
+        "trafficLight": null,
+        "laneRestrictions": [
+          {
+            "laneId": "rryswip7zmy14k8l0:lane:0",
+            "restriction": {
+              "laneId": "rryswip7zmy14k8l0:lane:0",
+              "speedLimit": 30,
+              "allowedVehicleTypes": [
+                "CAR",
+                "BUS",
+                "TRUCK",
+                "BIKE",
+                "TRAM"
+              ],
+              "allowLeftChange": true,
+              "allowRightChange": true,
+              "markingType": "DASHED_WHITE",
+              "isBusOnly": false
+            }
+          }
+        ],
+        "crosswalks": []
+      },
+      {
+        "nodeId": "uzj0fsq79my14k8kv",
+        "nodeControlMode": "NONE",
+        "crosswalkEnabled": false,
+        "turnRestrictions": [],
+        "laneArrows": [],
+        "laneConnectors": [],
+        "trafficLight": null,
+        "laneRestrictions": [
+          {
+            "laneId": "n36sy5my4my14k8l0:lane:0",
+            "restriction": {
+              "laneId": "n36sy5my4my14k8l0:lane:0",
+              "speedLimit": 30,
+              "allowedVehicleTypes": [
+                "CAR",
+                "BUS",
+                "TRUCK",
+                "BIKE",
+                "TRAM"
+              ],
+              "allowLeftChange": true,
+              "allowRightChange": true,
+              "markingType": "DASHED_WHITE",
+              "isBusOnly": false
+            }
+          }
+        ],
+        "crosswalks": []
+      }
+    ],
+    "odConfig": {
+      "pairs": [
+        {
+          "fromNodeId": "ea2uyuplqmy14k7z6",
+          "toNodeId": "b9rg81ex0my14k7z6",
+          "volumePerHour": 1800
+        }
+      ],
+      "vehicleMix": {
+        "ratios": [
+          {
+            "type": "CAR",
+            "ratio": 0.82
+          },
+          {
+            "type": "BUS",
+            "ratio": 0.06
+          },
+          {
+            "type": "TRUCK",
+            "ratio": 0.08
+          },
+          {
+            "type": "BIKE",
+            "ratio": 0.04
+          },
+          {
+            "type": "TRAM",
+            "ratio": 0
+          }
+        ]
+      }
+    }
+  }
+}

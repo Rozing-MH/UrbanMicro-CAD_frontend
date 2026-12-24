@@ -166,7 +166,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, type Component } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, type Component } from 'vue'
 import {
   ChevronLeftIcon,
   ChevronUpIcon,
@@ -191,7 +191,7 @@ import { useCrossSectionEditorStore } from '@/stores/crossSectionEditorStore'
 import { templateApi } from '@/api/templateApi'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { useProjectStore } from '@/stores/projectStore'
-import { registerCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
+import { BUILT_IN_PROFILES, registerCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
 import type { CrossSectionProfile, LaneDef } from '@/types/road-network'
 import CrossSectionEditor from './CrossSectionEditor.vue'
 import type { IDMParams, MOBILParams, ODPair } from '@/types/simulation'
@@ -212,6 +212,7 @@ const tabs: TabDef[] = [
   { id: 'simulation', icon: GaugeIcon,  label: '仿真',   title: '仿真参数' },
 ]
 const activeTab = ref<TabId>('sections')
+watch(activeTab, () => csEditor.stopPreview())
 const search = ref('')
 
 const profiles = ref<CrossSectionProfile[]>([])
@@ -220,33 +221,6 @@ const assets = ref<Array<{ id: string; name: string; category: string; thumbnail
 const loadingAssets = ref(false)
 const assetCategories = ref<string[]>([])
 const selectedCategory = ref('')
-
-const defaultProfiles: CrossSectionProfile[] = [
-  {
-    id: 'default-2lane',
-    name: '默认双车道',
-    lanes: [
-      { id: 'l1', width: 3.5, type: 'CAR', direction: 'FORWARD' },
-      { id: 'l2', width: 3.5, type: 'CAR', direction: 'BACKWARD' },
-    ],
-    median: { width: 0, type: 'NONE' },
-    sidewalk: { leftWidth: 1.5, rightWidth: 1.5, hasCurb: true },
-    totalWidth: 8,
-  },
-  {
-    id: 'arterial-4lane-bus',
-    name: '四车道公交干道',
-    lanes: [
-      { id: 'l1', width: 3.5, type: 'BUS', direction: 'FORWARD' },
-      { id: 'l2', width: 3.5, type: 'CAR', direction: 'FORWARD' },
-      { id: 'l3', width: 3.5, type: 'CAR', direction: 'BACKWARD' },
-      { id: 'l4', width: 3.5, type: 'BUS', direction: 'BACKWARD' },
-    ],
-    median: { width: 1.5, type: 'GRASS' },
-    sidewalk: { leftWidth: 2, rightWidth: 2, hasCurb: true },
-    totalWidth: 19.5,
-  },
-]
 
 interface LayerToggle { id: string; label: string; visible: boolean }
 const layers = ref<LayerToggle[]>([
@@ -296,11 +270,14 @@ function toggleEditor(): void {
   if (csEditor.isEditing) {
     csEditor.reset()
   } else {
-    csEditor.startEditing(editor.activeProfileId ? getProfileById(editor.activeProfileId) : null)
+    const selected = road.selectedSegmentIds.size === 1
+      ? road.getSegment([...road.selectedSegmentIds][0]) : undefined
+    csEditor.startEditing(selected?.profile ?? getProfileById(editor.activeProfileId), selected?.id)
   }
 }
 
 function onSelectProfile(profile: CrossSectionProfile): void {
+  csEditor.stopPreview()
   editor.setActiveProfile(profile.id)
   road.setActiveCrossSection(profile.id)
 }
@@ -369,33 +346,20 @@ function onMOBILChange(field: keyof MOBILParams, ev: Event): void {
   historyStack.execute(new SetMOBILParamsCommand({ [field]: eventNumber(ev) } as Partial<MOBILParams>), sessionId)
 }
 
-async function refreshProfiles(): Promise<void> {
-  try {
-    const list = await templateApi.listCrossSections()
-    if (list.length > 0) {
-      profiles.value = list
-      registerCrossSectionProfiles(list)
-    }
-  } catch {
-    // keep existing profiles on refresh failure
-  }
-}
-
-function onTemplateSaved(): void {
-  void refreshProfiles()
+function onTemplateSaved({ profile }: { profile: CrossSectionProfile }): void {
+  profiles.value = [...profiles.value.filter(p => p.id !== profile.id), profile]
+  search.value = ''
 }
 
 onMounted(async () => {
+  storeEventBus.on('cross-section:template-saved', onTemplateSaved)
   loading.value = true
-  try {
-    profiles.value = await templateApi.listCrossSections()
-  } catch {
-    profiles.value = []
-  } finally {
-    if (profiles.value.length === 0) profiles.value = defaultProfiles
-    registerCrossSectionProfiles(profiles.value)
-    loading.value = false
-  }
+  const loaded = await templateApi.listCrossSections()
+  const merged = new Map(BUILT_IN_PROFILES.map(p => [p.id, p]))
+  for (const p of [...loaded, ...profiles.value]) merged.set(p.id, p)
+  profiles.value = [...merged.values()]
+  registerCrossSectionProfiles([...merged.values()])
+  loading.value = false
   loadingAssets.value = true
   try {
     assets.value = await templateApi.listAssets()
@@ -408,12 +372,10 @@ onMounted(async () => {
   // Extract distinct categories from loaded assets
   const cats = new Set(assets.value.map(a => a.category).filter(Boolean))
   assetCategories.value = [...cats]
-
-  // Subscribe to template-saved events to auto-refresh the list
-  storeEventBus.on('cross-section:template-saved', onTemplateSaved)
 })
 
 onBeforeUnmount(() => {
+  csEditor.reset()
   storeEventBus.off('cross-section:template-saved', onTemplateSaved)
 })
 </script>
