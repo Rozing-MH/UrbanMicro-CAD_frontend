@@ -24,10 +24,10 @@ export function useGizmoControls(
   /** Gizmo 拖拽中禁用相机控制的回调 */
   let onDraggingChanged: ((event: { value?: unknown }) => void) | null = null
   /** Gizmo 变换完成的回调 — 由调用方设置 */
-  let onTransformCallback: ((objectId: string, newPosition: THREE.Vector3) => void) | null = null
+  let onTransformCallback: ((objectId: string, object: THREE.Object3D) => void) | null = null
 
   function init(): void {
-    if (!camera.value || !domElement.value) return
+    if (controls || !camera.value || !domElement.value) return
     controls = new TransformControls(camera.value, domElement.value)
     controls.size = 0.8
 
@@ -46,13 +46,13 @@ export function useGizmoControls(
       if (!attachedObject || !onTransformCallback) return
       const nodeId = attachedObject.userData.nodeId as string | undefined
       if (nodeId) {
-        onTransformCallback(nodeId, attachedObject.position.clone())
+        onTransformCallback(nodeId, attachedObject)
       }
     })
   }
 
   /** 设置变换完成回调 */
-  function setOnTransform(cb: (objectId: string, newPosition: THREE.Vector3) => void): void {
+  function setOnTransform(cb: (objectId: string, object: THREE.Object3D) => void): void {
     onTransformCallback = cb
   }
 
@@ -62,6 +62,7 @@ export function useGizmoControls(
     if (!controls || !scene.value) return
     detach()
     attachedObject = object
+    controls.enabled = true
     controls.attach(object)
     scene.value.add(controls)
     applyMode(gizmoMode.value)
@@ -70,8 +71,10 @@ export function useGizmoControls(
   /** 分离 Gizmo */
   function detach(): void {
     if (!controls) return
-    controls.detach()
     attachedObject = null
+    controls.enabled = false
+    controls.dragging = false
+    controls.detach()
     if (scene.value) {
       scene.value.remove(controls)
     }
@@ -80,6 +83,8 @@ export function useGizmoControls(
   /** 应用 Gizmo 模式 */
   function applyMode(mode: GizmoMode): void {
     if (!controls) return
+    controls.showX = controls.showZ = mode !== 'ROTATE'
+    controls.showY = mode !== 'SCALE'
     controls.setMode(mode.toLowerCase() as 'translate' | 'rotate' | 'scale')
   }
 
@@ -128,6 +133,7 @@ export function useGizmoControls(
     setVisible,
     getAttachedNodeId,
     isDragging,
+    hasAxis: () => Boolean(controls?.axis),
     setOnTransform,
     dispose,
   }

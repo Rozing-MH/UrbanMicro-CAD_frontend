@@ -53,3 +53,15 @@ export function sectionInterval(sections: RoadSection[], arc: number): number {
   }
   return lo
 }
+
+// 对断面的两条边做相同比例的插值。路口切口、路面和标线共享同一组坐标。
+export function cutAt(sections: RoadSection[], arc: number): RoadSection {
+  const i = sectionInterval(sections, arc)
+  const a = sections[i], b = sections[i + 1]
+  const t = (arc - a.arc) / (b.arc - a.arc || 1)
+  return {
+    arc, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t,
+    nx: a.nx + (b.nx - a.nx) * t, ny: a.ny + (b.ny - a.ny) * t,
+    z: a.z + (b.z - a.z) * t,
+  }
+}

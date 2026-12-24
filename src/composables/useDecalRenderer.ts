@@ -3,12 +3,12 @@
  * 使用 Three.js DecalGeometry 将箭头/斑马线/标线投影到路面 mesh 表面
  */
 import * as THREE from 'three'
-import { roadSections } from '@/services/roadElevation'
+import { roadSections, type RoadSection } from '@/services/roadElevation'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { laneLayout } from '@/utils/roadProfiles'
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js'
 import type { Ref } from 'vue'
-import type { TurnDirection, Point2D } from '@/types/road-network'
+import type { TurnDirection, Point2D, RoadSegment } from '@/types/road-network'
 import type { LaneMarkingType } from '@/types/traffic-rule'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
@@ -121,6 +121,7 @@ export function useDecalRenderer(
   scene: Ref<THREE.Scene | null>,
   segmentMeshes: Map<string, THREE.Mesh>,
   intersectionMeshes: Map<string, THREE.Mesh>,
+  getSections: (segment: RoadSegment) => RoadSection[] | undefined,
 ) {
   const decalMeshes: Map<string, THREE.Mesh> = new Map()
   const textureCache: Map<string, THREE.CanvasTexture> = new Map()
@@ -283,7 +284,7 @@ export function useDecalRenderer(
     const material = getOrCreateMaterial(`marking:${markingType}`, texture)
 
     // 纹理横轴沿里程平铺，避免水平投影盒裁掉坡面，或点数少于分段数时贴花挤在起点。
-    const sections = roadSections(segment.centerLine, segment.elevation)
+    const sections = getSections(segment) ?? roadSections(segment.centerLine, segment.elevation)
     const ribbon = triangulateRibbon(sections, MARKING_WIDTH / 2, laneOffset + lane.width / 2, DECAL_Y_OFFSET)
     sections.forEach(({ arc }, i) => ribbon.uvs.set([arc / MARKING_SEGMENT_LEN, 0, arc / MARKING_SEGMENT_LEN, 1], i * 4))
     const geometry = new THREE.BufferGeometry()

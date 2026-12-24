@@ -53,7 +53,7 @@ export function computeDefaultTangentHandles(
 
     handles.push({
       index: i,
-      direction: { x: finalDir.x, y: node.elevation, z: finalDir.y },
+      direction: { x: finalDir.x, y: 0, z: finalDir.y },
       length: defaultLen,
       elevation: node.elevation,
     })

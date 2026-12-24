@@ -1,3 +1,4 @@
+import { junctionLayout } from './junctionGeometry'
 import type { Point2D, RoadNode, RoadSegment, RoadNetwork } from '@/types/road-network'
 import { buildRoadPolygon, unionPolygons } from '@/adapters/Clipper2DAdapter'
 import { SLOPE_LIMITS } from '@/types/road-network'
@@ -495,7 +496,7 @@ export function mergeDegenerateNodes(network: RoadNetwork): string[] {
 
 // ============================================================
 // recalculateBoundary — local junction pavement for a node
-// 每条连接路段截取节点附近的局部 ribbon，并集后得到路口多边形
+// 优先使用与相邻路面共边的切口，无法分离切口时沿用局部并集。
 // ============================================================
 
 export function recalculateBoundary(
@@ -506,6 +507,9 @@ export function recalculateBoundary(
   const node = nodes.get(nodeId)
   if (!node || node.connectedSegmentIds.length < 2) return []
 
+  const layout = junctionLayout(node, segments)
+  if (layout) return layout.vertices
+  // 极短或锐角路臂没有互不相交的切口时保留旧铺面。
   const ribbons: Point2D[][] = []
   for (const segId of node.connectedSegmentIds) {
     const seg = segments.get(segId)

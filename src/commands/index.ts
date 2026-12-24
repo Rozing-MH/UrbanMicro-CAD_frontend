@@ -1,3 +1,4 @@
+export { MoveNodeCommand, AdjustNodeCommand } from './adjustNodeCommand'
 export { HistoryStack, historyStack } from './HistoryStack'
 export {
   DrawRoadCommand,
@@ -9,8 +10,6 @@ export type {
   AddSignalStepCommand,
   AddTrafficLightCommand,
   CreateParallelSegmentCommand,
-  MoveNodeCommand,
-  MoveVertexCommand,
   RemoveSignalStepCommand,
   SetCrosswalkCommand,
   SetCrossSectionCommand,
@@ -20,7 +19,6 @@ export type {
   SetLaneRestrictionCommand,
   SetNodeControlModeCommand,
   RemoveLaneConnectorCommand,
-  SetTangentDirectionCommand,
   SetTurnRestrictionCommand,
   UpdateNodeCommand,
   UpdateSegmentCommand,

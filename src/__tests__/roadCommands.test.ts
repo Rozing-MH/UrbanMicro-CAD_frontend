@@ -8,6 +8,7 @@ import {
   DeleteSegmentCommand,
   DrawRoadCommand,
   MoveNodeCommand,
+  AdjustNodeCommand,
   SetCrosswalkCommand,
   SetCrossSectionCommand,
   SetElevationCommand,
@@ -426,6 +427,75 @@ describe('road commands', () => {
   })
 
   describe('MoveNodeCommand', () => {
+    it('G03 moves the entire junction, replays the far boundary and preserves lane identities', async () => {
+      const { road, rules } = seedNetwork()
+      road.addNode(makeNode('n3', 100, 100))
+      road.addSegment({ ...makeSegment('s2', 'n2', 'n3'), centerLine: [{x:100,y:0},{x:100,y:100}] })
+      road.addNode(makeNode('n4', 200, 100))
+      road.addSegment({ ...makeSegment('s3', 'n3', 'n4'), centerLine: [{x:100,y:100},{x:200,y:100}] })
+      rules.setLaneRestriction(makeRestriction('s2:lane:0'))
+      rules.addLaneConnector(makeConnector('link','s1:lane:0','s2:lane:0'))
+      const origin = { x:100, y:0, z:0 }
+      const history = new HistoryStack()
+      const session = history.startSession()
+      for (const id of ['n2','n3']) new AdjustNodeCommand(id, { kind:'radius', radius:1 }).execute()
+      const before = road.serialize()
+      const previousRules = rules.captureSegmentRules()
+      const cmd = new MoveNodeCommand('n2', origin, { x:105, y:5, z:2 })
+      cmd.plan()
+      expect(road.serialize()).toEqual(before)
+      await history.execute(cmd, session)
+      expect(road.getSegment('s2')?.elevation.startZ).toBe(2)
+      expect(road.getSegment('s1')?.elevation.endZ).toBe(2)
+      expect(road.getNode('n2')?.tangentHandles?.[2].elevation).toBe(2)
+      expect(road.getNode('n3')?.polygonVertices).not.toEqual(before.nodes.find(n => n.id==='n3')?.polygonVertices)
+      await history.execute(new SetCrossSectionCommand('s2', makeProfile(4)), session)
+      expect(road.getNode('n2')?.tangentHandles?.[2].length).toBe(1)
+      const after = road.serialize()
+      await history.undo(session)
+      await history.undo(session)
+      expect(road.serialize().nodes).toEqual(before.nodes)
+      expect(road.serialize().segments).toEqual(before.segments)
+      expect(rules.captureSegmentRules()).toEqual(previousRules)
+      await history.redo(session)
+      await history.redo(session)
+      expect(road.serialize().nodes).toEqual(after.nodes)
+    })
+
+    it('G03 rejects short roads, excessive grades, new crossings and flipped corners without history', async () => {
+      const { road } = seedNetwork()
+      road.addNode(makeNode('a',50,20))
+      road.addNode(makeNode('b',50,60))
+      road.addSegment({ ...makeSegment('s2','a','b'), centerLine:[{x:50,y:20},{x:50,y:60}], length:40 })
+      const history = new HistoryStack()
+      const session = history.startSession()
+      const before = road.serialize()
+      for (const to of [{x:99,y:0,z:0},{x:0,y:0,z:10},{x:0,y:90,z:0}]) {
+        await expect(history.execute(new MoveNodeCommand('n1',{x:0,y:0,z:0},to),session)).rejects.toThrow()
+        expect(road.serialize()).toEqual(before)
+      }
+      road.addNode(makeNode('n3',100,100))
+      road.addSegment({ ...makeSegment('s3','n2','n3'), centerLine:[{x:100,y:0},{x:100,y:100}] })
+      const version = road.topologyVersion
+      await expect(history.execute(new AdjustNodeCommand('n2', { kind:'vertex', index:2, point:{x:100,y:0} }),session)).rejects.toThrow(/翻面/)
+      expect(road.topologyVersion).toBe(version)
+      expect(history.canUndo()).toBe(false)
+    })
+
+    it('G03 preserves interior freehand samples and undoes the exact mesh cache', () => {
+      const {road} = seedNetwork()
+      const s = road.getSegment('s1')!
+      const centerLine = [{x:0,y:0},{x:50,y:12},{x:100,y:0}]
+      const meshData = triangulateRibbon(roadSections(centerLine,s.elevation),5)
+      road.updateSegment('s1',{centerLine,meshData})
+      const cmd = new MoveNodeCommand('n1',{x:0,y:0,z:0},{x:10,y:10,z:0})
+      cmd.execute()
+      expect(road.getSegment('s1')?.centerLine).toEqual([{x:10,y:10},...centerLine.slice(1)])
+      expect(road.getSegment('s1')?.meshData).toBeUndefined()
+      cmd.undo()
+      expect(road.getSegment('s1')?.meshData).toEqual(meshData)
+    })
+
     it('moves the node and restores the previous position', () => {
       const { road } = seedNetwork()
       const from = { x: 0, y: 0, z: 0 }

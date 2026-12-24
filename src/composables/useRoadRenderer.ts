@@ -1,7 +1,8 @@
+import { clippedSections, type JunctionLayout } from '@/services/junctionGeometry'
 import * as THREE from 'three'
 import { type Ref } from 'vue'
 import type { RoadSegment, RoadNode, MeshData, Point2D } from '@/types/road-network'
-import { roadSections } from '@/services/roadElevation'
+import { roadSections, type RoadSection } from '@/services/roadElevation'
 import { triangulatePolygon, triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { createAsphaltTexture, ASPHALT_TILE_METERS } from '@/utils/asphaltTexture'
 import { buildMarkingGeometries, type MarkingKind } from '@/utils/roadMarkings'
@@ -15,6 +16,8 @@ const MARKING_Y_OFFSET = 0.03
 const JUNCTION_Y_OFFSET = 0.04
 
 export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
+  const layouts = new Map<string, JunctionLayout>()
+  const getSections = (seg: RoadSegment) => clippedSections(seg, layouts)
   const segmentMeshes: Map<string, THREE.Mesh> = new Map()
   /** 每条路段的默认车道标线 mesh（由断面派生，不进入 store） */
   const segmentMarkings: Map<string, THREE.Mesh[]> = new Map()
@@ -155,10 +158,10 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
   }
 
   /** 由断面派生默认车道标线，随路面抬升，材质共享 */
-  function addMarkings(seg: RoadSegment): void {
+  function addMarkings(seg: RoadSegment, sections?: RoadSection[]): void {
     if (!scene.value || !seg.centerLine || seg.centerLine.length < 2) return
     const meshes: THREE.Mesh[] = []
-    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation, MARKING_Y_OFFSET)) {
+    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation, MARKING_Y_OFFSET, sections)) {
       const mesh = new THREE.Mesh(geometry, getMarkingMaterial(kind))
       mesh.renderOrder = 2
       mesh.userData.segmentId = seg.id
@@ -176,7 +179,9 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     const hasValidMeshData = seg.meshData
       && seg.meshData.positions instanceof Float32Array
       && seg.meshData.positions.length > 0
-    const geo = hasValidMeshData ? meshDataToGeometry(seg.meshData!) : fallbackSegmentGeometry(seg)
+    const sections = getSections(seg)
+    const geo = sections ? meshDataToGeometry(triangulateRibbon(sections, (seg.profile?.totalWidth ?? 8)/2))
+      : hasValidMeshData ? meshDataToGeometry(seg.meshData!) : fallbackSegmentGeometry(seg)
     applyUvTiling(seg, geo)
 
     const existing = segmentMeshes.get(seg.id)
@@ -191,7 +196,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     mesh.userData.segmentId = seg.id
     scene.value.add(mesh)
     segmentMeshes.set(seg.id, mesh)
-    addMarkings(seg)
+    addMarkings(seg, sections)
   }
 
   function removeSegment(id: string): void {
@@ -283,7 +288,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     intersectionMeshes.set(nodeId, mesh)
   }
 
-  /** FR2.2: 更新交叉口 Coons Patch 曲面 mesh */
+  /** 按路口与道路的共用切口更新曲面 */
   function updateIntersectionSurface(nodeId: string, meshData: MeshData): void {
     if (!scene.value) return
     // Remove existing intersection mesh
@@ -293,9 +298,10 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       existing.geometry.dispose()
       intersectionMeshes.delete(nodeId)
     }
-    // Create new mesh from Coons Patch data
+
     if (meshData.positions.length === 0) return
     const geo = meshDataToGeometry(meshData)
+    geo.computeVertexNormals()
     const mesh = new THREE.Mesh(geo, intersectionMaterial)
     mesh.receiveShadow = true
     mesh.userData.nodeId = nodeId
@@ -402,6 +408,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     segmentMarkings.clear()
     nodeMarkers.clear()
     intersectionMeshes.clear()
+    layouts.clear()
     // 共享 Geometry
     poleGeometry.dispose()
     housingGeometry.dispose()
@@ -424,7 +431,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
   }
 
   return {
-    addSegment,
+    addSegment, layouts, getSections,
     removeSegment,
     addNode,
     removeNode,

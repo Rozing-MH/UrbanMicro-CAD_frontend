@@ -1,3 +1,4 @@
+import { rebaseJunction } from '@/services/junctionGeometry'
 import type { ICommand } from '@/types/commands'
 import type {
   CrossSectionProfile,
@@ -158,7 +159,7 @@ interface SectionSnapshot {
   arrows: LaneArrow[]
   positions: { lanes: number[]; arrows: number[] }
   rules: SegmentRules
-  boundaries: Map<string, RoadNode['polygonVertices']>
+  boundaries: Map<string, RoadNode>
 }
 
 export class UpgradeSegmentCommand implements ICommand {
@@ -201,15 +202,16 @@ export class UpgradeSegmentCommand implements ICommand {
       throw err
     }
 
-    const boundaries = new Map<string, RoadNode['polygonVertices']>()
-    const updated = new Map<string, RoadNode['polygonVertices']>()
+    const boundaries = new Map<string, RoadNode>()
+    const updated = new Map<string, RoadNode>()
     if (segment.profile.totalWidth !== target.profile.totalWidth) {
       const segments = new Map(store.segments).set(target.id, target)
       for (const id of [segment.startNodeId, segment.endNodeId]) {
         const node = store.getNode(id)
         if (!node || node.connectedSegmentIds.length < 2) continue
-        boundaries.set(id, node.polygonVertices)
-        updated.set(id, recalculateBoundary(id, store.nodes, segments))
+        boundaries.set(id, node)
+        const polygonVertices = recalculateBoundary(id, store.nodes, segments)
+        updated.set(id, rebaseJunction(node, { ...node, polygonVertices }, store.segments, segments))
       }
     }
     // HistoryStack 会对失败命令调用 undo。完成全部检查才启用回滚。
@@ -249,7 +251,7 @@ export class SetCrossSectionCommand extends UpgradeSegmentCommand {
 export class UpdateSegmentCommand implements ICommand {
   readonly timestamp = Date.now()
   private beforeSegment: RoadSegment | null = null
-  private boundaries = new Map<string, RoadNode['polygonVertices']>()
+  private boundaries = new Map<string, RoadNode>()
 
   constructor(
     private segmentId: string,
@@ -260,26 +262,29 @@ export class UpdateSegmentCommand implements ICommand {
     const store = useRoadNetworkStore()
     const segment = store.getSegment(this.segmentId)
     if (!segment) throw new Error('无法更新路段：目标路段不存在')
+    const changes = new Map<string, RoadNode>()
     if (this.patch.centerLine) {
+      const segments = new Map(store.segments).set(segment.id, { ...segment, ...this.patch })
       const warning = reshapeWarning(segment, this.patch.centerLine, store.segments)
       if (warning) throw new Error(warning)
       for (const id of [segment.startNodeId, segment.endNodeId]) {
         const node = store.getNode(id)
-        if (node) this.boundaries.set(id, node.polygonVertices)
+        if (!node) continue
+        const polygonVertices = recalculateBoundary(id, store.nodes, segments)
+        changes.set(id, rebaseJunction(node, { ...node, polygonVertices }, store.segments, segments))
+        this.boundaries.set(id, node)
       }
     }
     if (!this.beforeSegment) this.beforeSegment = cloneSegment(segment)
     store.updateSegment(this.segmentId, this.patch)
-    for (const id of this.boundaries.keys()) {
-      store.updateNodeBoundary(id, recalculateBoundary(id, store.nodes, store.segments))
-    }
+    if (changes.size) store.applyNodeChanges({ nodes: changes, segments: new Map() })
   }
 
   undo(): void {
     if (!this.beforeSegment) return
     const store = useRoadNetworkStore()
     store.updateSegment(this.segmentId, cloneSegment(this.beforeSegment))
-    for (const [id, polygon] of this.boundaries) store.updateNodeBoundary(id, polygon)
+    if (this.boundaries.size) store.applyNodeChanges({ nodes: this.boundaries, segments: new Map() })
     this.beforeSegment = null
     this.boundaries.clear()
   }
@@ -291,7 +296,7 @@ export class UpdateSegmentCommand implements ICommand {
 
 /** 先用整批候选高程检查相邻坡度与交叉，再一起写入。撤销只恢复涉及的高程和缓存。 */
 class ElevationChange {
-  private nodes = new Map<string, number>()
+  private nodes = new Map<string, RoadNode>()
   private segments = new Map<string, Pick<RoadSegment, 'elevation' | 'meshData'>>()
 
   apply(heights: Map<string, number>, target?: { id: string; profile: ElevationProfile }): void {
@@ -322,15 +327,18 @@ class ElevationChange {
       store.updateSegment(seg.id, { elevation: seg.elevation, meshData: undefined })
     }
     for (const [id, elevation] of heights) {
-      this.nodes.set(id, store.getNode(id)!.elevation)
-      store.updateNode(id, { elevation })
+      const node = store.getNode(id)!
+      this.nodes.set(id, node)
+      const patch: Partial<RoadNode> = { elevation }
+      if (node.tangentHandles) patch.tangentHandles = node.tangentHandles.map(h => ({ ...h, elevation }))
+      store.updateNode(id, patch)
     }
   }
 
   undo(): void {
     const store = useRoadNetworkStore()
     for (const [id, patch] of this.segments) store.updateSegment(id, patch)
-    for (const [id, elevation] of this.nodes) store.updateNode(id, { elevation })
+    if (this.nodes.size) store.applyNodeChanges({ nodes: this.nodes, segments: new Map() })
     this.segments.clear()
     this.nodes.clear()
   }
@@ -708,70 +716,7 @@ export class AddTrafficLightCommand implements ICommand {
   }
 }
 
-export class MoveNodeCommand implements ICommand {
-  readonly timestamp = Date.now()
-
-  constructor(
-    private nodeId: string,
-    private fromPosition: { x: number; y: number; z: number },
-    private toPosition: { x: number; y: number; z: number },
-  ) {}
-
-  execute(): void {
-    const store = useRoadNetworkStore()
-    store.updateNode(this.nodeId, { position: this.toPosition })
-  }
-
-  undo(): void {
-    const store = useRoadNetworkStore()
-    store.updateNode(this.nodeId, { position: this.fromPosition })
-  }
-
-  getDescription(): string {
-    return `Move node ${this.nodeId}`
-  }
-}
-
-export class MoveVertexCommand implements ICommand {
-  readonly timestamp = Date.now()
-
-  constructor(
-    private nodeId: string,
-    private vertexIndex: number,
-    private fromPosition: { x: number; y: number },
-    private toPosition: { x: number; y: number },
-  ) {}
-
-  execute(): void {
-    const store = useRoadNetworkStore()
-    const node = store.getNode(this.nodeId)
-    if (!node) throw new Error('无法移动顶点：目标节点不存在')
-    if (this.vertexIndex < 0 || this.vertexIndex >= node.polygonVertices.length) {
-      throw new Error('无法移动顶点：顶点索引越界')
-    }
-    const updatedVertices = node.polygonVertices.map((v, i) =>
-      i === this.vertexIndex ? { x: this.toPosition.x, y: this.toPosition.y } : { ...v },
-    )
-    store.updateNode(this.nodeId, { polygonVertices: updatedVertices })
-  }
-
-  undo(): void {
-    const store = useRoadNetworkStore()
-    const node = store.getNode(this.nodeId)
-    if (!node) return
-    if (this.vertexIndex < 0 || this.vertexIndex >= node.polygonVertices.length) {
-      return
-    }
-    const updatedVertices = node.polygonVertices.map((v, i) =>
-      i === this.vertexIndex ? { x: this.fromPosition.x, y: this.fromPosition.y } : { ...v },
-    )
-    store.updateNode(this.nodeId, { polygonVertices: updatedVertices })
-  }
-
-  getDescription(): string {
-    return `Move polygon vertex ${this.vertexIndex} of node ${this.nodeId}`
-  }
-}
+export { MoveNodeCommand, AdjustNodeCommand } from './adjustNodeCommand'
 
 type NodeControlMode = RoadNode['controlMode']
 
@@ -888,51 +833,5 @@ export class SetCrosswalkCommand implements ICommand {
 
   getDescription(): string {
     return `Set crosswalk ${this.crosswalk.id} active=${this.crosswalk.isActive}`
-  }
-}
-
-// ============================================================
-// FR2.2 切线手柄方向命令
-// ============================================================
-
-import type { Point3D, TangentHandleData } from '@/types/road-network'
-import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
-
-export class SetTangentDirectionCommand implements ICommand {
-  readonly timestamp = Date.now()
-
-  private oldHandles: TangentHandleData[]
-
-  constructor(
-    private nodeId: string,
-    private handleIndex: number,
-    private newDirection: Point3D,
-    private newLength: number,
-  ) {
-    // 保存旧值快照
-    const adjStore = useNodeAdjustmentStore()
-    const current = adjStore.getTangentHandles(nodeId)
-    this.oldHandles = current.map((h) => ({ ...h, direction: { ...h.direction } }))
-  }
-
-  execute(): void {
-    const adjStore = useNodeAdjustmentStore()
-    adjStore.setTangentDirection(this.nodeId, this.handleIndex, this.newDirection, this.newLength)
-    adjStore.commitTangentHandlesToNode(this.nodeId)
-  }
-
-  undo(): void {
-    const adjStore = useNodeAdjustmentStore()
-    // 恢复整个手柄数组的旧值
-    const roadStore = useRoadNetworkStore()
-    roadStore.updateNode(this.nodeId, {
-      tangentHandles: this.oldHandles.map((h) => ({ ...h, direction: { ...h.direction } })),
-    })
-    // 同步更新缓存
-    adjStore.initTangentHandles(this.nodeId)
-  }
-
-  getDescription(): string {
-    return `Set tangent direction of handle ${this.handleIndex} on node ${this.nodeId}`
   }
 }

@@ -1866,3 +1866,242 @@ for (const isolated of [true, false]) {
     assert.deepEqual(errors, [])
   })
 }
+
+async function g03Junction(t) {
+  const fixture = await drawingFixture(t)
+  const {page, key, click, segments} = fixture
+  await click(-80, 0)
+  await click(0, 0)
+  await segments(1)
+  await key('F2')
+  await click(100, 0)
+  await segments(2)
+  await key('Escape')
+  await key('F1')
+  await key('c')
+  await click(0, 0)
+  await click(0, 65)
+  await click(-12, 35)
+  await segments(3)
+  await key('v')
+  const id = await page.evaluate(() => {
+    const s = [...road.segments.values()][0]
+    rules.setLaneRestriction({ laneId: s.id+':lane:0', speedLimit: 40, markingType: 'DASHED_WHITE',
+      allowedVehicleTypes: ['CAR'], allowLeftChange: true, allowRightChange: true, isBusOnly: false })
+    return [...road.nodes.values()].find(n => n.connectedSegmentIds.length === 3).id
+  })
+  const hub = () => page.evaluate(id => road.getNode(id),id)
+  assert.ok(await hub())
+  return {...fixture, hub}
+}
+
+test('G03: moving a shared node updates the straight, curved and graded roads together', async t => {
+  const {page, key, at, move, hub, errors} = await g03Junction(t)
+  const before = await sectionState(page)
+  await key('e')
+  await page.mouse.move(...await at(0, 0))
+  await page.mouse.down()
+  await move(6, 4)
+  await page.mouse.up()
+  const node = await hub()
+  await checkRenderedPaths(page, true)
+  assert.ok(Math.abs(node.position.x - 6) < .5)
+  const after = await sectionState(page)
+  for (const seg of after.segments) {
+    const p = seg.centerLine.at(seg.startNodeId === node.id ? 0 : -1)
+    assert.deepEqual(p, {x: node.position.x, y: node.position.y})
+    const length = seg.centerLine.slice(1).reduce((sum,b,i) => {
+      const a = seg.centerLine[i]
+      return sum + Math.hypot(a.x-b.x, a.y-b.y)
+    }, 0)
+    assert.ok(Math.abs(seg.length - length) < 1e-6)
+  }
+  assert.notDeepEqual(node.polygonVertices, before.nodes.find(n => n.id === node.id).polygonVertices)
+  await key('Control+z')
+  assert.deepEqual(await sectionState(page), before)
+  await key('Control+y')
+  assert.deepEqual(await sectionState(page), after)
+  await reopenRoads(page, 3)
+  assert.deepEqual(await sectionState(page), after)
+  assert.deepEqual(errors, [])
+})
+
+async function adjustPoint(page, field, index, dx, dy, shift = false) {
+  const p = await page.evaluate(([field,index]) => {
+    const {x,y,z} = world.children.find(o => o.userData[field] === index).position
+    return project(x,z,y)
+  }, [field,index])
+  await page.mouse.move(...p)
+  if (shift) await page.keyboard.down('Shift')
+  await page.mouse.down()
+  await page.mouse.move(p[0]+dx, p[1]+dy, {steps:4})
+  await page.mouse.up()
+  if (shift) await page.keyboard.up('Shift')
+}
+
+test('G03: radius, boundary vertex and 3D handle survive history, arm split and reopen', async t => {
+  const {page, key, click, hub, segments, errors} = await g03Junction(t)
+  await key('n')
+  await click(0,0)
+  const before = await hub()
+  const input = page.locator('#corner-radius')
+  await input.fill('2')
+  await input.press('Tab')
+  const rounded = await hub()
+  assert.equal(rounded.tangentHandles[5].length,2)
+  const count = () => page.evaluate(() => world.children.find(o => o.userData.isIntersection).geometry.attributes.position.count)
+  assert.ok(await count() > before.polygonVertices.length+1)
+  await adjustPoint(page,'vertexIndex',5,2,1)
+  const edited = await hub()
+  assert.notDeepEqual(edited.polygonVertices[5],rounded.polygonVertices[5])
+  await adjustPoint(page,'handleIndex',5,1,-1)
+  const tilted = await hub()
+  assert.notDeepEqual(tilted.tangentHandles[5],edited.tangentHandles[5])
+  await adjustPoint(page,'handleIndex',5,0,-12,true)
+  const shaped = await hub()
+  assert.ok(shaped.tangentHandles[5].direction.y > 0)
+  await checkRenderedPaths(page,true)
+  for (const expected of [tilted,edited,rounded,before]) {
+    await key('Control+z')
+    assert.deepEqual(await hub(),expected)
+  }
+  for (const expected of [rounded,edited,tilted,shaped]) {
+    await key('Control+y')
+    assert.deepEqual(await hub(),expected)
+  }
+  await key('d')
+  await page.getByText('直线',{exact:true}).click()
+  await click(-40,-35)
+  await click(-40,0)
+  await segments(5)
+  const after = await hub()
+  const index = after.polygonVertices.findIndex(p => Math.hypot(p.x-edited.polygonVertices[5].x,p.y-edited.polygonVertices[5].y) < 1e-6)
+  assert.ok(index >= 0)
+  assert.deepEqual(after.tangentHandles[index],{ ...shaped.tangentHandles[5], index })
+  assert.equal(await page.evaluate(() => [...rules.laneRestrictions.values()].filter(r => r.speedLimit === 40).length), 2)
+  await checkRenderedPaths(page,true)
+  await reopenRoads(page,5)
+  assert.deepEqual(await hub(),after)
+  await checkRenderedPaths(page,true)
+  await key('n')
+  await click(0,0)
+  await page.getByText('重置路口形状').click()
+  assert.equal((await hub()).tangentHandles,undefined)
+  await key('Control+z')
+  assert.deepEqual(await hub(),after)
+  assert.deepEqual(errors, [])
+})
+
+test('G03: real gizmo translation, rotation and scale preserve shared seams', async t => {
+  const {page, key, click, hub, errors} = await g03Junction(t)
+  await key('n')
+  await click(0,0)
+  const states = [await hub()]
+  for (const [shortcut,mode,dx,dy] of [['w','translate',6,0],['e','rotate',0,3],['r','scale',4,0]]) {
+    await key(shortcut)
+    await page.waitForFunction(m => world.children.some(o => o.isTransformControls && o.mode === m),mode)
+    const p = await page.evaluate(mode => {
+      const controls = world.children.find(o => o.isTransformControls)
+      const axis = mode === 'rotate' ? 'Y' : 'X'
+      const handle = controls.children[0].gizmo[mode].children.find(o => o.name === axis && o.visible)
+      const center = controls.object.position
+      return project(center.x + .5 * handle.scale.x, center.z, center.y)
+    }, mode)
+    await page.mouse.move(...p)
+    await page.mouse.down()
+    assert.equal(await page.evaluate(() => world.children.find(o => o.isTransformControls)?.dragging),true,mode)
+    await page.mouse.move(p[0]+dx,p[1]+dy,{steps:3})
+    assert.deepEqual(await hub(),states.at(-1))
+    await page.mouse.up()
+    const node = await hub()
+    assert.notDeepEqual(node.polygonVertices,states.at(-1).polygonVertices,mode)
+    if (mode === 'translate') assert.ok(node.position.x > 0)
+    else assert.deepEqual(node.position,states.at(-1).position)
+    states.push(node)
+    await checkRenderedPaths(page,true)
+  }
+  for (const state of states.slice(0,-1).reverse()) {
+    await key('Control+z')
+    assert.deepEqual(await hub(),state)
+  }
+  for (const state of states.slice(1)) {
+    await key('Control+y')
+    assert.deepEqual(await hub(),state)
+  }
+  await reopenRoads(page,3)
+  assert.deepEqual(await hub(),states.at(-1))
+  await checkRenderedPaths(page,true)
+  assert.deepEqual(errors,[])
+})
+
+test('G03: cancelled or invalid drags never enter the project or its history', async t => {
+  const {page, key, click, at, move, hub, errors} = await g03Junction(t)
+  const before = await sectionState(page)
+  await key('e')
+  for (const event of ['Escape','blur','pointercancel','v','invalid']) {
+    await page.mouse.move(...await at(0,0))
+    await page.mouse.down()
+    await move(5,3)
+    assert.deepEqual(await sectionState(page),before)
+    if (event === 'invalid') await move(-79,0)
+    else if (event === 'blur') await page.evaluate(() => dispatchEvent(new Event('blur')))
+    else if (event === 'pointercancel') await page.locator('canvas').first().dispatchEvent('pointercancel')
+    else await key(event)
+    await page.mouse.up()
+    assert.deepEqual(await sectionState(page),before)
+    await checkRenderedPaths(page,true)
+    if (event === 'v') await key('e')
+  }
+  await key('n')
+  await click(0,0)
+  const position = await page.evaluate(() => {
+    const p = world.children.find(o => o.userData.handleIndex === 5).position
+    return project(p.x,p.z,p.y)
+  })
+  await page.mouse.move(...position)
+  await page.mouse.down()
+  await move(3,4)
+  await key('Escape')
+  await page.mouse.up()
+  assert.equal((await hub()).tangentHandles, undefined)
+  await key('Control+z')
+  await page.waitForFunction(() => road.segments.size === 2)
+  assert.deepEqual(errors,[])
+})
+
+test('G03: moving a signalized cross relocates lane anchors without changing its rules', async t => {
+  const {page,key,click,errors} = await signalizedCross(t)
+  const before = await sectionState(page)
+  await key('n')
+  await click(0,0)
+  const input = page.locator('#corner-radius')
+  await input.fill('1.5')
+  await input.press('Tab')
+  await key('v')
+  await key('e')
+  await page.mouse.move(...await page.evaluate(() => project(0,0)))
+  await page.mouse.down()
+  await page.mouse.move(...await page.evaluate(() => project(5,4)))
+  await page.mouse.up()
+  const after = await sectionState(page)
+  const connector = await page.evaluate(() => rules.laneConnectors.get('connector'))
+  assert.notDeepEqual(connector.fromAnchor,{x:-40,y:0})
+  assert.notDeepEqual(connector.toAnchor,{x:0,y:30})
+  const original = structuredClone(before.rules)
+  const links = original.ruleSets.flatMap(s => s.laneConnectors ?? [])
+  assert.equal(links.length,1)
+  Object.assign(links[0],{fromAnchor:connector.fromAnchor,toAnchor:connector.toAnchor})
+  assert.deepEqual(after.rules,original)
+  assert.deepEqual(after.arrows,before.arrows)
+  await checkRenderedPaths(page,true)
+  await key('Control+z')
+  await key('Control+z')
+  assert.deepEqual(await sectionState(page),before)
+  await key('Control+y')
+  await key('Control+y')
+  assert.deepEqual(await sectionState(page),after)
+  await reopenRoads(page,4)
+  assert.deepEqual(await sectionState(page),after)
+  await checkRenderedPaths(page,true)
+  assert.deepEqual(errors,[])
+})

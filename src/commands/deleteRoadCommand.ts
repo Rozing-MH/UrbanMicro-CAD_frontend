@@ -1,3 +1,4 @@
+import { rebaseJunction } from '@/services/junctionGeometry'
 import type { ICommand } from '@/types/commands'
 import type { RoadNetwork } from '@/types/road-network'
 import type { Crosswalk, SegmentRules, TrafficLightController } from '@/types/traffic-rule'
@@ -88,10 +89,9 @@ function plan(before: DeleteState, targets: DeleteTargets) {
       nodes.delete(id)
     } else {
       const updated = { ...node, connectedSegmentIds }
-      // 旧手柄按原多边形顶点编号，不能沿用到新边界。
-      delete updated.tangentHandles
       nodes.set(id, updated)
       updated.polygonVertices = recalculateBoundary(id, nodes, segments)
+      nodes.set(id, rebaseJunction(node, updated, before.network.segments, segments))
     }
   }
   for (const seg of segments.values()) {

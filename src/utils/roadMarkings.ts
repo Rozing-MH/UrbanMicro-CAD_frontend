@@ -1,4 +1,4 @@
-import { roadSections, sectionInterval, type RoadSection, type RoadPath } from '@/services/roadElevation'
+import { roadSections, cutAt, sectionInterval, type RoadSection, type RoadPath } from '@/services/roadElevation'
 import * as THREE from 'three'
 import { laneLayout } from './roadProfiles'
 import type { CrossSectionProfile, Point2D } from '@/types/road-network'
@@ -77,18 +77,6 @@ function appendRibbon(buffers: RibbonBuffers, sections: RoadSection[], offset: n
   })
 }
 
-// 在原始断面之间裁切，保留弯道法线与全段里程，不能从每条虚线的起点重新爬坡。
-function cutAt(sections: RoadSection[], arc: number): RoadSection {
-  const i = sectionInterval(sections, arc)
-  const a = sections[i], b = sections[i + 1]
-  const t = (arc - a.arc) / (b.arc - a.arc || 1)
-  return {
-    arc, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t,
-    nx: a.nx + (b.nx - a.nx) * t, ny: a.ny + (b.ny - a.ny) * t,
-    z: a.z + (b.z - a.z) * t,
-  }
-}
-
 function splitDashes(sections: RoadSection[]): RoadSection[][] {
   const total = sections[sections.length - 1].arc
   const dashes: RoadSection[][] = []
@@ -112,10 +100,11 @@ export function buildMarkingGeometries(
   profile: CrossSectionProfile,
   elevation: RoadPath['elevation'] | number = 0,
   lift = 0,
+  clipped?: RoadSection[],
 ): { kind: MarkingKind; geometry: THREE.BufferGeometry }[] {
   if (centerLine.length < 2) return []
 
-  const sections = roadSections(centerLine, typeof elevation === 'number' ? { startZ: elevation, endZ: elevation } : elevation)
+  const sections = clipped ?? roadSections(centerLine, typeof elevation === 'number' ? { startZ: elevation, endZ: elevation } : elevation)
   let dashes: RoadSection[][] | undefined
   const buffersByKind = new Map<MarkingKind, RibbonBuffers>()
   for (const spec of buildMarkingSpecs(profile)) {

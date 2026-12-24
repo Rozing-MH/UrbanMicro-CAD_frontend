@@ -101,9 +101,8 @@ import { useRoadRenderer, type LampState } from '@/composables/useRoadRenderer'
 import { useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRenderer'
 import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
-import { useNodeAdjustmentStore, type GizmoMode } from '@/stores/nodeAdjustmentStore'
-import { getTangentHandleWorldPosition, buildSubPatchCurves } from '@/services/tangentHandleService'
-import { getGeometryWorker } from '@/workers'
+import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
+import { junctionLayout, junctionSurface, junctionHandles, matchesLayout } from '@/services/junctionGeometry'
 import { useHeatmap } from '@/composables/useHeatmap'
 import { useFlightLines } from '@/composables/useFlightLines'
 import { buildFlightLines } from '@/services/flightLineService'
@@ -124,25 +123,24 @@ import {
   AddTrafficLightCommand,
   CreateParallelSegmentCommand,
   MoveNodeCommand,
-  MoveVertexCommand,
+  AdjustNodeCommand,
   SetLaneArrowCommand,
   SetLaneConnectorCommand,
-  SetTangentDirectionCommand,
   SetTurnRestrictionCommand,
   UpgradeSegmentCommand,
   type SegmentSplitPlacement,
 } from '@/commands/roadCommands'
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
 import { pointAtArc } from '@/services/polylineGeometry'
-import { buildSegmentGeometry, createSegmentFromPoints, rebuildCurvedCenterLine } from '@/utils/roadGeometry'
+import { buildSegmentGeometry, createSegmentFromPoints } from '@/utils/roadGeometry'
 import { getProfileById, laneAnchors, laneLayout } from '@/utils/roadProfiles'
 import { buildMarkingSpecs } from '@/utils/roadMarkings'
-import { buildQuadraticCenterLine, approximateCurveLength } from '@/adapters/BezierJsAdapter'
+import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
 import {
   snapAngle, drawAnchorAngles, smallestJunctionAngle,
   type SnapResult, type GuideLine,
 } from '@/services/snapService'
-import { planSegmentNode, recalculateBoundary, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
+import { planSegmentNode, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { sameElevation, roadSections } from '@/services/roadElevation'
 import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS } from '@/services/roadTopologyError'
@@ -169,7 +167,7 @@ import {
   type PointerSample,
 } from '@/services/drawingInteractionService'
 import LaneArrowPicker from '@/components/panels/LaneArrowPicker.vue'
-import type { Lane, LaneConnector, Point2D, Point3D, RoadSegment, RoadNode, CrossSectionProfile, ElevationProfile, TurnDirection, ElevationMode, DrawingMode, AngleAnnotation } from '@/types'
+import type { Lane, LaneConnector, Point2D, RoadSegment, RoadNode, CrossSectionProfile, ElevationProfile, TurnDirection, ElevationMode, DrawingMode, AngleAnnotation } from '@/types'
 import { SLOPE_LIMITS } from '@/types/road-network'
 import { calculateAngleAnnotation, segmentDirectionAtNode } from '@/services/angleAnnotationService'
 import { MeasurementCommand } from '@/commands/MeasurementCommand'
@@ -194,7 +192,7 @@ const cameraRef = computed(() => renderer.state.value?.camera ?? null) as Ref<TH
 
 // Pass scene/camera refs to all dependant composables
 const roadRenderer = useRoadRenderer(sceneRef)
-const decalRenderer = useDecalRenderer(sceneRef, roadRenderer.segmentMeshes, roadRenderer.intersectionMeshes)
+const decalRenderer = useDecalRenderer(sceneRef, roadRenderer.segmentMeshes, roadRenderer.intersectionMeshes, roadRenderer.getSections)
 const vehicleRenderer = useVehicleRenderer(sceneRef)
 // 仅在路网改变时重建断面和车道索引，仿真帧复用。
 const vehiclePaths = computed(() => {
@@ -273,7 +271,7 @@ const hint = computed(() => {
     case 'PARALLEL_ROAD': return '输入偏移后点击路段，或从选中路段生成 · 负值换侧'
     case 'BULLDOZER': return '点击或框选路段中点、节点。删除节点会同时删除相接路段'
     case 'ROAD_EDIT': return '左键选择节点拖动调整'
-    case 'NODE_ADJUST': return isDraggingVertex.value ? '拖拽顶点调整边界，Esc 取消' : '点击选择路口，拖拽顶点调整边界形状'
+    case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
     case 'TRAFFIC_LIGHT': return '点击交叉口添加信号灯'
     case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击目标车道完成连接，Esc 取消' : '点击源车道锚点开始连接'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
@@ -309,7 +307,7 @@ function screenToWorld(event: Pick<MouseEvent, 'clientX' | 'clientY'>): Point2D 
   const drawing = editorStore.activeTool === 'ROAD_DRAW'
   if (drawing) drawPointer = { clientX: event.clientX, clientY: event.clientY }
   pointerPlane.constant = drawing ? -roadStore.drawingContext.endElevation
-    : curveEdit.value ? -curveEdit.value.source.elevation.endZ : 0
+    : curveEdit.value ? -curveEdit.value.source.elevation.endZ : -(nodeGesture?.node.elevation ?? 0)
   if (raycaster.ray.intersectPlane(pointerPlane, target)) {
     return { x: target.x, y: target.z }
   }
@@ -731,9 +729,6 @@ interface LaneAnchor {
 
 let previewGroup: THREE.Group | null = null
 let simTickInFlight = false
-const isDragging = ref(false)
-const dragNodeId = ref<string | null>(null)
-const dragStartNodePos = ref<Point2D | null>(null)
 
 // 第二次点击锁定完整吸附目标，确认控制点之前不切分宿主。
 const curveEnd = shallowRef<DrawSnapTarget | null>(null)
@@ -846,29 +841,18 @@ const selectedLaneAnchorMaterial = new THREE.MeshBasicMaterial({ color: 0xffd166
 const laneConnectorMaterial = new THREE.LineBasicMaterial({ color: 0xffb020 })
 
 // Node adjust (FR2.1) — polygon boundary vertex editing
-const nodeAdjustVertexGeometry = new THREE.SphereGeometry(0.35, 10, 10)
+const nodeAdjustVertexGeometry = new THREE.SphereGeometry(0.65, 10, 10)
 const nodeAdjustVertexMaterial = new THREE.MeshBasicMaterial({ color: 0xff6644 })
-const nodeAdjustSelectedVertexMaterial = new THREE.MeshBasicMaterial({ color: 0xffff00 })
 const nodeAdjustOutlineMaterial = new THREE.LineBasicMaterial({ color: 0xff6644, transparent: true, opacity: 0.7 })
 const nodeAdjustVertexMeshes = new Map<string, THREE.Mesh>() // key: `${nodeId}:${vertexIndex}`
 const nodeAdjustOutlineMeshes = new Map<string, THREE.Line>() // key: nodeId
-const isDraggingVertex = ref(false)
-const dragVertexNodeId = ref<string | null>(null)
-const dragVertexIndex = ref<number>(-1)
-const dragVertexStartPos = ref<Point2D | null>(null)
 
 // Tangent handles (FR2.2) — 3D handle arrows for surface blending
-const tangentHandleGeometry = new THREE.ConeGeometry(0.25, 0.8, 8)
+const tangentHandleGeometry = new THREE.ConeGeometry(0.55, 1.25, 8)
 const tangentHandleMaterial = new THREE.MeshBasicMaterial({ color: 0x00ccff }) // cyan
-const tangentHandleActiveMaterial = new THREE.MeshBasicMaterial({ color: 0xffff00 }) // yellow when dragging
 const tangentLineMaterial = new THREE.LineBasicMaterial({ color: 0x00ccff, transparent: true, opacity: 0.6 })
 const tangentHandleMeshes = new Map<string, THREE.Mesh>() // key: `${nodeId}:${handleIdx}`
 const tangentLineMeshes = new Map<string, THREE.Line>() // key: `${nodeId}:${handleIdx}`
-const isDraggingTangent = ref(false)
-const dragTangentNodeId = ref<string | null>(null)
-const dragTangentIndex = ref<number>(-1)
-const dragTangentStartDir = ref<Point3D | null>(null)
-const dragTangentStartLen = ref<number>(0)
 
 // Box selection state (BULLDOZER batch delete)
 const props = defineProps<{ deletionPreview?: string[] }>()
@@ -878,9 +862,6 @@ const boxSelectEnd = ref<{ x: number; y: number } | null>(null)
 const boxTargets = shallowRef<DeleteTargets>({ segmentIds: [], nodeIds: [] })
 const boxRoadCount = ref(0)
 
-// Gizmo drag tracking — commit MoveNodeCommand on drag end
-const gizmoDragNodeId = ref<string | null>(null)
-const gizmoDragStartPos = ref<Point2D | null>(null)
 
 // Road preview materials (shared, not disposed per-frame)
 const previewSurfaceMaterial = new THREE.MeshBasicMaterial({
@@ -1377,371 +1358,179 @@ function drawPreviewRoad(pts: Point2D[], profile: CrossSectionProfile, elevation
   previewGroup = group
 }
 
-function recalculateBoundaryForNode(nodeId: string): void {
-  const node = roadStore.getNode(nodeId)
-  if (!node) {
-    roadRenderer.updateIntersectionPolygon(nodeId, [])
-    return
-  }
-  const boundary = recalculateBoundary(nodeId, roadStore.nodes, roadStore.segments)
-  // 边界是几何派生数据：不走 updateNode，避免触发全局拓扑重建
-  roadStore.updateNodeBoundary(nodeId, boundary)
-  roadRenderer.updateIntersectionPolygon(nodeId, boundary, node.elevation)
-}
+// 只在 Three 场景内预览，保存、撤销和仿真始终读取上一次已提交的拓扑。
+const gizmoTarget = new THREE.Object3D()
+let nodeDraft: AdjustNodeCommand | null = null
+let nodeGesture: { node: RoadNode; kind: 'move' | 'vertex' | 'tangent'; index: number; startY: number } | null = null
 
-// ============================================================
-// Node Adjust (FR2.1) — polygon boundary vertex editing
-// ============================================================
-
-function updateNodeAdjustVisuals(): void {
+function clearMarkers(): void {
   const scene = sceneRef.value
-  if (!scene) return
-
-  // Remove existing vertex markers and outlines
-  for (const [, mesh] of nodeAdjustVertexMeshes) {
-    scene.remove(mesh)
+  for (const map of [nodeAdjustVertexMeshes, tangentHandleMeshes]) {
+    for (const mesh of map.values()) scene?.remove(mesh)
+    map.clear()
   }
-  nodeAdjustVertexMeshes.clear()
-  for (const [, line] of nodeAdjustOutlineMeshes) {
-    scene.remove(line)
-    line.geometry.dispose()
-  }
-  nodeAdjustOutlineMeshes.clear()
-
-  if (editorStore.activeTool !== 'NODE_ADJUST') return
-
-  // Show vertex markers and outlines for all nodes that have polygon vertices
-  for (const node of roadStore.nodes.values()) {
-    if (node.polygonVertices.length < 3) continue
-    const isSelected = roadStore.selectedNodeIds.has(node.id)
-    const elev = node.elevation + 0.05
-
-    // Draw polygon outline
-    const outlinePoints = node.polygonVertices.map(
-      (v) => new THREE.Vector3(v.x, elev, v.y),
-    )
-    outlinePoints.push(outlinePoints[0].clone()) // close the loop
-    const outlineGeo = new THREE.BufferGeometry().setFromPoints(outlinePoints)
-    const outlineLine = new THREE.Line(outlineGeo, nodeAdjustOutlineMaterial)
-    outlineLine.userData.nodeId = node.id
-    scene.add(outlineLine)
-    nodeAdjustOutlineMeshes.set(node.id, outlineLine)
-
-    // Draw vertex markers (only for selected node to reduce clutter)
-    if (isSelected) {
-      for (let i = 0; i < node.polygonVertices.length; i++) {
-        const v = node.polygonVertices[i]
-        const mesh = new THREE.Mesh(nodeAdjustVertexGeometry, nodeAdjustVertexMaterial)
-        mesh.position.set(v.x, elev, v.y)
-        mesh.userData.nodeId = node.id
-        mesh.userData.vertexIndex = i
-        scene.add(mesh)
-        nodeAdjustVertexMeshes.set(`${node.id}:${i}`, mesh)
-      }
+  for (const map of [nodeAdjustOutlineMeshes, tangentLineMeshes]) {
+    for (const line of map.values()) {
+      scene?.remove(line)
+      line.geometry.dispose()
     }
+    map.clear()
   }
-
-  // FR2.2: 更新切线手柄可视化
-  updateTangentHandleVisuals()
 }
 
 function clearNodeAdjustState(): void {
-  const scene = sceneRef.value
-  if (scene) {
-    for (const [, mesh] of nodeAdjustVertexMeshes) {
-      scene.remove(mesh)
-    }
-    for (const [, line] of nodeAdjustOutlineMeshes) {
-      scene.remove(line)
-      line.geometry.dispose()
-    }
-    // FR2.2: tangent handles
-    for (const [, mesh] of tangentHandleMeshes) {
-      scene.remove(mesh)
-    }
-    for (const [, line] of tangentLineMeshes) {
-      scene.remove(line)
-      line.geometry.dispose()
-    }
-  }
-  nodeAdjustVertexMeshes.clear()
-  nodeAdjustOutlineMeshes.clear()
-  tangentHandleMeshes.clear()
-  tangentLineMeshes.clear()
-  isDraggingVertex.value = false
-  dragVertexNodeId.value = null
-  dragVertexIndex.value = -1
-  dragVertexStartPos.value = null
-  isDraggingTangent.value = false
-  dragTangentNodeId.value = null
-  dragTangentIndex.value = -1
-  dragTangentStartDir.value = null
-  // Detach Gizmo
+  nodeDraft = null
+  nodeGesture = null
   gizmoControls.detach()
+  gizmoTarget.removeFromParent()
   nodeAdjustStore.deactivateNode()
-  gizmoDragNodeId.value = null
-  gizmoDragStartPos.value = null
+  clearMarkers()
 }
 
-// ============================================================
-// FR2.2 切线手柄可视化与交互
-// ============================================================
-
-/** 更新切线手柄的 3D 可视化 */
-function updateTangentHandleVisuals(): void {
+function updateNodeAdjustVisuals(nodes = roadStore.nodes): void {
   const scene = sceneRef.value
-  if (!scene) return
-
-  // 清除旧的手柄和连线
-  for (const [, mesh] of tangentHandleMeshes) {
-    scene.remove(mesh)
+  clearMarkers()
+  if (!scene || editorStore.activeTool !== 'NODE_ADJUST') return
+  const selected = [...roadStore.selectedNodeIds][0]
+  const active = nodes.get(selected)
+  if (!active) {
+    gizmoControls.detach()
+    gizmoTarget.removeFromParent()
+    nodeAdjustStore.deactivateNode()
+  } else if (!gizmoControls.isDragging() && !nodeGesture) {
+    gizmoTarget.position.set(active.position.x, active.elevation, active.position.y)
+    gizmoTarget.rotation.set(0,0,0)
+    gizmoTarget.scale.set(1,1,1)
+    if (gizmoControls.getAttachedNodeId() !== active.id) {
+      nodeAdjustStore.activateNode(active.id)
+      gizmoTarget.userData.nodeId = active.id
+      scene.add(gizmoTarget)
+      gizmoControls.attach(gizmoTarget)
+    }
   }
-  for (const [, line] of tangentLineMeshes) {
-    scene.remove(line)
-    line.geometry.dispose()
-  }
-  tangentHandleMeshes.clear()
-  tangentLineMeshes.clear()
-
-  // 只为选中节点显示切线手柄
-  const selectedIds = roadStore.selectedNodeIds
-  if (selectedIds.size === 0) return
-
-  for (const nodeId of selectedIds) {
-    const node = roadStore.getNode(nodeId)
-    if (!node || node.polygonVertices.length < 3) continue
-
-    const handles = nodeAdjustStore.getTangentHandles(nodeId)
-    if (handles.length === 0) continue
-
-    for (let i = 0; i < handles.length; i++) {
-      const handle = handles[i]
-      const vertex = node.polygonVertices[i]
-      if (!vertex) continue
-
-      // 手柄端点世界坐标
-      const tipPos = getTangentHandleWorldPosition(node, i)
-
-      // 创建手柄锥体
+  for (const node of nodes.values()) {
+    const surface = roadRenderer.intersectionMeshes.get(node.id)
+    if (!surface || !roadRenderer.layouts.has(node.id)) continue
+    const position = surface.geometry.getAttribute('position')
+    const outline = []
+    for (let i = 1; i < position.count; i++) {
+      outline.push(new THREE.Vector3(position.getX(i), position.getY(i)+.06, position.getZ(i)))
+    }
+    if (!outline.length) continue
+    const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(outline), nodeAdjustOutlineMaterial)
+    scene.add(line)
+    nodeAdjustOutlineMeshes.set(node.id, line)
+    if (node.id !== selected) continue
+    const layout = roadRenderer.layouts.get(node.id)
+    if (!layout || !matchesLayout(node, layout)) continue
+    const handles = junctionHandles(node)
+    for (let i = 2; i < node.polygonVertices.length; i += 3) {
+      const v = node.polygonVertices[i], h = handles[i]
+      const key = node.id+':'+i
+      const vertex = new THREE.Mesh(nodeAdjustVertexGeometry, nodeAdjustVertexMaterial)
+      vertex.position.set(v.x, node.elevation+.1, v.y)
+      vertex.userData = { nodeId: node.id, vertexIndex: i }
+      scene.add(vertex)
+      nodeAdjustVertexMeshes.set(key, vertex)
       const cone = new THREE.Mesh(tangentHandleGeometry, tangentHandleMaterial)
-      cone.position.set(tipPos.x, tipPos.y, tipPos.z)
-      // 让锥体指向切线方向
-      const dir = new THREE.Vector3(handle.direction.x, handle.direction.y, handle.direction.z).normalize()
-      if (dir.length() > 0.01) {
-        cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir)
-      }
-      cone.userData = { nodeId, handleIndex: i, type: 'tangentHandle' }
-      scene.add(cone)
-      tangentHandleMeshes.set(`${nodeId}:${i}`, cone)
-
-      // 创建连线（顶点 → 手柄端点）
-      const lineGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(vertex.x, node.elevation, vertex.y),
-        new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z),
-      ])
-      const line = new THREE.Line(lineGeo, tangentLineMaterial)
-      scene.add(line)
-      tangentLineMeshes.set(`${nodeId}:${i}`, line)
+      const dir = new THREE.Vector3(h.direction.x, h.direction.y, h.direction.z).normalize()
+      cone.position.copy(vertex.position).addScaledVector(dir, h.length || 2)
+      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), dir)
+      cone.userData = { nodeId: node.id, handleIndex: i, type: 'tangentHandle' }
+      const guide = new THREE.Line(new THREE.BufferGeometry().setFromPoints([vertex.position, cone.position]), tangentLineMaterial)
+      scene.add(cone, guide)
+      tangentHandleMeshes.set(key, cone)
+      tangentLineMeshes.set(key, guide)
     }
   }
-}
-
-/** 清除切线手柄视觉对象 */
-function clearTangentHandleVisuals(): void {
-  const scene = sceneRef.value
-  if (scene) {
-    for (const [, mesh] of tangentHandleMeshes) {
-      scene.remove(mesh)
-    }
-    for (const [, line] of tangentLineMeshes) {
-      scene.remove(line)
-      line.geometry.dispose()
-    }
-  }
-  tangentHandleMeshes.clear()
-  tangentLineMeshes.clear()
-}
-
-/** 射线检测切线手柄 */
-function pickTangentHandle(event: MouseEvent): { nodeId: string; handleIndex: number } | null {
-  const camera = cameraRef.value
-  if (!camera || !containerRef.value) return null
-  const rect = containerRef.value.getBoundingClientRect()
-  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
-  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
-  raycaster.setFromCamera(pointer, camera)
-  const meshes = Array.from(tangentHandleMeshes.values())
-  const intersects = raycaster.intersectObjects(meshes, false)
-  if (intersects.length > 0) {
-    const obj = intersects[0].object
-    return {
-      nodeId: obj.userData.nodeId as string,
-      handleIndex: obj.userData.handleIndex as number,
-    }
-  }
-  return null
-}
-
-/** 重建选中节点的 Coons Patch 曲面 */
-async function rebuildIntersectionSurface(nodeId: string): Promise<void> {
-  const node = roadStore.getNode(nodeId)
-  if (!node || node.polygonVertices.length < 3) return
-
-  const handles = nodeAdjustStore.getTangentHandles(nodeId)
-  if (handles.length === 0) return
-
-  // 构造子 Patch 边界曲线
-  const subPatchCurves = buildSubPatchCurves(node)
-  if (subPatchCurves.length === 0) return
-
-  try {
-    const worker = getGeometryWorker()
-    const meshData = await worker.buildCoonsPatchMesh(subPatchCurves, 8, 8)
-
-    // 更新路口曲面 mesh
-    if (roadRenderer) {
-      roadRenderer.updateIntersectionSurface(nodeId, meshData)
-    }
-  } catch (err) {
-    console.error('[FR2.2] Coons Patch rebuild failed:', err)
-    // Fallback: 使用原有 Delaunay 平面
-    roadRenderer.updateIntersectionPolygon(nodeId, node.polygonVertices)
-  }
-}
-
-function pickNodeAdjustVertex(event: MouseEvent): { nodeId: string; vertexIndex: number } | null {
-  const camera = cameraRef.value
-  if (!camera || !containerRef.value) return null
-  const rect = containerRef.value.getBoundingClientRect()
-  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
-  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
-  raycaster.setFromCamera(pointer, camera)
-  const meshes = Array.from(nodeAdjustVertexMeshes.values())
-  const intersects = raycaster.intersectObjects(meshes, false)
-  if (intersects.length > 0) {
-    const obj = intersects[0].object
-    return {
-      nodeId: obj.userData.nodeId as string,
-      vertexIndex: obj.userData.vertexIndex as number,
-    }
-  }
-  return null
 }
 
 function handleNodeAdjust(event: MouseEvent): void {
-  // FR2.2: First try to pick a tangent handle (highest priority)
-  const tangentPick = pickTangentHandle(event)
-  if (tangentPick) {
-    const node = roadStore.getNode(tangentPick.nodeId)
+  const targets = [...nodeAdjustVertexMeshes.values(), ...tangentHandleMeshes.values()]
+  const hit = raycaster.intersectObjects(targets, false)[0]?.object.userData
+  if (hit) {
+    const node = roadStore.getNode(hit.nodeId)
     if (!node) return
-    const handles = nodeAdjustStore.getTangentHandles(tangentPick.nodeId)
-    const handle = handles[tangentPick.handleIndex]
-    if (!handle) return
-    isDraggingTangent.value = true
-    dragTangentNodeId.value = tangentPick.nodeId
-    dragTangentIndex.value = tangentPick.handleIndex
-    dragTangentStartDir.value = { ...handle.direction }
-    dragTangentStartLen.value = handle.length
-    // Highlight active handle
-    const mesh = tangentHandleMeshes.get(`${tangentPick.nodeId}:${tangentPick.handleIndex}`)
-    if (mesh) mesh.material = tangentHandleActiveMaterial
-    cameraControls.state.isDragging = false
-    cameraControls.state.isOrbiting = false
+    // 同一个容器上的 TransformControls 不能同时接管手柄拖动。
+    event.stopImmediatePropagation()
+    nodeGesture = { node, index: hit.handleIndex ?? hit.vertexIndex,
+      kind: hit.handleIndex !== undefined ? 'tangent' : 'vertex', startY: event.clientY }
     return
   }
-
-  // Then try to pick a vertex marker (for boundary dragging)
-  const vertexPick = pickNodeAdjustVertex(event)
-  if (vertexPick) {
-    const node = roadStore.getNode(vertexPick.nodeId)
-    if (!node) return
-    isDraggingVertex.value = true
-    dragVertexNodeId.value = vertexPick.nodeId
-    dragVertexIndex.value = vertexPick.vertexIndex
-    const v = node.polygonVertices[vertexPick.vertexIndex]
-    dragVertexStartPos.value = { x: v.x, y: v.y }
-    // Highlight selected vertex
-    const mesh = nodeAdjustVertexMeshes.get(`${vertexPick.nodeId}:${vertexPick.vertexIndex}`)
-    if (mesh) mesh.material = nodeAdjustSelectedVertexMaterial
-    cameraControls.state.isDragging = false
-    cameraControls.state.isOrbiting = false
-    return
-  }
-
-  // Otherwise, try to pick a node (for selection + Gizmo attach)
+  if (gizmoControls.hasAxis() || gizmoControls.isDragging()) return
   const picked = pickSceneObject(event)
-  if (picked?.nodeId) {
-    roadStore.selectNode(picked.nodeId)
-    updateNodeAdjustVisuals()
-    attachGizmoToNode(picked.nodeId)
+  const id = picked?.nodeId ?? raycaster.intersectObjects([...roadRenderer.intersectionMeshes.values()], false)[0]?.object.userData.nodeId
+  roadStore.clearSelection()
+  if (id) roadStore.selectNode(id)
+}
+
+function previewNode(command: AdjustNodeCommand): void {
+  nodeDraft = command
+  let changes
+  try {
+    changes = command.plan()
+  } catch {
+    // 保持最后一帧合法形状，松开时由同一命令报告原因。
     return
   }
-  // Click on empty space — clear selection and detach Gizmo
-  roadStore.clearSelection()
-  gizmoControls.detach()
-  nodeAdjustStore.deactivateNode()
+  const nodes = new Map([...roadStore.nodes, ...changes.nodes])
+  const segments = new Map([...roadStore.segments, ...changes.segments])
+  renderNetwork(changes.nodes, segments, true)
+  updateNodeAdjustVisuals(nodes)
+}
+
+function previewGesture(event: MouseEvent, world: Point2D): void {
+  if (!nodeGesture) return
+  const { node, kind, index, startY } = nodeGesture
+  if (kind === 'move') {
+    previewNode(new MoveNodeCommand(node.id, { ...node.position, z: node.elevation }, { ...world, z: node.elevation }))
+  } else if (kind === 'vertex') {
+    previewNode(new AdjustNodeCommand(node.id, { kind, index, point: world }))
+  } else {
+    const vertex = node.polygonVertices[index]
+    const handle = junctionHandles(node)[index]
+    const dy = (startY-event.clientY)*.03
+    const d = handle.length || 2
+    const direction = event.shiftKey
+      ? { x: handle.direction.x*d, y: handle.direction.y*d+dy, z: handle.direction.z*d }
+      : { x: world.x-vertex.x, y: handle.direction.y*d, z: world.y-vertex.y }
+    previewNode(new AdjustNodeCommand(node.id, { kind, index, direction, length: Math.hypot(direction.x, direction.y, direction.z) }))
+  }
+}
+
+gizmoControls.setOnTransform((id, target) => {
+  const node = roadStore.getNode(id)
+  if (!node || !gizmoControls.isDragging()) return
+  const p = target.position
+  if (nodeAdjustStore.gizmoMode === 'TRANSLATE') {
+    previewNode(new MoveNodeCommand(id, { ...node.position, z: node.elevation }, { x: p.x, y: p.z, z: p.y }))
+  } else {
+    const x = new THREE.Vector3(1,0,0).applyQuaternion(target.quaternion)
+    previewNode(new AdjustNodeCommand(id, { kind: 'transform', radians: Math.atan2(x.z,x.x), sx: target.scale.x, sy: target.scale.z }))
+  }
+})
+
+function cancelNodeGesture(): void {
+  if (!nodeGesture && !nodeDraft && !gizmoControls.isDragging()) return
+  nodeDraft = null
+  nodeGesture = null
+  if (gizmoControls.isDragging()) gizmoControls.detach()
+  syncRendererWithStore()
   updateNodeAdjustVisuals()
 }
 
-/** Commit Gizmo drag — restore start pos then execute MoveNodeCommand */
 function commitGizmoDrag(): void {
-  const nodeId = gizmoDragNodeId.value
-  const startPos = gizmoDragStartPos.value
-  if (!nodeId || !startPos) return
-  const node = roadStore.getNode(nodeId)
-  if (!node) return
-  const curPos = node.position
-  if (curPos.x === startPos.x && curPos.y === startPos.y) return
-
-  // Restore-then-execute pattern (same as MoveNodeCommand drag)
-  const from3d = { x: startPos.x, y: startPos.y, z: node.elevation }
-  const to3d = { x: curPos.x, y: curPos.y, z: node.elevation }
-  roadStore.updateNode(nodeId, { position: startPos })
-  const sessionId = editorStore.historySessionId
-  if (sessionId !== null) {
-    void historyStack.execute(new MoveNodeCommand(nodeId, from3d, to3d), sessionId).catch(() => {})
-  }
-  // Reset tracking state for next drag
-  gizmoDragStartPos.value = { x: curPos.x, y: curPos.y }
-}
-
-/** Attach Gizmo to a node's marker mesh for 3D transform */
-function attachGizmoToNode(nodeId: string): void {
-  const node = roadStore.getNode(nodeId)
-  if (!node) return
-  const marker = roadRenderer.nodeMarkers.get(nodeId)
-  if (!marker) return
-  nodeAdjustStore.activateNode(nodeId)
-  gizmoControls.init()
-  // Track start position for command commit
-  gizmoDragNodeId.value = nodeId
-  gizmoDragStartPos.value = { x: node.position.x, y: node.position.y }
-  gizmoControls.setOnTransform((objectId, newPosition) => {
-    // Real-time update during Gizmo drag
-    roadStore.updateNode(objectId, { position: { x: newPosition.x, y: newPosition.z } })
-    rebuildSegmentsForNode(objectId)
+  const command = nodeDraft
+  nodeDraft = null
+  nodeGesture = null
+  if (!command) return
+  const session = editorStore.historySessionId
+  if (session === null) return
+  void executeHistoryCommand(command, session).catch(err => {
+    syncRendererWithStore()
+    updateNodeAdjustVisuals()
+    editorStore.showNotification({ type: 'warning', message: err instanceof Error ? err.message : '无法调整节点', durationMs: 2500 })
   })
-  gizmoControls.attach(marker)
-}
-
-function updateNodeAdjustOutline(nodeId: string, node: RoadNode): void {
-  const scene = sceneRef.value
-  if (!scene) return
-  const existingLine = nodeAdjustOutlineMeshes.get(nodeId)
-  if (existingLine) {
-    scene.remove(existingLine)
-    existingLine.geometry.dispose()
-  }
-  const elev = node.elevation + 0.05
-  const outlinePoints = node.polygonVertices.map(
-    (v) => new THREE.Vector3(v.x, elev, v.y),
-  )
-  outlinePoints.push(outlinePoints[0].clone())
-  const outlineGeo = new THREE.BufferGeometry().setFromPoints(outlinePoints)
-  const outlineLine = new THREE.Line(outlineGeo, nodeAdjustOutlineMaterial)
-  outlineLine.userData.nodeId = nodeId
-  scene.add(outlineLine)
-  nodeAdjustOutlineMeshes.set(nodeId, outlineLine)
 }
 
 function clearPreview(): void {
@@ -2036,6 +1825,7 @@ function onWheel(event: WheelEvent): void {
 
 /** 鼠标离开视口 / 窗口失焦：取消未确认段，不退出工具 */
 function onPointerLeave(event: Event): void {
+  cancelNodeGesture()
   cancelDeleteGesture()
   cancelCurveEdit()
   rightClickStart = null
@@ -2067,77 +1857,9 @@ function onPointerMove(event: MouseEvent): void {
     previewCurveEdit(world)
     return
   }
-  if (isDragging.value && dragNodeId.value) {
-    roadStore.updateNode(dragNodeId.value, { position: { x: world.x, y: world.y } })
-    rebuildSegmentsForNode(dragNodeId.value)
-    return
-  }
-  // Node adjust vertex drag — update vertex position in real time
-  if (isDraggingVertex.value && dragVertexNodeId.value && dragVertexIndex.value >= 0) {
-    const node = roadStore.getNode(dragVertexNodeId.value)
-    if (!node) return
-    const updatedVertices = node.polygonVertices.map((v, i) =>
-      i === dragVertexIndex.value ? { x: world.x, y: world.y } : v,
-    )
-    roadStore.updateNode(dragVertexNodeId.value, { polygonVertices: updatedVertices })
-    // Update vertex marker position
-    const mesh = nodeAdjustVertexMeshes.get(`${dragVertexNodeId.value}:${dragVertexIndex.value}`)
-    if (mesh) mesh.position.set(world.x, node.elevation + 0.05, world.y)
-    // Update outline
-    const node2 = roadStore.getNode(dragVertexNodeId.value)
-    if (node2) updateNodeAdjustOutline(dragVertexNodeId.value, node2)
-    // Update intersection polygon mesh
-    roadRenderer.updateIntersectionPolygon(dragVertexNodeId.value, updatedVertices)
-    return
-  }
-  // FR2.2: Tangent handle drag — update handle position in real time (preview only, no Worker)
-  if (isDraggingTangent.value && dragTangentNodeId.value && dragTangentIndex.value >= 0) {
-    const node = roadStore.getNode(dragTangentNodeId.value)
-    if (!node) return
-    const vertex = node.polygonVertices[dragTangentIndex.value]
-    if (!vertex) return
-
-    // Calculate new direction from vertex to mouse world position
-    const dx = world.x - vertex.x
-    const dz = world.y - vertex.y
-    const horizontalLen = Math.sqrt(dx * dx + dz * dz)
-    if (horizontalLen < 0.01) return
-
-    // Direction is normalized horizontal vector + vertical component
-    const newDir = { x: dx / horizontalLen, y: 0, z: dz / horizontalLen }
-    const newLen = Math.max(0.5, horizontalLen) // min length 0.5m
-
-    // Update store (in-memory only, no Worker recalc during drag)
-    nodeAdjustStore.setTangentDirection(dragTangentNodeId.value, dragTangentIndex.value, newDir, newLen)
-
-    // Update handle mesh position
-    const tipPos = getTangentHandleWorldPosition(node, dragTangentIndex.value)
-    const handleMesh = tangentHandleMeshes.get(`${dragTangentNodeId.value}:${dragTangentIndex.value}`)
-    if (handleMesh) {
-      handleMesh.position.set(tipPos.x, tipPos.y, tipPos.z)
-      const dir3 = new THREE.Vector3(newDir.x, newDir.y, newDir.z).normalize()
-      if (dir3.length() > 0.01) {
-        handleMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir3)
-      }
-    }
-
-    // Update line from vertex to handle
-    const lineKey = `${dragTangentNodeId.value}:${dragTangentIndex.value}`
-    const oldLine = tangentLineMeshes.get(lineKey)
-    if (oldLine) {
-      const scene = sceneRef.value
-      if (scene) {
-        scene.remove(oldLine)
-        oldLine.geometry.dispose()
-        const lineGeo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(vertex.x, node.elevation, vertex.y),
-          new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z),
-        ])
-        const newLine = new THREE.Line(lineGeo, tangentLineMaterial)
-        scene.add(newLine)
-        tangentLineMeshes.set(lineKey, newLine)
-      }
-    }
+  if (nodeGesture) {
+    if (event.buttons & 1) previewGesture(event, world)
+    else cancelNodeGesture()
     return
   }
   if (editorStore.activeTool === 'ROAD_DRAW') {
@@ -2184,49 +1906,13 @@ function handleRoadEdit(event: MouseEvent): void {
     roadStore.clearSelection()
     return
   }
+  roadStore.clearSelection()
   roadStore.selectNode(picked.nodeId)
   const node = roadStore.getNode(picked.nodeId)
   if (!node) return
-  isDragging.value = true
-  dragNodeId.value = picked.nodeId
-  dragStartNodePos.value = { x: node.position.x, y: node.position.y }
+  nodeGesture = { node, kind: 'move', index: -1, startY: event.clientY }
   cameraControls.state.isDragging = false
   cameraControls.state.isOrbiting = false
-}
-
-function rebuildSegmentsForNode(nodeId: string): void {
-  const node = roadStore.getNode(nodeId)
-  if (!node) return
-  const scene = sceneRef.value
-  if (!scene) return
-  const marker = roadRenderer.nodeMarkers.get(nodeId)
-  if (marker) {
-    marker.position.set(node.position.x, node.elevation + 0.1, node.position.y)
-  }
-  for (const segId of node.connectedSegmentIds) {
-    const seg = roadStore.getSegment(segId)
-    if (!seg) continue
-    if (seg.isCurved && seg.controlPoint) {
-      const startNode = roadStore.getNode(seg.startNodeId)
-      const endNode = roadStore.getNode(seg.endNodeId)
-      if (startNode && endNode) {
-        const newCenterLine = rebuildCurvedCenterLine(seg, startNode.position, endNode.position)
-        roadStore.updateSegment(segId, { centerLine: newCenterLine, length: approximateCurveLength(newCenterLine), meshData: undefined })
-        const updated = roadStore.getSegment(segId)
-        if (updated) {
-          roadRenderer.removeSegment(segId)
-          roadRenderer.addSegment(updated)
-        }
-        continue
-      }
-    }
-    roadRenderer.removeSegment(segId)
-    roadRenderer.addSegment(seg)
-  }
-  // Recalculate intersection boundary after segments changed
-  recalculateBoundaryForNode(nodeId)
-  // Update angle annotations for this node (e.g. during drag)
-  updateAngleAnnotations()
 }
 
 function onPointerUp(event: MouseEvent): void {
@@ -2274,110 +1960,7 @@ function onPointerUp(event: MouseEvent): void {
     if (targets.segmentIds.length || targets.nodeIds.length) emit('request-delete', targets)
     return
   }
-  // Node adjust vertex drag commit
-  if (isDraggingVertex.value) {
-    const nodeId = dragVertexNodeId.value
-    const vertexIdx = dragVertexIndex.value
-    const fromPos = dragVertexStartPos.value
-    if (nodeId && vertexIdx >= 0 && fromPos) {
-      const node = roadStore.getNode(nodeId)
-      if (node) {
-        const curVertex = node.polygonVertices[vertexIdx]
-        if (curVertex && (curVertex.x !== fromPos.x || curVertex.y !== fromPos.y)) {
-          // Restore original position, then execute command (same pattern as MoveNodeCommand)
-          const oldVertices = node.polygonVertices.map((v, i) =>
-            i === vertexIdx ? { x: fromPos.x, y: fromPos.y } : { ...v },
-          )
-          roadStore.updateNode(nodeId, { polygonVertices: oldVertices })
-          const sessionId = editorStore.historySessionId
-          if (sessionId !== null) {
-            void historyStack.execute(
-              new MoveVertexCommand(nodeId, vertexIdx, fromPos, { x: curVertex.x, y: curVertex.y }),
-              sessionId,
-            ).catch(() => {})
-          }
-        }
-      }
-    }
-    // Reset vertex material
-    if (nodeId && vertexIdx >= 0) {
-      const mesh = nodeAdjustVertexMeshes.get(`${nodeId}:${vertexIdx}`)
-      if (mesh) mesh.material = nodeAdjustVertexMaterial
-    }
-    isDraggingVertex.value = false
-    dragVertexNodeId.value = null
-    dragVertexIndex.value = -1
-    dragVertexStartPos.value = null
-    // Refresh visuals to reflect final state
-    updateNodeAdjustVisuals()
-    return
-  }
-  // FR2.2: Tangent handle drag commit (pointerup → Lazy Evaluation)
-  if (isDraggingTangent.value) {
-    const nodeId = dragTangentNodeId.value
-    const handleIdx = dragTangentIndex.value
-    const startDir = dragTangentStartDir.value
-    const startLen = dragTangentStartLen.value
-    if (nodeId && handleIdx >= 0 && startDir) {
-      const handles = nodeAdjustStore.getTangentHandles(nodeId)
-      const curHandle = handles[handleIdx]
-      if (curHandle) {
-        // Check if direction actually changed
-        const dirChanged =
-          curHandle.direction.x !== startDir.x ||
-          curHandle.direction.y !== startDir.y ||
-          curHandle.direction.z !== startDir.z ||
-          curHandle.length !== startLen
-        if (dirChanged) {
-          // Execute command (will commit to RoadNode + trigger Worker rebuild)
-          const sessionId = editorStore.historySessionId
-          if (sessionId !== null) {
-            void historyStack.execute(
-              new SetTangentDirectionCommand(
-                nodeId,
-                handleIdx,
-                { ...curHandle.direction },
-                curHandle.length,
-              ),
-              sessionId,
-            ).then(() => {
-              // Worker rebuild Coons Patch surface
-              void rebuildIntersectionSurface(nodeId)
-            }).catch(() => {})
-          }
-        }
-      }
-    }
-    // Reset handle material
-    if (nodeId && handleIdx >= 0) {
-      const mesh = tangentHandleMeshes.get(`${nodeId}:${handleIdx}`)
-      if (mesh) mesh.material = tangentHandleMaterial
-    }
-    isDraggingTangent.value = false
-    dragTangentNodeId.value = null
-    dragTangentIndex.value = -1
-    dragTangentStartDir.value = null
-    updateTangentHandleVisuals()
-    return
-  }
-  if (!isDragging.value) return
-  const nodeId = dragNodeId.value
-  const fromPos = dragStartNodePos.value
-  if (nodeId && fromPos) {
-    const node = roadStore.getNode(nodeId)
-    if (node && (node.position.x !== fromPos.x || node.position.y !== fromPos.y)) {
-      const from3d = { x: fromPos.x, y: fromPos.y, z: node.elevation }
-      const to3d = { x: node.position.x, y: node.position.y, z: node.elevation }
-      roadStore.updateNode(nodeId, { position: fromPos })
-      const sessionId = editorStore.historySessionId
-      if (sessionId !== null) {
-        void historyStack.execute(new MoveNodeCommand(nodeId, from3d, to3d), sessionId).catch(() => {})
-      }
-    }
-  }
-  isDragging.value = false
-  dragNodeId.value = null
-  dragStartNodePos.value = null
+  if (nodeGesture) commitGizmoDrag()
 }
 
 function cancelDeleteGesture(): void {
@@ -2824,25 +2407,39 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
   else if (editorStore.activeTool === 'MEASURE') await handleMeasure(event, sessionId)
 }
 
-function syncRendererWithStore(): void {
-  for (const id of Array.from(roadRenderer.segmentMeshes.keys())) {
-    if (!roadStore.segments.has(id)) roadRenderer.removeSegment(id)
+function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadSegment>, preview = false): void {
+  const layouts = roadRenderer.layouts
+  if (!preview) {
+    layouts.clear()
+    for (const id of roadRenderer.segmentMeshes.keys()) if (!segments.has(id)) roadRenderer.removeSegment(id)
+    for (const id of roadRenderer.nodeMarkers.keys()) if (!nodes.has(id)) roadRenderer.removeNode(id)
+    for (const id of roadRenderer.intersectionMeshes.keys()) {
+      if (!nodes.has(id)) roadRenderer.updateIntersectionPolygon(id, [])
+    }
   }
-  for (const id of Array.from(roadRenderer.nodeMarkers.keys())) {
-    if (!roadStore.nodes.has(id)) roadRenderer.removeNode(id)
-  }
-  for (const seg of roadStore.segments.values()) roadRenderer.addSegment(seg)
-  for (const node of roadStore.nodes.values()) roadRenderer.addNode(node)
-  // 路口铺面与 store 的 polygonVertices 对齐：撤销/删除后节点可能已不存在或边界为空
-  for (const id of Array.from(roadRenderer.intersectionMeshes.keys())) {
-    const node = roadStore.nodes.get(id)
-    if (!node || node.polygonVertices.length < 3) roadRenderer.updateIntersectionPolygon(id, [])
-  }
-  for (const node of roadStore.nodes.values()) {
-    if (node.polygonVertices.length >= 3) {
+  const adjacent = new Set<string>()
+  for (const node of nodes.values()) {
+    if (preview) for (const id of node.connectedSegmentIds) adjacent.add(id)
+    roadRenderer.addNode(node)
+    layouts.delete(node.id)
+    const layout = junctionLayout(node, segments)
+    const surface = layout && junctionSurface(node, layout)
+    if (layout && surface) {
+      layouts.set(node.id, layout)
+      roadRenderer.updateIntersectionSurface(node.id, surface)
+    } else {
       roadRenderer.updateIntersectionPolygon(node.id, node.polygonVertices, node.elevation)
     }
   }
+  if (preview) {
+    for (const id of adjacent) roadRenderer.addSegment(segments.get(id)!)
+  } else {
+    for (const seg of segments.values()) roadRenderer.addSegment(seg)
+  }
+}
+
+function syncRendererWithStore(): void {
+  renderNetwork(roadStore.nodes, roadStore.segments)
   updateTrafficLightRender()
   decalRenderer.syncAllDecals()
 }
@@ -2886,8 +2483,9 @@ async function onMeshRebuildNeeded(): Promise<void> {
 
 function onContextMenu(event: MouseEvent): void {
   event.preventDefault()
+  cancelNodeGesture()
   cancelCurveEdit()
-  if (editorStore.activeTool === 'ROAD_DRAW') return
+  if (editorStore.activeTool === 'ROAD_DRAW' || editorStore.activeTool === 'NODE_ADJUST') return
   roadStore.cancelDrawing()
   curveEnd.value = null
   clearPreview()
@@ -2940,6 +2538,7 @@ function cancelOrExitDrawing(): void {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (isEditableTarget(event)) return
+  if ((event.ctrlKey || event.metaKey) && ['z','y'].includes(event.key.toLowerCase())) cancelNodeGesture()
   if (event.key === 'Shift') {
     shiftHeld.value = true
     return
@@ -2962,30 +2561,7 @@ function onKeyDown(event: KeyboardEvent): void {
       cancelOrExitDrawing()
       return
     }
-    if (isDragging.value && dragNodeId.value && dragStartNodePos.value) {
-      roadStore.updateNode(dragNodeId.value, { position: dragStartNodePos.value })
-      rebuildSegmentsForNode(dragNodeId.value)
-      isDragging.value = false
-      dragNodeId.value = null
-      dragStartNodePos.value = null
-    }
-    if (isDraggingVertex.value && dragVertexNodeId.value && dragVertexIndex.value >= 0 && dragVertexStartPos.value) {
-      // Restore vertex to original position
-      const node = roadStore.getNode(dragVertexNodeId.value)
-      const startPos = dragVertexStartPos.value
-      if (node && startPos) {
-        const restored = node.polygonVertices.map((v, i) =>
-          i === dragVertexIndex.value ? { ...startPos } : v,
-        )
-        roadStore.updateNode(dragVertexNodeId.value, { polygonVertices: restored })
-        roadRenderer.updateIntersectionPolygon(dragVertexNodeId.value, restored)
-      }
-      isDraggingVertex.value = false
-      dragVertexNodeId.value = null
-      dragVertexIndex.value = -1
-      dragVertexStartPos.value = null
-      updateNodeAdjustVisuals()
-    }
+    cancelNodeGesture()
     roadStore.cancelDrawing()
     curveEnd.value = null
     clearPreview()
@@ -3070,7 +2646,7 @@ function onKeyDown(event: KeyboardEvent): void {
     emit('request-delete', {
       segmentIds: [...roadStore.selectedSegmentIds], nodeIds: [...roadStore.selectedNodeIds],
     })
-  } else if (editorStore.activeTool === 'NODE_ADJUST' && !event.ctrlKey && !event.metaKey && !event.altKey && !isEditableTarget(event)) {
+  } else if (editorStore.activeTool === 'NODE_ADJUST' && ['w','e','r'].includes(event.key.toLowerCase()) && !event.ctrlKey && !event.metaKey && !event.altKey && !isEditableTarget(event)) {
     // W/E/R Gizmo mode shortcuts (only in NODE_ADJUST tool)
     const gizmoKey = event.key.toLowerCase()
     if (gizmoKey === 'w') {
@@ -3178,6 +2754,7 @@ watch(
 
 watch(() => editorStore.showGrid, visible => groundGrid.setVisible(visible))
 watch(() => editorStore.activeTool, cancelDeleteGesture)
+watch([() => editorStore.activeTool, () => nodeAdjustStore.gizmoMode], cancelNodeGesture)
 watch(() => props.deletionPreview, ids => roadRenderer.highlightSegments(new Set(ids)))
 watch(() => roadStore.drawingContext.mode, clearDrawInteraction)
 watch(
@@ -3285,7 +2862,7 @@ onMounted(() => {
   containerRef.value?.addEventListener('pointerup', onPointerUp)
   containerRef.value?.addEventListener('contextmenu', onContextMenu)
   containerRef.value?.addEventListener('pointerleave', onPointerLeave)
-  containerRef.value?.addEventListener('pointercancel', cancelDeleteGesture)
+  containerRef.value?.addEventListener('pointercancel', onPointerLeave)
   // 滚轮调整高程：捕获阶段拦截，避免相机缩放抢先处理
   containerRef.value?.addEventListener('wheel', onWheel, { capture: true, passive: false })
   window.addEventListener('keydown', onKeyDown)
@@ -3373,7 +2950,7 @@ onBeforeUnmount(() => {
   containerRef.value?.removeEventListener('pointerup', onPointerUp)
   containerRef.value?.removeEventListener('contextmenu', onContextMenu)
   containerRef.value?.removeEventListener('pointerleave', onPointerLeave)
-  containerRef.value?.removeEventListener('pointercancel', cancelDeleteGesture)
+  containerRef.value?.removeEventListener('pointercancel', onPointerLeave)
   containerRef.value?.removeEventListener('wheel', onWheel, { capture: true })
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
@@ -3419,12 +2996,10 @@ onBeforeUnmount(() => {
   laneConnectorMaterial.dispose()
   nodeAdjustVertexGeometry.dispose()
   nodeAdjustVertexMaterial.dispose()
-  nodeAdjustSelectedVertexMaterial.dispose()
   nodeAdjustOutlineMaterial.dispose()
   // FR2.2: tangent handle resources
   tangentHandleGeometry.dispose()
   tangentHandleMaterial.dispose()
-  tangentHandleActiveMaterial.dispose()
   tangentLineMaterial.dispose()
   vehicleRenderer.dispose()
   decalRenderer.dispose()

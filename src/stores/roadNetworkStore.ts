@@ -101,6 +101,16 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     storeEventBus.emit('road-network:topology-changed', { version: topologyVersion.value })
   }
 
+  function applyNodeChanges(changes: Pick<RoadNetwork, 'nodes' | 'segments'>): void {
+    const moved = [...changes.nodes].filter(([id, n]) => nodes.value.get(id)?.position !== n.position)
+    for (const [id, segment] of changes.segments) segments.value.set(id, segment)
+    for (const [id, node] of changes.nodes) nodes.value.set(id, node)
+    topologyVersion.value++
+    for (const [nodeId] of moved) storeEventBus.emit('road-network:node-moved', { nodeId })
+    for (const nodeId of changes.nodes.keys()) storeEventBus.emit('road-network:node-changed', { nodeId })
+    storeEventBus.emit('road-network:topology-changed', { version: topologyVersion.value })
+  }
+
   function removeNode(id: string): void {
     nodes.value.delete(id)
     topologyVersion.value++
@@ -239,7 +249,7 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     segment: RoadSegment,
     nextLanes: Lane[],
     arrows: LaneArrow[],
-    boundaries: Map<string, Point2D[]>,
+    boundaries: Map<string, RoadNode>,
     positions: { lanes: number[]; arrows: number[] },
   ): void {
     const segmentId = segment.id
@@ -251,7 +261,7 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     segments.value.set(segmentId, segment)
     lanes.value = new Map(insertAtPositions(otherLanes, nextLanes, positions.lanes).map(l => [l.id, l]))
     laneArrows.value = new Map(insertAtPositions(otherArrows, arrows, positions.arrows).map(a => [laneArrowKey(a), a]))
-    for (const [id, vertices] of boundaries) updateNodeBoundary(id, vertices)
+    for (const [id, node] of boundaries) nodes.value.set(id, node)
     topologyVersion.value++
     storeEventBus.emit('road-network:segment-upgraded', { segmentId, oldProfile })
     storeEventBus.emit('road-network:profile-changed', { segmentId, oldProfile, newProfile: segment.profile })
@@ -443,7 +453,7 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     nodes, segments, lanes, laneArrows, halfEdges,
     drawingContext, selectedNodeIds, selectedSegmentIds, hoveredSegmentId, topologyVersion,
     nodeCount, segmentCount, isDrawing,
-    addNode, updateNode, updateNodeBoundary, removeNode, getNode,
+    addNode, updateNode, applyNodeChanges, updateNodeBoundary, removeNode, getNode,
     addSegment, updateSegment, removeSegment, getSegment,
     addLane, removeLane, removeHalfEdge, getLanesBySegment, getSegmentLaneIds,
     rebuildSegmentLanes, rebuildSegmentMeshData, replaceSegmentProfile, createParallelSegmentDraft,

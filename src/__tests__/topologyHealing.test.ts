@@ -1,3 +1,4 @@
+import { junctionLayout, junctionHandles, junctionSurface } from '@/services/junctionGeometry'
 import { describe, it, expect } from 'vitest'
 import {
   healOnSegmentAdd,
@@ -441,7 +442,32 @@ function polygonArea(polygon: { x: number; y: number }[]): number {
 }
 
 describe('recalculateBoundary', () => {
-  it('unions only local junction arms instead of full-length ribbons', () => {
+  it('G03 samples a 2m circular fillet and preserves both grade seams when tilting its tangent', () => {
+    const n = makeNode('j',{x:0,y:0},['a','b'])
+    const a = makeSegment('a','j','east',n.position,{x:100,y:0},0,4)
+    const b = makeSegment('b','north','j',{x:0,y:100},n.position,2,0)
+    const layout = junctionLayout(n,new Map([[a.id,a],[b.id,b]]))!
+    n.polygonVertices = layout.vertices
+    n.tangentHandles = junctionHandles(n)
+    const h = n.tangentHandles[2]
+    h.length = 2
+    const mesh = junctionSurface(n,layout)!
+    // Width 7, tangent points at (5.5,3.5) and (3.5,5.5).
+    for (let i = 3; i <= 15; i++) {
+      const [x,y,z] = mesh.positions.slice(3*i,3*i+3)
+      expect(Math.hypot(x-5.5,z-5.5)).toBeCloseTo(2,5)
+      expect(y).toBe(0)
+    }
+    h.direction = { x:-.5, y:Math.SQRT1_2, z:.5 }
+    const tilted = junctionSurface(n,layout)!
+    expect(tilted.positions).not.toEqual(mesh.positions)
+    for (const i of [1,2,16,17]) {
+      expect(tilted.positions[i*3+1]).toBeCloseTo(i<3 ? .26 : .13,5)
+      expect(tilted.positions.slice(i*3,i*3+3)).toEqual(mesh.positions.slice(i*3,i*3+3))
+    }
+  })
+
+  it('keeps the pavement local instead of extending over full-length roads', () => {
     const halfWidth = 3.5
     const junction = makeNode('j', { x: 50, y: 50 }, ['s1', 's2'])
     const n1 = makeNode('n1', { x: 100, y: 50 })
@@ -454,7 +480,7 @@ describe('recalculateBoundary', () => {
     const polygon = recalculateBoundary('j', nodes, segments)
     expect(polygon.length).toBeGreaterThanOrEqual(3)
 
-    // 两条 4.5×7 的局部臂并集 ≈ 50.75 m²；整段 ribbon 会是 2×50×7=700 m²
+    // 两个切口均距节点 6.5 m，整段铺面会是 2×50×7=700 m²
     const area = polygonArea(polygon)
     expect(area).toBeGreaterThan(40)
     expect(area).toBeLessThan(120)

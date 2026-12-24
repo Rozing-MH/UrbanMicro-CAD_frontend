@@ -164,6 +164,16 @@
           <span>{{ selectedNode.connectedSegmentIds.length }} 条</span>
         </div>
 
+        <template v-if="selectedNode.connectedSegmentIds.length > 1">
+          <h4 class="sub-title">路口形状</h4>
+          <div class="prop-row">
+            <label for="corner-radius">圆角半径 (m)</label>
+            <input id="corner-radius" type="number" min="0" max="50" step="0.5"
+              :value="cornerRadius" placeholder="多值" @change="setRadius" />
+          </div>
+          <p class="corner-tip">统一设置会重置切线方向。空间不足时缩小圆角。按 N 可逐角调整。</p>
+          <button type="button" @click="executePanelCommand(new AdjustNodeCommand(selectedNode.id, { kind: 'reset' }))">重置路口形状</button>
+        </template>
         <h4 class="sub-title">转向限制</h4>
         <ul v-if="nodeTurnRestrictions.length" class="connector-list">
           <li v-for="tr in nodeTurnRestrictions" :key="`${tr.fromSegmentId}:${tr.toSegmentId}:${tr.restriction}`" class="connector-row">
@@ -325,6 +335,7 @@ import {
   SetNodeControlModeCommand,
   SetTurnRestrictionCommand,
   UpdateNodeCommand,
+  AdjustNodeCommand,
   UpdateSegmentCommand,
   UpgradeSegmentCommand,
 } from '@/commands/roadCommands'
@@ -361,6 +372,12 @@ const selectedNode = computed(() => {
   const id = Array.from(road.selectedNodeIds)[0]
   if (!id) return null
   return road.nodes.get(id) ?? null
+})
+
+const cornerRadius = computed(() => {
+  const corners = selectedNode.value?.tangentHandles?.filter((_,i) => i%3 === 2)
+  if (!corners?.length) return '0'
+  return corners.every(h => h.length === corners[0].length) ? String(+corners[0].length.toFixed(3)) : ''
 })
 
 const selectedLight = computed(() => {
@@ -664,6 +681,13 @@ function onNodeElevationChange(ev: Event): void {
   void executePanelCommand(new UpdateNodeCommand(selectedNode.value.id, { elevation }))
 }
 
+async function setRadius(event: Event) {
+  if (!selectedNode.value) return
+  const input = event.target as HTMLInputElement
+  await executePanelCommand(new AdjustNodeCommand(selectedNode.value.id, { kind: 'radius', radius: input.valueAsNumber }))
+  input.value = cornerRadius.value
+}
+
 function onControlModeChange(ev: Event): void {
   if (!selectedNode.value) return
   const controlMode = (ev.target as HTMLSelectElement).value as 'NONE' | 'YIELD' | 'TRAFFIC_LIGHT' | 'ROUNDABOUT'
@@ -852,4 +876,5 @@ function onRunValidation(): void {
   color: #d8dde6;
   font-family: ui-monospace, Menlo, Consolas, monospace;
 }
+.corner-tip { margin: 4px 0 8px; font-size: 12px; line-height: 1.5; opacity: .8; }
 </style>
