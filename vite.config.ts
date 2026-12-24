@@ -37,6 +37,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    include: ['three/examples/jsm/loaders/GLTFLoader.js'],
     exclude: ['comlink'],
   },
 })

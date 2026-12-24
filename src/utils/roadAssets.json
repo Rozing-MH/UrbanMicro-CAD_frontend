@@ -1,0 +1,7 @@
+{
+  "pier": {
+    "model": "models/pier.gltf",
+    "spacing": 30,
+    "diameter": 1.8
+  }
+}

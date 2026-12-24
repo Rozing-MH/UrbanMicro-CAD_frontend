@@ -1,3 +1,5 @@
+import { useRoadFurniture } from './useRoadFurniture'
+import { guideLines, stopLine } from '@/utils/junctionMarkings'
 import { clippedSections, type JunctionLayout } from '@/services/junctionGeometry'
 import * as THREE from 'three'
 import { type Ref } from 'vue'
@@ -16,6 +18,7 @@ const MARKING_Y_OFFSET = 0.03
 const JUNCTION_Y_OFFSET = 0.04
 
 export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
+  const furniture = useRoadFurniture()
   const layouts = new Map<string, JunctionLayout>()
   const getSections = (seg: RoadSegment) => clippedSections(seg, layouts)
   const segmentMeshes: Map<string, THREE.Mesh> = new Map()
@@ -90,11 +93,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     polygonOffsetUnits: -1,
   })
 
-  const intersectionMaterial = new THREE.MeshStandardMaterial({
-    color: 0x3a3a3a,
-    roughness: 0.85,
-    metalness: 0.1,
-  })
+  const intersectionMaterial = roadMaterial
 
   const nodeMaterial = new THREE.MeshStandardMaterial({
     color: 0xffeb3b,
@@ -120,31 +119,16 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     return meshDataToGeometry(triangulateRibbon(sections, (seg.profile?.totalWidth ?? 8) / 2))
   }
 
-  function polylineLength(centerLine: Point2D[]): number {
-    let total = 0
-    for (let i = 1; i < centerLine.length; i++) {
-      total += Math.hypot(centerLine[i].x - centerLine[i - 1].x, centerLine[i].y - centerLine[i - 1].y)
+  // 使用同一世界坐标投影，裁切、改变段长和重建路口均不会重置纹理相位。
+  function applyUvTiling(geo: THREE.BufferGeometry): void {
+    const p = geo.getAttribute('position')
+    if (!p) return
+    const uv = new Float32Array(p.count*2)
+    for (let i=0; i<p.count; i++) {
+      uv[2*i] = p.getX(i)/ASPHALT_TILE_METERS
+      uv[2*i+1] = p.getZ(i)/ASPHALT_TILE_METERS
     }
-    return total
-  }
-
-  /** 按世界尺寸计算 UV 平铺次数，保证沥青颗粒大小与路段长短无关 */
-  function applyUvTiling(seg: RoadSegment, geo: THREE.BufferGeometry): void {
-    const uv = geo.getAttribute('uv')
-    if (!uv) return
-    const width = seg.profile?.totalWidth ?? 8
-    // centerLine 可能尚未填充（如仅更新 meshData 的重建路径），缺失时按 1 次平铺处理
-    const length = seg.length > 0
-      ? seg.length
-      : (seg.centerLine && seg.centerLine.length >= 2 ? polylineLength(seg.centerLine) : 0)
-    const uRepeat = Math.max(1, width / ASPHALT_TILE_METERS)
-    const vRepeat = Math.max(1, length / ASPHALT_TILE_METERS)
-    const scaled = new Float32Array(uv.count * 2)
-    for (let i = 0; i < uv.count; i++) {
-      scaled[i * 2] = uv.getX(i) * uRepeat
-      scaled[i * 2 + 1] = uv.getY(i) * vRepeat
-    }
-    geo.setAttribute('uv', new THREE.BufferAttribute(scaled, 2))
+    geo.setAttribute('uv',new THREE.BufferAttribute(uv,2))
   }
 
   function removeMarkings(segmentId: string): void {
@@ -172,7 +156,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     if (meshes.length > 0) segmentMarkings.set(seg.id, meshes)
   }
 
-  function addSegment(seg: RoadSegment): void {
+  function addSegment(seg: RoadSegment, roads: Map<string,RoadSegment>): void {
     if (!scene.value) return
 
     // 先构建新 geometry，成功后再拆除旧 mesh，避免构建失败时留下无渲染的空洞
@@ -182,7 +166,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     const sections = getSections(seg)
     const geo = sections ? meshDataToGeometry(triangulateRibbon(sections, (seg.profile?.totalWidth ?? 8)/2))
       : hasValidMeshData ? meshDataToGeometry(seg.meshData!) : fallbackSegmentGeometry(seg)
-    applyUvTiling(seg, geo)
+    applyUvTiling(geo)
 
     const existing = segmentMeshes.get(seg.id)
     if (existing) {
@@ -196,11 +180,18 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     mesh.userData.segmentId = seg.id
     scene.value.add(mesh)
     segmentMeshes.set(seg.id, mesh)
-    addMarkings(seg, sections)
+    if (!seg.profile?.lanes || !seg.elevation || !seg.centerLine?.length) {
+      furniture.remove(seg.id)
+      return
+    }
+    const samples = sections ?? roadSections(seg.centerLine, seg.elevation)
+    addMarkings(seg, samples)
+    furniture.rebuild(scene.value,seg,samples,roads)
   }
 
   function removeSegment(id: string): void {
     if (!scene.value) return
+    furniture.remove(id)
     removeMarkings(id)
     const mesh = segmentMeshes.get(id)
     if (mesh) {
@@ -269,6 +260,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     const existing = intersectionMeshes.get(nodeId)
     if (existing) {
       scene.value.remove(existing)
+      clearJunctionDetails(existing)
       existing.geometry.dispose()
       intersectionMeshes.delete(nodeId)
     }
@@ -279,6 +271,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     const meshData = triangulatePolygon(polygon, baseElevation + JUNCTION_Y_OFFSET)
     if (meshData.positions.length === 0) return
     const geo = meshDataToGeometry(meshData)
+    applyUvTiling(geo)
     const mesh = new THREE.Mesh(geo, intersectionMaterial)
     mesh.receiveShadow = true
     mesh.userData.nodeId = nodeId
@@ -295,12 +288,14 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     const existing = intersectionMeshes.get(nodeId)
     if (existing) {
       scene.value.remove(existing)
+      clearJunctionDetails(existing)
       existing.geometry.dispose()
       intersectionMeshes.delete(nodeId)
     }
 
     if (meshData.positions.length === 0) return
     const geo = meshDataToGeometry(meshData)
+    applyUvTiling(geo)
     geo.computeVertexNormals()
     const mesh = new THREE.Mesh(geo, intersectionMaterial)
     mesh.receiveShadow = true
@@ -309,6 +304,33 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     mesh.renderOrder = 3
     scene.value.add(mesh)
     intersectionMeshes.set(nodeId, mesh)
+  }
+
+  function clearJunctionDetails(surface: THREE.Mesh) {
+    for (const child of surface.children) {
+      if (child instanceof THREE.Mesh) child.geometry.dispose()
+    }
+    surface.clear()
+  }
+
+  function updateJunctionDetails(node: RoadNode, segments: Map<string,RoadSegment>) {
+    const layout = layouts.get(node.id), surface = intersectionMeshes.get(node.id)
+    if (!layout || !surface) return
+    clearJunctionDetails(surface)
+    const add = (name: string, geometry?: THREE.BufferGeometry) => {
+      if (!geometry) return
+      const mesh = new THREE.Mesh(geometry,markingWhiteMaterial)
+      mesh.name = name
+      mesh.renderOrder = 4
+      surface.add(mesh)
+    }
+    furniture.addCorners(surface,layout,segments)
+    add('guide',guideLines(node,layout,segments))
+    if (node.controlMode !== 'TRAFFIC_LIGHT') return
+    for (const arm of layout.arms) {
+      const seg = segments.get(arm.id)!
+      add('stop',stopLine(seg,getSections(seg)!,arm.start))
+    }
   }
 
   function highlightSegments(ids: ReadonlySet<string>): void {
@@ -383,6 +405,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
 
   function dispose(): void {
     if (!scene.value) return
+    furniture.dispose()
     for (const mesh of segmentMeshes.values()) {
       scene.value.remove(mesh)
       mesh.geometry.dispose()
@@ -395,6 +418,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       mesh.geometry.dispose()
     }
     for (const mesh of intersectionMeshes.values()) {
+      clearJunctionDetails(mesh)
       scene.value.remove(mesh)
       mesh.geometry.dispose()
     }
@@ -424,7 +448,6 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     asphaltTexture.dispose()
     markingWhiteMaterial.dispose()
     markingYellowMaterial.dispose()
-    intersectionMaterial.dispose()
     nodeMaterial.dispose()
     highlightMaterial.dispose()
     previewLineMaterial.dispose()
@@ -440,6 +463,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     highlightSegments,
     updateIntersectionPolygon,
     updateIntersectionSurface,
+    updateJunctionDetails,
     addTrafficLight,
     removeTrafficLight,
     updateTrafficLightLamps,

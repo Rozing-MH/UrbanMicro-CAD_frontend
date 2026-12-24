@@ -1,4 +1,4 @@
-import { junctionLayout } from './junctionGeometry'
+import { junctionLayout, rebaseJunction } from './junctionGeometry'
 import type { Point2D, RoadNode, RoadSegment, RoadNetwork } from '@/types/road-network'
 import { buildRoadPolygon, unionPolygons } from '@/adapters/Clipper2DAdapter'
 import { SLOPE_LIMITS } from '@/types/road-network'
@@ -499,6 +499,14 @@ export function mergeDegenerateNodes(network: RoadNetwork): string[] {
 // 优先使用与相邻路面共边的切口，无法分离切口时沿用局部并集。
 // ============================================================
 
+/** 断面预览与命令共用。只计算候选节点，写入由调用方负责。 */
+export function sectionBoundary(
+  node: RoadNode, nodes: Map<string,RoadNode>, previous: Map<string,RoadSegment>, segments: Map<string,RoadSegment>,
+): RoadNode {
+  const polygonVertices = recalculateBoundary(node.id,nodes,segments)
+  return rebaseJunction(node,{...node,polygonVertices},previous,segments)
+}
+
 export function recalculateBoundary(
   nodeId: string,
   nodes: Map<string, RoadNode>,
@@ -509,6 +517,10 @@ export function recalculateBoundary(
 
   const layout = junctionLayout(node, segments)
   if (layout) return layout.vertices
+  return legacyBoundary(node,segments)
+}
+
+export function legacyBoundary(node: RoadNode, segments: Map<string,RoadSegment>): Point2D[] {
   // 极短或锐角路臂没有互不相交的切口时保留旧铺面。
   const ribbons: Point2D[][] = []
   for (const segId of node.connectedSegmentIds) {

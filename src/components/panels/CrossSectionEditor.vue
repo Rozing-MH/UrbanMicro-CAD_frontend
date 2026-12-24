@@ -101,6 +101,11 @@
         <input type="number" :value="workingSidewalk.rightWidth" min="0" max="5" step="0.5" @change="onSidewalkField('rightWidth', Number(($event.target as HTMLInputElement).value))" />
         <span class="unit">m</span>
       </label>
+      <label class="param-row">
+        <span>路缘石</span>
+        <input type="checkbox" :checked="workingSidewalk.hasCurb"
+          @change="editorStore.updateSidewalk({ hasCurb: ($event.target as HTMLInputElement).checked })" />
+      </label>
     </div>
 
     <div class="save-row">

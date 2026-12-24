@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { shallowRef, onMounted, onBeforeUnmount, type Ref } from 'vue'
+import { shallowRef, onMounted, onUnmounted, type Ref } from 'vue'
 import { CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import { Line2 } from 'three/examples/jsm/lines/Line2.js'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
@@ -98,6 +98,7 @@ export function useThreeRenderer(container: Ref<HTMLElement | null>) {
     resizeObserver?.disconnect()
     const s = state.value
     if (s) {
+      s.scene.traverse(o => { if (o instanceof THREE.DirectionalLight) o.shadow.dispose() })
       s.renderer.dispose()
       container.value?.removeChild(s.renderer.domElement)
       container.value?.removeChild(s.labelRenderer.domElement)
@@ -109,7 +110,8 @@ export function useThreeRenderer(container: Ref<HTMLElement | null>) {
     if (container.value) init()
   })
 
-  onBeforeUnmount(() => {
+  // 视口先在 beforeUnmount 释放场景中的几何、材质及纹理。
+  onUnmounted(() => {
     dispose()
   })
 

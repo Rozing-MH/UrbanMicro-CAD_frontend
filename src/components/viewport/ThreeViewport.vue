@@ -140,7 +140,7 @@ import {
   snapAngle, drawAnchorAngles, smallestJunctionAngle,
   type SnapResult, type GuideLine,
 } from '@/services/snapService'
-import { planSegmentNode, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
+import { legacyBoundary, sectionBoundary, planSegmentNode, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { sameElevation, roadSections } from '@/services/roadElevation'
 import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS } from '@/services/roadTopologyError'
@@ -2129,6 +2129,7 @@ function updateLaneConnectorMeshes(): void {
     line.geometry.dispose()
     laneConnectorMeshes.delete(id)
   }
+  if (editorStore.activeTool !== 'LANE_CONNECTOR') return
   for (const connector of trafficRuleStore.laneConnectors.values()) {
     const fromLane = roadStore.lanes.get(connector.fromLaneId)
     const toLane = roadStore.lanes.get(connector.toLaneId)
@@ -2423,7 +2424,15 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
     roadRenderer.addNode(node)
     layouts.delete(node.id)
     const layout = junctionLayout(node, segments)
-    const surface = layout && junctionSurface(node, layout)
+    let surface = layout && junctionSurface(node, layout)
+    if (!surface && layout && !node.tangentHandles?.length && !matchesLayout(node,layout)) {
+      // 只替换能按旧算法复算的自动边界。保持工程、历史与手工边界不变。
+      const legacy = legacyBoundary(node,segments)
+      if (legacy.length === node.polygonVertices.length &&
+        legacy.every(v => node.polygonVertices.some(p => distance(v,p) < 1e-5))) {
+        surface = junctionSurface({...node,polygonVertices:layout.vertices},layout)
+      }
+    }
     if (layout && surface) {
       layouts.set(node.id, layout)
       roadRenderer.updateIntersectionSurface(node.id, surface)
@@ -2431,10 +2440,11 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
       roadRenderer.updateIntersectionPolygon(node.id, node.polygonVertices, node.elevation)
     }
   }
+  for (const node of nodes.values()) roadRenderer.updateJunctionDetails(node,segments)
   if (preview) {
-    for (const id of adjacent) roadRenderer.addSegment(segments.get(id)!)
+    for (const id of adjacent) roadRenderer.addSegment(segments.get(id)!,segments)
   } else {
-    for (const seg of segments.values()) roadRenderer.addSegment(seg)
+    for (const seg of segments.values()) roadRenderer.addSegment(seg,segments)
   }
 }
 
@@ -2466,17 +2476,19 @@ async function onMeshRebuildNeeded(): Promise<void> {
         seg.profile,
         seg.elevation,
       )
+      if (!sceneRef.value) return
       if (roadStore.getSegment(seg.id) !== seg) continue
       roadStore.updateSegment(seg.id, { meshData })
       // 统一走 addSegment：重建 mesh 时同步 UV 平铺与默认车道标线
       const updated = roadStore.getSegment(seg.id)
-      if (updated) roadRenderer.addSegment(updated)
+      if (updated) roadRenderer.addSegment(updated,roadStore.segments)
     } catch {
       // fallback geometry 已在 syncRendererWithStore 中设置，无需额外处理
     }
   }
 
   // 重建路口多边形和贴花
+  if (!sceneRef.value) return
   updateTrafficLightRender()
   decalRenderer.syncAllDecals()
 }
@@ -2772,6 +2784,7 @@ watch(
     // 切换工具时立即丢弃未确认段
     if (editorStore.activeTool !== 'ROAD_DRAW') clearDrawInteraction()
     if (editorStore.activeTool !== 'LANE_CONNECTOR') clearLaneConnectorState()
+    updateLaneConnectorMeshes()
     if (editorStore.activeTool !== 'NODE_ADJUST') clearNodeAdjustState()
     updateLaneAnchorMeshes()
     decalRenderer.syncAllDecals()
@@ -2814,11 +2827,17 @@ function updateTrafficLightRender(): void {
   for (const light of trafficRuleStore.trafficLights.values()) {
     const node = roadStore.getNode(light.nodeId)
     if (!node || node.controlMode !== 'TRAFFIC_LIGHT') continue
+    // 灯杆放在第一条路臂的外侧，避开行车区与路口中心。
+    const arm = roadRenderer.layouts.get(node.id)?.arms[0]
+    const s = arm?.section
+    const lateral = arm ? (arm.start ? 1 : -1)*(arm.width+.32) : 0
+    const position = s ? { x:s.x+s.nx*lateral, y:s.y+s.ny*lateral } : node.position
+    const elevation = s?.z ?? node.elevation
     const group = roadRenderer.trafficLightGroups.get(light.nodeId)
     if (group) {
-      group.position.set(node.position.x, node.elevation, node.position.y)
+      group.position.set(position.x, elevation, position.y)
     } else {
-      roadRenderer.addTrafficLight(light.nodeId, node.position, node.elevation)
+      roadRenderer.addTrafficLight(light.nodeId, position, elevation)
     }
     // Determine lamp states from current step's greenLanes
     const step = light.steps[light.currentStepIndex]
@@ -2828,7 +2847,7 @@ function updateTrafficLightRender(): void {
   }
 }
 
-// 断面草稿只替换渲染网格。关闭、切换工具或拒绝提交时恢复当前 Store 中的路面。
+// 断面草稿重算两端的临时切口，不改工程或历史。关闭、切换工具或拒绝提交时恢复当前 Store 中的路面。
 watch(
   () => {
     if (!csEditor.previewDirty || !csEditor.profile || editorStore.activeTool !== 'SELECT' ||
@@ -2838,11 +2857,25 @@ watch(
     return { segment, profile: csEditor.profile, version: roadStore.topologyVersion }
   },
   (draft, previous) => {
-    if (previous && previous.segment.id !== draft?.segment.id) {
-      const original = roadStore.getSegment(previous.segment.id)
-      if (original) roadRenderer.addSegment(original)
+    if (previous && previous.segment.id !== draft?.segment.id) syncRendererWithStore()
+    if (!draft) return
+    const {segment, profile} = draft
+    const segments = new Map(roadStore.segments)
+    segments.set(segment.id, {...segment, profile, meshData: undefined})
+    const ends = new Map<string,RoadNode>()
+    try {
+      for (const id of [segment.startNodeId, segment.endNodeId]) {
+        const node = roadStore.getNode(id)
+        if (!node) continue
+        ends.set(id, node.connectedSegmentIds.length > 1 && profile.totalWidth !== segment.profile.totalWidth
+          ? sectionBoundary(node, roadStore.nodes, roadStore.segments, segments) : node)
+      }
+    } catch {
+      // 无法保留手动调整时不绘制错位草稿，确认时由命令给出具体原因。
+      syncRendererWithStore()
+      return
     }
-    if (draft) roadRenderer.addSegment({ ...draft.segment, profile: draft.profile, meshData: undefined })
+    renderNetwork(ends, segments, true)
   },
   { flush: 'post' },
 )
@@ -3004,6 +3037,7 @@ onBeforeUnmount(() => {
   vehicleRenderer.dispose()
   decalRenderer.dispose()
   roadRenderer.dispose()
+  groundGrid.dispose()
   cameraControls.detach()
   gizmoControls.dispose()
   heatmap.dispose()

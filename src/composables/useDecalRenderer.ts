@@ -5,10 +5,11 @@
 import * as THREE from 'three'
 import { roadSections, type RoadSection } from '@/services/roadElevation'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
+import { interval } from '@/utils/junctionMarkings'
 import { laneLayout } from '@/utils/roadProfiles'
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js'
 import type { Ref } from 'vue'
-import type { TurnDirection, Point2D, RoadSegment } from '@/types/road-network'
+import type { TurnDirection, RoadSegment } from '@/types/road-network'
 import type { LaneMarkingType } from '@/types/traffic-rule'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
@@ -24,52 +25,12 @@ import {
 const DECAL_Y_OFFSET = 0.05
 /** 贴花投影器深度（薄盒体，仅贴表面） */
 const DECAL_DEPTH = 0.3
-/** 箭头贴花尺寸 */
-const ARROW_SIZE = new THREE.Vector3(2.5, 2.5, DECAL_DEPTH)
 /** 斑马线贴花尺寸 */
 const CROSSWALK_SIZE = new THREE.Vector3(6, 3, DECAL_DEPTH)
 /** 标线贴花单段最大长度 */
 const MARKING_SEGMENT_LEN = 10
 /** 标线贴花宽度 */
 const MARKING_WIDTH = 0.2
-
-// ─── 车道方向计算工具 ────────────────────────────────────────
-
-/** 计算路段中心线在指定端的方向角 (弧度) */
-function centerLineHeadingAtEnd(
-  centerLine: Point2D[],
-  atStart: boolean,
-): number {
-  if (centerLine.length < 2) return 0
-  const i = atStart ? 0 : centerLine.length - 2
-  const j = atStart ? 1 : centerLine.length - 1
-  const dx = centerLine[j].x - centerLine[i].x
-  const dy = centerLine[j].y - centerLine[i].y
-  return Math.atan2(dy, dx)
-}
-
-/** 计算车道中心线位置（沿路段中心线偏移） */
-function laneCenterPoint(
-  centerLine: Point2D[],
-  totalWidth: number,
-  laneOffset: number,
-  elevation: number,
-  atEnd: boolean,
-): THREE.Vector3 {
-  // 使用中心线端点
-  const pt = atEnd
-    ? centerLine[centerLine.length - 1]
-    : centerLine[0]
-  // 计算法线方向
-  const heading = centerLineHeadingAtEnd(centerLine, atEnd)
-  const nx = -Math.sin(heading)
-  const ny = Math.cos(heading)
-  return new THREE.Vector3(
-    pt.x + nx * laneOffset,
-    elevation + DECAL_Y_OFFSET,
-    pt.y + ny * laneOffset,
-  )
-}
 
 /** 斑马线位置偏移方向 */
 const CROSSWALK_DIR: Record<string, { dx: number; dy: number; rot: number }> = {
@@ -173,32 +134,28 @@ export function useDecalRenderer(
     if (!lane) return
     const segment = roadStore.getSegment(lane.segmentId)
     if (!segment) return
-    const node = roadStore.getNode(nodeId)
-    if (!node) return
-
-    const targetMesh = getTargetMesh(segmentMeshes, lane.segmentId)
-    if (!targetMesh) return
-
-    // 判断车道靠近哪个节点端
+    if (!segmentMeshes.has(segment.id) || segment.centerLine.length < 2) return
     const atEnd = segment.endNodeId === nodeId
-    const heading = centerLineHeadingAtEnd(segment.centerLine, atEnd)
+    if (!atEnd && segment.startNodeId !== nodeId) return
+    const offset = computeLaneOffset(segment.id,lane.index)
+    if (offset === null) return
 
-    // 计算车道横向偏移
-    const laneOffset = computeLaneOffset(lane.segmentId, lane.index)
-    if (laneOffset === null) return
-
-    const position = laneCenterPoint(
-      segment.centerLine,
-      segment.profile.totalWidth,
-      laneOffset,
-      node.elevation,
-      atEnd,
-    )
-
-    // DecalGeometry 朝向：先绕 X 轴翻 -90° 使 XY 平面贴到 XZ 地面，再绕 Z 轴旋转朝向
-    const euler = new THREE.Euler(-Math.PI / 2, 0, -heading)
-
-    const geometry = new DecalGeometry(targetMesh, position, euler, ARROW_SIZE)
+    // 路口中心已被切掉，按剩余路段里程在停止线前贴箭头。短段为另一端预留一半长度。
+    const sections = getSections(segment) ?? roadSections(segment.centerLine,segment.elevation)
+    const total = sections[sections.length-1].arc
+    const length = Math.min(2.5,total/2-1.4)
+    if (length < .4) return
+    const from = atEnd ? total-1.4-length : 1.4
+    const samples = interval(sections,from,from+length)
+    const ribbon = triangulateRibbon(samples,Math.min(1.25,lane.width*.42),offset,DECAL_Y_OFFSET)
+    samples.forEach(({arc},i) => {
+      const v = (arc-from)/length
+      ribbon.uvs.set(atEnd ? [1,v,0,v] : [0,1-v,1,1-v],i*4)
+    })
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position',new THREE.BufferAttribute(ribbon.positions,3))
+    geometry.setAttribute('uv',new THREE.BufferAttribute(ribbon.uvs,2))
+    geometry.setIndex(new THREE.BufferAttribute(ribbon.indices,1))
     const texture = getArrowTexture(textureCache, directions)
     const matKey = `arrow:${[...directions].sort().join('+')}`
     const material = getOrCreateMaterial(matKey, texture)
@@ -285,7 +242,10 @@ export function useDecalRenderer(
 
     // 纹理横轴沿里程平铺，避免水平投影盒裁掉坡面，或点数少于分段数时贴花挤在起点。
     const sections = getSections(segment) ?? roadSections(segment.centerLine, segment.elevation)
-    const ribbon = triangulateRibbon(sections, MARKING_WIDTH / 2, laneOffset + lane.width / 2, DECAL_Y_OFFSET)
+    const layout = laneLayout(segment.profile)
+    const edge = lane.index + 1 === layout.medianIndex || lane.index === segment.profile.lanes.length - 1
+    const offset = laneOffset + lane.width/2 - (edge ? MARKING_WIDTH/2 : 0)
+    const ribbon = triangulateRibbon(sections, MARKING_WIDTH / 2, offset, DECAL_Y_OFFSET)
     sections.forEach(({ arc }, i) => ribbon.uvs.set([arc / MARKING_SEGMENT_LEN, 0, arc / MARKING_SEGMENT_LEN, 1], i * 4))
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3))

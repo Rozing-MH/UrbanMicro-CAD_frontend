@@ -23,6 +23,7 @@ import {useProjectStore} from '/src/stores/projectStore.ts'
 import {InstancedMesh,Scene,Vector3} from 'three'
 Scene.prototype.onBeforeRender = function (_, scene, camera) {
   window.world = scene
+  window.viewCamera = camera
   window.project = (x,y,z=0) => {
     const p = new Vector3(x,z,y).project(camera)
     const rect = document.querySelector('canvas').getBoundingClientRect()
@@ -2103,5 +2104,206 @@ test('G03: moving a signalized cross relocates lane anchors without changing its
   await reopenRoads(page,4)
   assert.deepEqual(await sectionState(page),after)
   await checkRenderedPaths(page,true)
+  assert.deepEqual(errors,[])
+})
+
+async function inspectScene(page, name, eye, target) {
+  await page.evaluate(async ([eye, target]) => {
+    viewCamera.position.set(...eye)
+    viewCamera.lookAt(...target)
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }, [eye,target])
+  await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/g04/'+name+'.png', import.meta.url))})
+}
+
+test('G04 D38: M1-A street section and junction share asphalt coordinates', async t => {
+  const {page, errors, key, segments} = await drawingFixture(t)
+  await key('v')
+  const file = await readFile(new URL('../docs/第二轮开发/M1-A/v2.json', import.meta.url))
+  assert.match(await importFile(page, file), /已导入/)
+  await segments(6)
+  await inspectScene(page,'block',[0,160,115],[0,0,20])
+  await inspectScene(page,'avenue',[-78,14,17],[-64,0,0])
+  await key('l')
+  await page.evaluate(() => {
+    const line = world.children.find(o => o.userData.connectorId)
+    window.connectorReleased = false
+    line.geometry.addEventListener('dispose', () => { window.connectorReleased = true })
+  })
+  await key('v')
+  assert.equal(await page.evaluate(() => connectorReleased && !world.children.some(o=>o.userData.connectorId)),true)
+  const parts = await page.evaluate(() => {
+    const s = [...road.segments.values()].find(s => s.profile.totalWidth === 19.5)
+    const group = world.getObjectByName('section:'+s.id)
+    return group?.children.map(o => o.name).sort() ?? []
+  })
+  assert.deepEqual(parts,['curb','curb','median:GRASS','sidewalk','sidewalk'])
+  assert.equal(await page.evaluate(() => {
+    const surfaces = world.children.filter(o => o.userData.isIntersection || (o.userData.segmentId && !o.userData.isRoadMarking))
+    return surfaces.every(o => {
+      if (!o.material.map || o.material.map !== surfaces[0].material.map) return false
+      if (o.userData.isIntersection && !o.getObjectByName('corner-curb')) return false
+      const {position:p,uv} = o.geometry.attributes
+      for (let i=0; i<p.count; i++) {
+        if (uv.getX(i) !== p.getX(i)/4 || uv.getY(i) !== p.getZ(i)/4) return false
+      }
+      return true
+    })
+  }),true)
+  await checkRenderedPaths(page,true)
+  assert.deepEqual(errors,[])
+})
+
+test('G04 D38: signalized cross has inbound stops, guidance and visible arrow', async t => {
+  const {page, key, errors} = await signalizedCross(t)
+  await key('v')
+  await inspectScene(page,'signal',[2,30,12],[0,0,0])
+  const count = await page.evaluate(() => ['stop','guide','arrow:'].map(name => {
+    let total = 0
+    world.traverse(o => { if (o.name.startsWith(name) && o.geometry?.attributes.position.count) total++ })
+    return total
+  }))
+  assert.deepEqual(count,[4,1,1])
+  assert.equal(await page.evaluate(() => {
+    const hub = world.children.find(o => o.userData.isIntersection)
+    const arrow = world.children.find(o => o.name.startsWith('arrow:'))
+    const p = arrow.geometry.attributes.position
+    return hub.children.filter(o => o.name === 'stop').every(o => {
+      const a = o.geometry.attributes.position
+      const xs = [0,1,2,3].map(i => a.getX(i)), zs = [0,1,2,3].map(i => a.getZ(i))
+      const [width,length] = [Math.max(...xs)-Math.min(...xs), Math.max(...zs)-Math.min(...zs)].sort((a,b)=>b-a)
+      return Math.abs(width-3.18)<1e-4 && Math.abs(length-.4)<1e-4
+    }) && p.getX(0)<0 && p.getZ(0)>9 && p.getZ(2)>9
+  }),true)
+  assert.deepEqual(errors,[])
+})
+
+test('G04 D39: viewport releases geometry, material and texture on exit', async t => {
+  const {page,key,errors} = await g03Junction(t)
+  await key('d')
+  await page.mouse.click(...await page.evaluate(() => project(-40,-35)))
+  await page.mouse.move(...await page.evaluate(() => project(0,-35)))
+  await page.evaluate(() => {
+    const g = world.getObjectByName('road-preview')
+    window.cleaned = []
+    for (const o of g.children) {
+      const resource = o.isSprite ? o.material.map : o.geometry
+      const i = cleaned.push(0)-1
+      resource.addEventListener('dispose', () => cleaned[i]++)
+    }
+  })
+  await key('v')
+  assert.equal(await page.evaluate(() => !world.getObjectByName('road-preview') && cleaned.length>3 && cleaned.every(n=>n===1)),true)
+  await key('Control+s')
+  await page.waitForFunction(() => !document.querySelector('.dirty-dot'))
+  await page.evaluate(() => {
+    const objects = new Set()
+    world.traverse(o => {
+      if (o.isMesh && (o.userData.segmentId || o.userData.isIntersection || o.parent?.userData.isIntersection || o.parent?.name.startsWith('section:') || o.parent?.parent?.name === 'pier')) {
+        objects.add(o.geometry)
+        objects.add(o.material)
+        if (o.material.map) objects.add(o.material.map)
+      }
+    })
+    window.disposals = [...objects].map(o => {
+      const entry = {type:o.type,count:0}
+      o.addEventListener('dispose', () => entry.count++)
+      return entry
+    })
+    return navigate('/dashboard')
+  })
+  await page.waitForSelector('canvas',{state:'detached'})
+  assert.ok(await page.evaluate(() => disposals.length > 5))
+  assert.deepEqual(await page.evaluate(() => disposals.filter(x => x.count !== 1).slice(0,3)),[])
+  assert.deepEqual(errors,[])
+})
+
+test('G04: bridge piers avoid the lower road, tunnel lining and asset reload', async t => {
+  const {page, key, click, segments, errors} = await drawingFixture(t)
+  let requests = 0
+  page.on('response',r => { if (r.url().endsWith('/models/pier.gltf') && r.ok()) requests++ })
+  await key('q')
+  await click(-80,0)
+  await click(80,0)
+  await segments(1)
+  await bridge10(key)
+  await click(0,-45)
+  await click(0,45)
+  await segments(2)
+  await key('F3')
+  await click(-35,-45)
+  await click(-35,45)
+  await segments(3)
+  await key('v')
+  const verify = async () => {
+    await page.waitForFunction(() => world.getObjectByName('pier')?.children.length)
+    const state = await page.evaluate(() => {
+      const parts = name => world.children.filter(o => o.name.startsWith('section:')).flatMap(o => o.children.filter(c => c.name === name))
+      const supports = parts('pier')
+      const wall = parts('lining')[0].geometry.attributes.position
+      return {
+        counts:['deck','parapet','pier','lining'].map(n => parts(n).length),
+        support:supports.every(o => Math.abs(o.position.z)>7 && Math.abs(o.scale.y-9.45)<.01),
+        gltf:supports.every(o => o.children[0].children[0].geometry.type === 'BufferGeometry'),
+        shared:supports[0].children[0].children[0].geometry === supports[1].children[0].children[0].geometry,
+        below:Array.from({length:wall.count},(_,i) => wall.getY(i)).every(y=>y<0),
+      }
+    })
+    assert.deepEqual(state,{counts:[1,2,2,2],support:true,gltf:true,shared:true,below:true})
+  }
+  await verify()
+  await inspectScene(page,'layers',[46,32,52],[-15,2,0])
+  await inspectScene(page,'pier',[22,6,17],[0,5,26])
+  await inspectScene(page,'tunnel',[-24,9,39],[-35,-2,25])
+  assert.equal(requests,1)
+  await reopenRoads(page,3)
+  await verify()
+  assert.deepEqual(errors,[])
+})
+
+test('G04: curb and barrier preview, apply, undo, redo and reopen', async t => {
+  const {page,click,errors} = await openEditor(t)
+  await page.keyboard.press('v')
+  await click(.4,.5)
+  await page.locator('.toggle-editor-btn').click()
+  const panel = page.locator('.cross-section-editor')
+  await panel.locator('.median-editor select').selectOption('BARRIER')
+  await panel.getByLabel('路缘石').uncheck()
+  const parts = () => page.evaluate(() => world.getObjectByName('section:'+road.segments.keys().next().value).children.map(o=>o.name).sort())
+  const expected = ['median:BARRIER','sidewalk','sidewalk']
+  assert.deepEqual(await parts(),expected)
+  await panel.locator('.apply-btn').click()
+  await page.waitForFunction(() => !road.segments.values().next().value.profile.sidewalk.hasCurb)
+  await page.keyboard.press('Control+z')
+  assert.deepEqual(await parts(),['curb','curb','sidewalk','sidewalk'])
+  await page.keyboard.press('Control+y')
+  assert.deepEqual(await parts(),expected)
+  await reopenRoads(page,1)
+  assert.deepEqual(await parts(),expected)
+  assert.deepEqual(errors,[])
+})
+
+test('G04 D40: draft sidewalk width and cancel preserve G03 seams without changing the project', async t => {
+  const {page,key,click,errors} = await g03Junction(t)
+  await click(-40,0)
+  const status = () => page.evaluate(() => [editor.historyPointer,editor.historyLength,road.topologyVersion,rules.ruleVersion])
+  const version = await status()
+  const before = await sectionState(page)
+  await page.locator('.toggle-editor-btn').click()
+  const left = page.locator('.sidewalk-editor input[type=number]').first()
+  await left.fill('3')
+  await left.blur()
+  const width = () => page.evaluate(() => {
+    const id = [...road.segments.values()].find(s=>s.centerLine[0].x===-80).id
+    const p = world.children.find(o=>o.userData.segmentId===id && !o.userData.isRoadMarking).geometry.attributes.position
+    return Math.abs(p.getZ(0)-p.getZ(1))
+  })
+  assert.equal(await width(),11.5)
+  await checkRenderedPaths(page,true)
+  await key('n')
+  assert.equal(await width(),10)
+  assert.deepEqual(await status(),version)
+  await checkRenderedPaths(page,true)
+  assert.deepEqual(await sectionState(page),before)
   assert.deepEqual(errors,[])
 })

@@ -105,6 +105,8 @@ export function buildMarkingGeometries(
   if (centerLine.length < 2) return []
 
   const sections = clipped ?? roadSections(centerLine, typeof elevation === 'number' ? { startZ: elevation, endZ: elevation } : elevation)
+  const { start, medianWidth, medianIndex, centers } = laneLayout(profile)
+  const medianCenter = medianWidth ? centers[medianIndex] - (profile.lanes[medianIndex].width + medianWidth)/2 : 0
   let dashes: RoadSection[][] | undefined
   const buffersByKind = new Map<MarkingKind, RibbonBuffers>()
   for (const spec of buildMarkingSpecs(profile)) {
@@ -113,7 +115,11 @@ export function buildMarkingGeometries(
       dashes ??= splitDashes(sections)
       for (const dash of dashes) appendRibbon(buffers, dash, spec.offset, lift)
     } else {
-      appendRibbon(buffers, sections, spec.offset, lift)
+      // 外缘与隔离带标线向车道内缩半线宽，整条色带留在车行道上。
+      let inset = 0
+      if (spec.kind === 'WHITE_SOLID') inset = spec.offset === start ? 1 : -1
+      else if (medianWidth) inset = Math.sign(spec.offset - medianCenter)
+      appendRibbon(buffers, sections, spec.offset + inset * MARKING_WIDTH/2, lift)
     }
     buffersByKind.set(spec.kind, buffers)
   }

@@ -20,7 +20,7 @@ import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { captureRoadNetwork, planDrawRoadTopology, type SegmentSplitPlacement } from './roadDrawTopology'
 import { planSectionRules } from './sectionRules'
 import { migrateSplitRules } from './splitRoadRules'
-import { recalculateBoundary, reshapeWarning } from '@/services/topologyHealingService'
+import { sectionBoundary, recalculateBoundary, reshapeWarning } from '@/services/topologyHealingService'
 import type { SegmentRules } from '@/types/traffic-rule'
 
 export { RoadDrawTopologyError } from './roadDrawTopology'
@@ -210,8 +210,7 @@ export class UpgradeSegmentCommand implements ICommand {
         const node = store.getNode(id)
         if (!node || node.connectedSegmentIds.length < 2) continue
         boundaries.set(id, node)
-        const polygonVertices = recalculateBoundary(id, store.nodes, segments)
-        updated.set(id, rebaseJunction(node, { ...node, polygonVertices }, store.segments, segments))
+        updated.set(id, sectionBoundary(node, store.nodes, store.segments, segments))
       }
     }
     // HistoryStack 会对失败命令调用 undo。完成全部检查才启用回滚。
