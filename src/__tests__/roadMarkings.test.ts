@@ -83,6 +83,17 @@ describe('buildMarkingSpecs', () => {
 })
 
 describe('buildMarkingGeometries', () => {
+  it('G02 keeps dash endpoints on the original grade, including an uneven bend', () => {
+    const line = [{ x:0, y:0 }, { x:10, y:0 }, { x:10, y:30 }]
+    const geometries = buildMarkingGeometries(line, FOUR_LANE_MEDIAN, {startZ:2, endZ:-2}, .03)
+    const p = geometries.find(g => g.kind === 'WHITE_DASHED')!.geometry.getAttribute('position')
+    // First dash 0–3, second dash 9–12 crosses the vertex at 10 m.
+    for (const [i, arc] of [0,3,9,10,12].entries()) {
+      for (const side of [0,1]) expect(p.getY(2*i+side)).toBeCloseTo(2.03 - arc * .1, 5)
+    }
+    for (const g of geometries) g.geometry.dispose()
+  })
+
   it('returns no geometry for a degenerate center line', () => {
     expect(buildMarkingGeometries([], TWO_LANE, 0)).toEqual([])
     expect(buildMarkingGeometries([{ x: 0, y: 0 }], TWO_LANE, 0)).toEqual([])

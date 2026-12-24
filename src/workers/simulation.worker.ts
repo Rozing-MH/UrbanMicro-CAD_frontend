@@ -192,6 +192,9 @@ function buildIndices(topology: TopologyData, rules: RuleData): void {
 
     for (let i = 0; i < sorted.length; i++) {
       const lane = sorted[i]
+      const reverse = lane.direction === 'BACKWARD'
+      const left = sorted[reverse ? i + 1 : i - 1]
+      const right = sorted[reverse ? i - 1 : i + 1]
       const geo: LaneGeo = {
         id: lane.id,
         segmentId: seg.id,
@@ -200,10 +203,10 @@ function buildIndices(topology: TopologyData, rules: RuleData): void {
         direction: lane.direction,
         type: lane.type,
         width: lane.width,
-        startNodeId: seg.startNodeId,
-        endNodeId: seg.endNodeId,
-        leftLaneId: i > 0 ? sorted[i - 1].id : null,
-        rightLaneId: i < sorted.length - 1 ? sorted[i + 1].id : null,
+        startNodeId: reverse ? seg.endNodeId : seg.startNodeId,
+        endNodeId: reverse ? seg.startNodeId : seg.endNodeId,
+        leftLaneId: left?.direction === lane.direction ? left.id : null,
+        rightLaneId: right?.direction === lane.direction ? right.id : null,
       }
       ctx.laneGeoMap.set(lane.id, geo)
     }
@@ -608,16 +611,10 @@ function findSpawnLane(fromNodeId: string): LaneGeo | null {
   const lanesFromNode = ctx.nodeToLanes.get(fromNodeId)
   if (!lanesFromNode || lanesFromNode.length === 0) return null
 
-  // Pick a lane starting from or going through this node
-  // Prefer FORWARD lanes from this node
+  // 仅允许从行驶方向的起点发车，避免从单行坡道末端瞬移到另一端。
   for (const laneId of lanesFromNode) {
     const geo = ctx.laneGeoMap.get(laneId)
     if (geo && geo.startNodeId === fromNodeId) return geo
-  }
-  // Fallback: any lane connected to this node
-  for (const laneId of lanesFromNode) {
-    const geo = ctx.laneGeoMap.get(laneId)
-    if (geo) return geo
   }
   return null
 }
@@ -974,12 +971,10 @@ function findNextLane(vehicle: SimVehicle): string | null {
   // 1. Try planned route (A* pre-computed)
   if (vehicle.plannedRoute.length > 0) {
     const nextIdx = vehicle.currentRouteIndex + 1
-    if (nextIdx < vehicle.plannedRoute.length) {
-      const nextWaypoint = vehicle.plannedRoute[nextIdx]
-      if (nextWaypoint.laneId !== vehicle.currentLaneId) {
-        return nextWaypoint.laneId
-      }
-    }
+    // 到达最后一段后退出，不能回退选中同一道路的反向车道。
+    if (nextIdx >= vehicle.plannedRoute.length) return null
+    const nextWaypoint = vehicle.plannedRoute[nextIdx]
+    if (nextWaypoint.laneId !== vehicle.currentLaneId) return nextWaypoint.laneId
   }
 
   // 2. Fallback: lane connector routing

@@ -1,4 +1,6 @@
+import { sectionInterval, type RoadSection } from '@/services/roadElevation'
 import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Ref } from 'vue'
 import type { SimVehicle } from '@/types/simulation'
 import { MAX_VEHICLES, VEHICLE_BUFFER_OFFSETS, VEHICLE_BUFFER_STRIDE, VEHICLE_SPECS } from '@/types/simulation'
@@ -16,33 +18,44 @@ const VEHICLE_COLORS: Record<string, number> = {
 /** Perpendicular offset scale: 1 unit of lateralOffset ≈ this many world units */
 const LATERAL_SCALE = 3.0
 
-/**
- * Compute a perpendicular vector to the direction between two points.
- * Returns a normalized vector pointing to the "left" of the direction of travel.
- */
-function perpendicularDirection(pos: THREE.Vector3, next: THREE.Vector3): THREE.Vector3 {
-  const dir = new THREE.Vector3().subVectors(next, pos)
-  if (dir.lengthSq() < 1e-8) {
-    return new THREE.Vector3(0, 0, -1)
-  }
-  dir.normalize()
-  // Cross with up to get rightward perpendicular, then negate for leftward
-  const up = new THREE.Vector3(0, 1, 0)
-  const right = new THREE.Vector3().crossVectors(dir, up).normalize()
-  return right
+export interface VehicleLane {
+  sections: RoadSection[]
+  offset: number
+  reverse: boolean
 }
 
 export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
   const meshes: Map<string, THREE.InstancedMesh> = new Map()
+  const wheels = new Map<string, THREE.InstancedMesh>()
+  const wheelMaterial = new THREE.MeshStandardMaterial({ color: 0x252a30, roughness: 0.95 })
   const dummy = new THREE.Object3D()
+
+  // 每种车型仅生成一套轮组，与车身共用实例变换，轮底在局部 y = -0.7 m。
+  function createWheels(type: typeof VEHICLE_TYPES[number], body: THREE.InstancedMesh): THREE.InstancedMesh {
+    const { width, length } = VEHICLE_SPECS[type]
+    const tire = new THREE.CylinderGeometry(0.3, 0.3, 0.2, 12).rotateZ(Math.PI / 2)
+    const parts = []
+    for (const x of type === 'BIKE' ? [0] : [0.1 - width / 2, width / 2 - 0.1]) {
+      for (const z of [-length * 0.34, length * 0.34]) parts.push(tire.clone().translate(x, -0.4, z))
+    }
+    const geometry = mergeGeometries(parts)
+    tire.dispose()
+    parts.forEach(part => part.dispose())
+    const mesh = new THREE.InstancedMesh(geometry, wheelMaterial, MAX_VEHICLES)
+    mesh.name = 'wheels-' + type
+    mesh.instanceMatrix = body.instanceMatrix
+    mesh.count = 0
+    mesh.frustumCulled = false
+    return mesh
+  }
 
   function createVehicleMesh(type: string, maxCount: number): THREE.InstancedMesh {
     const spec = VEHICLE_SPECS[type as keyof typeof VEHICLE_SPECS]
     const geo = new THREE.BoxGeometry(
       spec?.width ?? 1.8,
-      1.4,
+      1.1,
       spec?.length ?? 4.5,
-    )
+    ).translate(0, 0.15, 0)
     const mat = new THREE.MeshStandardMaterial({
       color: VEHICLE_COLORS[type] ?? 0xffffff,
       roughness: 0.4,
@@ -59,47 +72,41 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
     if (!scene.value) return
     for (const type of VEHICLE_TYPES) {
       const mesh = createVehicleMesh(type, MAX_VEHICLES)
-      scene.value.add(mesh)
+      const tires = createWheels(type, mesh)
+      scene.value.add(mesh, tires)
+      wheels.set(type, tires)
       meshes.set(type, mesh)
     }
   }
 
-  /**
-   * Position a vehicle on a lane centerline with lateral offset.
-   * lateralOffset is applied perpendicular to the direction of travel.
-   */
-  function positionVehicle(
-    positions: THREE.Vector3[],
-    progress: number,
-    lateralOffset: number,
-  ): void {
-    const cursor = THREE.MathUtils.clamp(progress, 0, 1) * (positions.length - 1)
-    const ptIdx = Math.min(Math.floor(cursor), positions.length - 2)
-    const pos = positions[ptIdx]
-    const next = positions[ptIdx + 1]
+  const target = new THREE.Vector3()
 
-    // Compute perpendicular direction for lateral offset
-    const perp = perpendicularDirection(pos, next)
-
-    // Apply lateral offset (negative = offset to the left of travel direction)
-    dummy.position.lerpVectors(pos, next, cursor - ptIdx)
-    dummy.position.addScaledVector(perp, -lateralOffset * LATERAL_SCALE)
-    dummy.position.y += 0.7
-    dummy.lookAt(
-      next.x - perp.x * lateralOffset * LATERAL_SCALE,
-      next.y + 0.7,
-      next.z - perp.z * lateralOffset * LATERAL_SCALE,
-    )
+  function positionVehicle(lane: VehicleLane, progress: number, lateralOffset: number): void {
+    const { sections, offset, reverse } = lane
+    const travel = reverse ? -1 : 1
+    const arc = THREE.MathUtils.clamp(reverse ? 1 - progress : progress, 0, 1) * sections[sections.length - 1].arc
+    const i = sectionInterval(sections, arc)
+    const a = sections[i], b = sections[i + 1]
+    const t = (arc - a.arc) / (b.arc - a.arc || 1)
+    const d = offset - travel * lateralOffset * LATERAL_SCALE
+    const dx = b.x - a.x + d * (b.nx - a.nx)
+    const dy = b.y - a.y + d * (b.ny - a.ny)
+    const dz = b.z - a.z
+    dummy.position.set(a.x + d * a.nx + dx * t, a.z + dz * t, a.y + d * a.ny + dy * t)
+    target.set(dx, dz, dy).multiplyScalar(travel).add(dummy.position)
+    dummy.lookAt(target)
+    // 沿局部上轴抬升，前后轮随坡度同步俯仰。
+    dummy.translateY(0.7)
     dummy.updateMatrix()
   }
 
-  function update(vehicles: Map<string, SimVehicle>, lanePositions: Map<string, THREE.Vector3[]>): void {
+  function update(vehicles: Map<string, SimVehicle>, lanePositions: Map<string, VehicleLane>): void {
     const counts: Map<string, number> = new Map()
     for (const type of meshes.keys()) counts.set(type, 0)
 
     for (const veh of vehicles.values()) {
       const positions = lanePositions.get(veh.currentLaneId)
-      if (!positions || positions.length < 2) continue
+      if (!positions || positions.sections.length < 2) continue
 
       const mesh = meshes.get(veh.type)
       if (!mesh) continue
@@ -114,6 +121,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
 
     for (const [type, mesh] of meshes) {
       mesh.count = counts.get(type) ?? 0
+      wheels.get(type)!.count = mesh.count
       mesh.instanceMatrix.needsUpdate = true
     }
   }
@@ -121,7 +129,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
   function updateFromBuffer(
     vehicleBuffer: Float32Array | null,
     count: number,
-    lanePositions: Map<string, THREE.Vector3[]>,
+    lanePositions: Map<string, VehicleLane>,
     laneIds: string[],
   ): void {
     if (!vehicleBuffer) return
@@ -141,7 +149,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       if (!mesh || !laneId) continue
 
       const positions = lanePositions.get(laneId)
-      if (!positions || positions.length < 2) continue
+      if (!positions || positions.sections.length < 2) continue
 
       positionVehicle(positions, progress, lateralOffset)
 
@@ -152,14 +160,22 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
 
     for (const [type, mesh] of meshes) {
       mesh.count = renderedCounts.get(type) ?? 0
+      wheels.get(type)!.count = mesh.count
       mesh.instanceMatrix.needsUpdate = true
     }
   }
 
   function dispose(): void {
-    if (!scene.value) return
+    for (const mesh of wheels.values()) {
+      scene.value?.remove(mesh)
+      mesh.geometry.dispose()
+      mesh.dispose()
+    }
+    wheels.clear()
+    wheelMaterial.dispose()
     for (const mesh of meshes.values()) {
-      scene.value.remove(mesh)
+      scene.value?.remove(mesh)
+      mesh.dispose()
       mesh.geometry.dispose()
       ;(mesh.material as THREE.Material).dispose()
     }
@@ -168,6 +184,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
 
   function clear(): void {
     for (const mesh of meshes.values()) mesh.count = 0
+    for (const mesh of wheels.values()) mesh.count = 0
   }
 
   return { init, update, updateFromBuffer, clear, dispose }

@@ -533,7 +533,7 @@ async function onSegmentCurvedChange(ev: Event): Promise<void> {
     newControlPoint = undefined
   }
 
-  const meshData = await buildSegmentGeometry(newCenterLine, seg.profile, seg.elevation.startZ)
+  const meshData = await buildSegmentGeometry(newCenterLine, seg.profile, seg.elevation)
   if (road.getSegment(seg.id) !== seg || selectedSegment.value?.id !== seg.id) return
   await executePanelCommand(new UpdateSegmentCommand(seg.id, {
     isCurved: curved,
@@ -607,20 +607,24 @@ function onLaneBusOnlyChange(laneId: string, ev: Event): void {
 function onElevationModeChange(ev: Event): void {
   if (!selectedSegment.value) return
   const mode = (ev.target as HTMLSelectElement).value as ElevationMode
+  ;(ev.target as HTMLSelectElement).value = String(selectedSegment.value.elevation.mode)
+  if (mode === selectedSegment.value.elevation.mode) return
   void executePanelCommand(new SetElevationCommand(selectedSegment.value.id, { ...selectedSegment.value.elevation, mode }))
 }
 
 function onElevationStartChange(ev: Event): void {
   if (!selectedSegment.value) return
   const startZ = readFiniteNumber(ev)
-  if (startZ === null) return
+  ;(ev.target as HTMLInputElement).value = String(selectedSegment.value.elevation.startZ)
+  if (startZ === selectedSegment.value.elevation.startZ || startZ === null) return
   void executePanelCommand(new SetElevationCommand(selectedSegment.value.id, { ...selectedSegment.value.elevation, startZ }))
 }
 
 function onElevationEndChange(ev: Event): void {
   if (!selectedSegment.value) return
   const endZ = readFiniteNumber(ev)
-  if (endZ === null) return
+  ;(ev.target as HTMLInputElement).value = String(selectedSegment.value.elevation.endZ)
+  if (endZ === selectedSegment.value.elevation.endZ || endZ === null) return
   void executePanelCommand(new SetElevationCommand(selectedSegment.value.id, { ...selectedSegment.value.elevation, endZ }))
 }
 
@@ -632,7 +636,7 @@ async function applyActiveProfile(): Promise<void> {
   let command: UpgradeSegmentCommand | null = null
 
   try {
-    const meshData = await buildSegmentGeometry(segment.centerLine, profile, segment.elevation.startZ)
+    const meshData = await buildSegmentGeometry(segment.centerLine, profile, segment.elevation)
     if (!isCurrentHistorySession(sessionId) || selectedSegment.value !== segment) return
     command = new UpgradeSegmentCommand(segment.id, profile, meshData)
     await historyStack.execute(command, sessionId)
@@ -655,7 +659,8 @@ function deleteSelected(): void {
 function onNodeElevationChange(ev: Event): void {
   if (!selectedNode.value) return
   const elevation = readFiniteNumber(ev)
-  if (elevation === null) return
+  ;(ev.target as HTMLInputElement).value = String(selectedNode.value.elevation)
+  if (elevation === null || elevation === selectedNode.value.elevation) return
   void executePanelCommand(new UpdateNodeCommand(selectedNode.value.id, { elevation }))
 }
 

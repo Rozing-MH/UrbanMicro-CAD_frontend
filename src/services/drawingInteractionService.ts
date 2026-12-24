@@ -248,6 +248,10 @@ export function slopePercent(startZ: number, endZ: number, length: number): numb
   return Math.abs((endZ - startZ) / length) * 100
 }
 
+export function slopeWarning(slopePct: number, limit: number): string | null {
+  return slopePct > limit + 1e-6 ? `坡度超限（${slopePct.toFixed(1)}% > ${limit}%）` : null
+}
+
 // ============================================================
 // 路段有效性
 // ============================================================
@@ -276,9 +280,8 @@ export function validateSegment(input: SegmentValidationInput): SegmentValidatio
   if (input.length < MIN_SEGMENT_LENGTH - 1e-6) {
     return { valid: false, reason: `过短（需 ≥ ${MIN_SEGMENT_LENGTH}m）` }
   }
-  if (!input.allowSteep && input.slopePct > input.slopeLimit + 1e-6) {
-    return { valid: false, reason: `坡度超限（${input.slopePct.toFixed(1)}% > ${input.slopeLimit}%）` }
-  }
+  const warning = slopeWarning(input.slopePct, input.slopeLimit)
+  if (!input.allowSteep && warning) return { valid: false, reason: warning }
   if (polylineSelfIntersects(input.centerLine)) {
     return { valid: false, reason: '自相交：路段不能与自身交叉' }
   }

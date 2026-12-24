@@ -1,3 +1,4 @@
+import type { RoadSection } from '@/services/roadElevation'
 import { Delaunay } from 'd3-delaunay'
 import type { Point2D, MeshData } from '@/types/road-network'
 
@@ -82,8 +83,9 @@ export function triangulatePolygon(polygon: Point2D[], elevation = 0): MeshData 
   return { positions, indices: new Uint32Array(kept), uvs, normals }
 }
 
-export function triangulateRibbon(leftEdge: Point2D[], rightEdge: Point2D[], elevation = 0): MeshData {
-  const count = Math.min(leftEdge.length, rightEdge.length)
+/** 路面与贴花共用断面的横向法线、纵向里程和朝上的绕序。 */
+export function triangulateRibbon(sections: RoadSection[], halfWidth: number, offset = 0, lift = 0): MeshData {
+  const count = sections.length
   if (count < 2) {
     return {
       positions: new Float32Array(0),
@@ -99,27 +101,25 @@ export function triangulateRibbon(leftEdge: Point2D[], rightEdge: Point2D[], ele
   const uvs = new Float32Array(vertexCount * 2)
   const indices = new Uint32Array((count - 1) * 6)
 
+  const length = sections[count - 1].arc || 1
   for (let i = 0; i < count; i++) {
-    const l = leftEdge[i]
-    const r = rightEdge[i]
-    const li = i * 2
-    const ri = i * 2 + 1
-
-    positions[li * 3] = l.x
-    positions[li * 3 + 1] = elevation
-    positions[li * 3 + 2] = l.y
-    positions[ri * 3] = r.x
-    positions[ri * 3 + 1] = elevation
-    positions[ri * 3 + 2] = r.y
-
-    normals[li * 3 + 1] = 1
-    normals[ri * 3 + 1] = 1
-
-    const t = i / (count - 1)
-    uvs[li * 2] = 0
-    uvs[li * 2 + 1] = t
-    uvs[ri * 2] = 1
-    uvs[ri * 2 + 1] = t
+    const { x, y, nx, ny, z, arc } = sections[i]
+    const prev = sections[Math.max(0, i - 1)]
+    const next = sections[Math.min(count - 1, i + 1)]
+    const grade = (next.z - prev.z) / (next.arc - prev.arc || 1)
+    const up = 1 / Math.hypot(1, grade)
+    for (let side = 0; side < 2; side++) {
+      const j = i * 2 + side
+      const d = offset + (side === 0 ? halfWidth : -halfWidth)
+      positions[j * 3] = x + nx * d
+      positions[j * 3 + 1] = z + lift
+      positions[j * 3 + 2] = y + ny * d
+      normals[j * 3] = -ny * grade * up
+      normals[j * 3 + 1] = up
+      normals[j * 3 + 2] = nx * grade * up
+      uvs[j * 2] = side
+      uvs[j * 2 + 1] = arc / length
+    }
   }
 
   for (let i = 0; i < count - 1; i++) {

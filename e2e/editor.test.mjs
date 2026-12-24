@@ -654,6 +654,219 @@ test('G01: tunnel and low clearance stay separate even in Anarchy, same level co
   assert.deepEqual(errors, [])
 })
 
+test('G02 D05: 100 m climb, preview, markings, Worker vehicle and reload', async t => {
+  const {page, click, key, move, segments, errors} = await drawingFixture(t)
+  const workerHeights = await page.evaluate(async () => {
+    const {getGeometryWorker} = await import('/src/workers/index.ts')
+    const mesh = await getGeometryWorker().buildRoadMesh([{x:0,y:0},{x:25,y:0},{x:100,y:0}],5,{startZ:0,endZ:4})
+    return [1,7,13].map(i => mesh.positions[i])
+  })
+  assert.deepEqual(workerHeights, [0,1,4])
+  await click(-50, 0)
+  await key('Control+Shift+a')
+  for (let i = 0; i < 4; i++) await key('PageUp')
+  await move(50, 0)
+  const heights = preview => page.evaluate(preview => {
+    const objects = preview ? world.getObjectByName('road-preview').children : world.children
+    const surface = objects.find(o => o.isMesh && (preview || (o.userData.segmentId && !o.userData.isRoadMarking)))
+    const line = objects.find(o => preview ? o.isLine : o.userData.isRoadMarking)
+    function sample(object) {
+      const p = object.geometry.attributes.position
+      const a = p.getY(0), b = p.getY(object.isLine ? 1 : 2)
+      return [a, (a+b)/2, b].map(y => Number(y.toFixed(3)))
+    }
+    return [sample(surface), sample(line)]
+  }, preview)
+  const before = await heights(true)
+  await click(50, 0)
+  await segments(1)
+  await key('Escape')
+  const after = await heights(false)
+  await page.evaluate(() => {
+    const [fromNodeId, toNodeId] = road.nodes.keys()
+    sim.setODMatrix({ pairs: [{ fromNodeId, toNodeId, volumePerHour: 1e10 }] })
+  })
+  const control = i => page.locator('.controls .ctrl-btn').nth(i).click()
+  await control(0)
+  await page.waitForFunction(() => window.carMesh?.count && window.carX >= -5)
+  const contacts = await page.evaluate(() => {
+    const tires = world.getObjectByName('wheels-CAR')
+    const m = tires.instanceMatrix.array
+    const p = tires.geometry.attributes.position
+    const errors = []
+    for (let i = 0; i < p.count; i++) {
+      if (p.getY(i) > -.69999) continue
+      const x = m[0]*p.getX(i) + m[4]*p.getY(i) + m[8]*p.getZ(i) + m[12]
+      const y = m[1]*p.getX(i) + m[5]*p.getY(i) + m[9]*p.getZ(i) + m[13]
+      errors.push(Math.abs(y - (x+50)*.04))
+    }
+    return [tires.count, errors.length, Math.max(...errors), m[9] / m[8]]
+  })
+  await control(2)
+  await page.waitForFunction(() => sim.state === 'IDLE')
+  assert.deepEqual(before, [[.15,2.15,4.15],[.16,2.16,4.16]])
+  assert.deepEqual(after, [[0,2,4],[.03,2.03,4.03]])
+  assert.ok(contacts[0] > 0 && contacts[1] >= 4 && contacts[2] < 1e-5 && Math.abs(contacts[3] - .04) < 1e-6, String(contacts))
+  await reopenRoads(page, 1)
+  await page.waitForFunction(() => world.children.some(o => o.userData.isRoadMarking))
+  assert.deepEqual(await heights(false), after)
+  await page.evaluate(() => {
+    const [toNodeId, fromNodeId] = road.nodes.keys()
+    sim.setODMatrix({pairs:[{ fromNodeId, toNodeId, volumePerHour:1e10 }]})
+  })
+  await control(0)
+  await page.waitForFunction(() => window.carMesh?.count > 0 && window.carX < 45)
+  const reverse = await page.evaluate(() => [...carMesh.instanceMatrix.array.slice(0,16)])
+  assert.ok(reverse[8] < 0 && reverse[9] < 0 && reverse[12] > 0)
+  await control(2)
+  await page.waitForFunction(() => sim.state === 'IDLE')
+  assert.equal(await page.evaluate(() => world.getObjectByName('wheels-CAR').count), 0)
+  assert.deepEqual(errors, [])
+})
+
+test('G02: continuous grades, curve, marking texture, history and reload', async t => {
+  const {page, click, key, move, segments, errors} = await drawingFixture(t)
+  await click(-90, 0)
+  await key('F2')
+  await click(0, 0)
+  await segments(1)
+  await key('F1')
+  await move(90, 0)
+  assert.match(await page.locator('.hud-metrics').innerText(), /地面 5.0%/)
+  await click(90, 0)
+  await segments(2)
+  await key('Escape')
+  await key('c')
+  await click(-80, 40)
+  await key('F3')
+  await click(80, 40)
+  await move(-55, 15)
+  const preview = await page.evaluate(() => {
+    const p = world.getObjectByName('road-preview').children[0].geometry.attributes.position
+    return Array.from({length:p.count/2}, (_,i) => p.getY(i*2) - .15)
+  })
+  await click(-55, 15)
+  await segments(3)
+  await key('Escape')
+  const state = await sectionState(page)
+  const curve = state.segments.find(s => s.isCurved)
+  assert.ok(curve && curve.elevation.endZ === -2 && preview.length > 3)
+  assert.deepEqual(state.nodes.map(n => n.elevation).sort(), [-2,0,0,0,4.5])
+  assert.equal(state.nodes.find(n => n.elevation === 4.5).connectedSegmentIds.length, 2)
+  for (const [action, count] of [['z',2],['z',1],['y',2],['y',3]]) {
+    await key('Control+' + action)
+    await segments(count)
+    await checkRenderedPaths(page)
+  }
+  assert.deepEqual(await sectionState(page), state)
+  await page.evaluate(id => rules.setLaneRestriction({
+    laneId: id + ':lane:0', speedLimit: 40, markingType: 'DASHED_WHITE',
+    allowedVehicleTypes: ['CAR'], allowLeftChange: true, allowRightChange: true, isBusOnly: false,
+  }), curve.id)
+  const checkCurve = async () => {
+    await checkRenderedPaths(page)
+    const decal = await page.evaluate(id => {
+      const mesh = world.children.find(o => o.name.startsWith('marking:' + id + ':'))
+      const p = mesh.geometry.attributes.position
+      return Array.from({length:p.count/2}, (_,i) => p.getY(i*2) - .05)
+    }, curve.id)
+    assert.equal(decal.length, preview.length)
+    assert.ok(decal.every((z,i) => Math.abs(z-preview[i]) < 1e-5))
+  }
+  await checkCurve()
+  await reopenRoads(page,3)
+  await checkCurve()
+  // Drive the curved descent after reload. Compare the rendered wheel plane to
+  // the lane position between actual road edges, independent of vertex spacing.
+  await page.evaluate(({fromNodeId,toNodeId}) => {
+    sim.setODMatrix({pairs:[{fromNodeId,toNodeId,volumePerHour:1e10}]})
+  }, {fromNodeId:curve.startNodeId, toNodeId:curve.endNodeId})
+  const controls = page.locator('.controls .ctrl-btn')
+  await controls.nth(0).click()
+  await page.waitForFunction(() => window.carMesh?.count && window.carX > -50)
+  const error = await page.evaluate(id => {
+    const p = world.children.find(o => o.userData.segmentId === id && !o.userData.isRoadMarking).geometry.attributes.position
+    const m = world.getObjectByName('wheels-CAR').instanceMatrix.array
+    const x = m[12] - .7*m[4], y = m[14] - .7*m[6], z = m[13] - .7*m[5]
+    // Default 10 m profile, first lane is 1.75 m towards the negative edge.
+    const lane = i => ['getX','getZ','getY'].map(f => .325*p[f](i) + .675*p[f](i+1))
+    let best = Infinity
+    for (let i = 2; i < p.count; i += 2) {
+      const [a,b,c] = lane(i-2), [u,v,w] = lane(i)
+      const t = Math.min(1,Math.max(0,((x-a)*(u-a)+(y-b)*(v-b))/((u-a)**2+(v-b)**2)))
+      best = Math.min(best,Math.hypot(x-a-t*(u-a), y-b-t*(v-b), z-c-t*(w-c)))
+    }
+    return best
+  }, curve.id)
+  assert.ok(error < 1e-5, String(error))
+  await controls.nth(2).click()
+  await page.waitForFunction(() => sim.state === 'IDLE')
+  assert.deepEqual(errors, [])
+})
+
+test('G02: property edits rebuild both sides of a summit and reject an excessive grade', async t => {
+  const {page, click, key, segments, errors} = await drawingFixture(t)
+  await click(-80,0)
+  await click(0,0)
+  await segments(1)
+  await click(60,0)
+  await segments(2)
+  await key('v')
+  await click(-40,0)
+  const input = page.locator('.prop-row').filter({hasText:'终点高程'}).locator('input')
+  const change = async z => {
+    await input.fill(String(z))
+    await input.press('Tab')
+  }
+  const summit = () => page.evaluate(() => [...road.nodes.values()].find(n => n.connectedSegmentIds.length === 2).elevation)
+  await change(3)
+  assert.equal(await summit(),3)
+  await checkRenderedPaths(page)
+  await change(4)
+  await page.locator('[role=alert]').filter({hasText:'坡度超限'}).waitFor()
+  assert.equal(await input.inputValue(), '3')
+  assert.equal(await summit(),3)
+  await page.locator(':focus').evaluateAll(els => els.forEach(el => el.blur()))
+  await key('Control+z')
+  assert.equal(await summit(),0)
+  await key('Control+y')
+  assert.equal(await summit(),3)
+  await reopenRoads(page,2)
+  await checkRenderedPaths(page)
+  assert.equal(await summit(),3)
+  assert.deepEqual(errors, [])
+})
+
+test('G02: slope limits and reversible exception refresh a stationary preview', async t => {
+  const {page, click, key, move, segments, errors} = await drawingFixture(t)
+  await key('q')
+  await click(-30,0)
+  const color = () => page.evaluate(() => world.getObjectByName('road-preview').children[0].material.color.getHexString())
+  for (const [mode,limit,x] of [['F2',8,10],['F3',6,-5],['F1',5,-15]]) {
+    await key(mode)
+    if (mode === 'F1') await key('PageUp')
+    await move(x,0)
+    assert.equal(await color(), 'cc3333')
+    assert.match(await page.locator('.hud-reason').innerText(), new RegExp('> ' + limit + '%'))
+    await click(x,0)
+    assert.deepEqual(await page.evaluate(() => [road.segments.size, editor.historyLength]), [0,0])
+  }
+  await move(-10,0)
+  assert.equal(await color(), 'e5ac28')
+  await move(0,0)
+  assert.equal(await color(), '28a867')
+  await move(-15,0)
+  for (const expected of ['28a867','cc3333','28a867']) {
+    await key('Control+Shift+a')
+    assert.equal(await color(), expected)
+  }
+  await click(-15,0)
+  await segments(1)
+  assert.deepEqual(await page.evaluate(() => [...road.segments.values()][0].elevation), {mode:'ANARCHY', startZ:0, endZ:1})
+  await checkRenderedPaths(page)
+  assert.deepEqual(errors, [])
+})
+
 test('R04: drawing modes remain visible and clickable at laptop widths', async t => {
   const {page, errors} = await drawingFixture(t)
   for (const width of [1510, 1280]) {

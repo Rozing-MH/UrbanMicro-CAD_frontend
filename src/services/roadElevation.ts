@@ -1,5 +1,5 @@
 import type { ElevationProfile, Point2D } from '@/types/road-network'
-import { polylineLength, projectArcOnPolyline } from './polylineGeometry'
+import { distance, polylineLength, projectArcOnPolyline } from './polylineGeometry'
 
 /** 与平面交点采用相同的米制浮点容差，不按道路类型推断连接关系。 */
 export const ELEVATION_EPS = 1e-6
@@ -18,4 +18,38 @@ export function elevationAtArc({ startZ, endZ }: RoadPath['elevation'], arc: num
 export function elevationAtPoint({ centerLine, elevation }: RoadPath, point: Point2D): number {
   if (elevation.startZ === elevation.endZ) return elevation.startZ
   return elevationAtArc(elevation, projectArcOnPolyline(point, centerLine) ?? 0, polylineLength(centerLine))
+}
+
+/** 同一断面的所有横向偏移共用中心线里程和高程，弯道内外侧不各自计长。 */
+export interface RoadSection extends Point2D {
+  arc: number
+  z: number
+  nx: number
+  ny: number
+}
+
+export function roadSections(points: Point2D[], elevation: RoadPath['elevation']): RoadSection[] {
+  const length = polylineLength(points)
+  let arc = 0
+  return points.map((p, i) => {
+    const prev = points[Math.max(0, i - 1)]
+    const next = points[Math.min(points.length - 1, i + 1)]
+    arc += distance(prev, p)
+    const span = distance(prev, next) || 1
+    return {
+      x: p.x, y: p.y, arc, z: elevationAtArc(elevation, arc, length),
+      nx: (prev.y - next.y) / span, ny: (next.x - prev.x) / span,
+    }
+  })
+}
+
+/** 查找包含指定里程的区间。端点仍保留相邻切向，供车辆定向。 */
+export function sectionInterval(sections: RoadSection[], arc: number): number {
+  let lo = 0, hi = sections.length - 1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >>> 1
+    if (sections[mid].arc <= arc) lo = mid
+    else hi = mid
+  }
+  return lo
 }

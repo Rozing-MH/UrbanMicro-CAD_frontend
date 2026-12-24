@@ -1,6 +1,7 @@
 import type { Point2D, RoadNode, RoadSegment, RoadNetwork } from '@/types/road-network'
 import { buildRoadPolygon, unionPolygons } from '@/adapters/Clipper2DAdapter'
-import { MIN_SEGMENT_LENGTH, overlapsRoad, polylineSelfIntersects } from '@/services/drawingInteractionService'
+import { SLOPE_LIMITS } from '@/types/road-network'
+import { MIN_SEGMENT_LENGTH, overlapsRoad, polylineSelfIntersects, slopePercent, slopeWarning } from '@/services/drawingInteractionService'
 import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS, RoadDrawTopologyError } from '@/services/roadTopologyError'
 import { elevationAtArc, elevationAtPoint, sameElevation, type RoadPath } from './roadElevation'
 import {
@@ -162,7 +163,8 @@ export function reshapeWarning(
       return '调整后会新增交叉，请改用画路工具生成路口'
     }
   }
-  return null
+  const { startZ, endZ, mode } = source.elevation
+  return slopeWarning(slopePercent(startZ, endZ, polylineLength(line)), SLOPE_LIMITS[mode])
 }
 
 /** 直线预览只计算交点和间距，不创建实体或消耗正式 ID。提交时另校验完整拓扑。 */

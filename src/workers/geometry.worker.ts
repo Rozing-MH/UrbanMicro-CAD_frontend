@@ -1,19 +1,14 @@
 import { expose } from 'comlink'
 import { triangulatePolygon, triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { offsetPolygon, unionPolygons, buildRoadPolygon } from '@/adapters/Clipper2DAdapter'
-import { buildQuadraticCenterLine, offsetCenterLine, approximateCurveLength } from '@/adapters/BezierJsAdapter'
+import { buildQuadraticCenterLine, approximateCurveLength } from '@/adapters/BezierJsAdapter'
 import type { Point2D, MeshData } from '@/types/road-network'
 import { buildMergedCoonsPatchMesh, type SubPatchCurves } from '@/services/coonsPatchBuilder'
+import { roadSections, type RoadPath } from '@/services/roadElevation'
 
 const geometryApi = {
-  buildRoadMesh(
-    centerLine: Point2D[],
-    halfWidth: number,
-    elevation: number,
-  ): MeshData {
-    const leftEdge = offsetCenterLine(centerLine, halfWidth, 'left')
-    const rightEdge = offsetCenterLine(centerLine, halfWidth, 'right')
-    return triangulateRibbon(leftEdge, rightEdge, elevation)
+  buildRoadMesh(centerLine: Point2D[], halfWidth: number, elevation: RoadPath['elevation']): MeshData {
+    return triangulateRibbon(roadSections(centerLine, elevation), halfWidth)
   },
 
   buildIntersectionMesh(polygon: Point2D[], elevation: number): MeshData {

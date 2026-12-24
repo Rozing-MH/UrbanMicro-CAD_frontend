@@ -289,9 +289,56 @@ export class UpdateSegmentCommand implements ICommand {
   }
 }
 
+/** 先用整批候选高程检查相邻坡度与交叉，再一起写入。撤销只恢复涉及的高程和缓存。 */
+class ElevationChange {
+  private nodes = new Map<string, number>()
+  private segments = new Map<string, Pick<RoadSegment, 'elevation' | 'meshData'>>()
+
+  apply(heights: Map<string, number>, target?: { id: string; profile: ElevationProfile }): void {
+    const store = useRoadNetworkStore()
+    for (const [id, z] of heights) {
+      if (!store.getNode(id) || !Number.isFinite(z)) throw new Error('无法设置高程：节点缺失或数值无效')
+    }
+    const candidates = new Map(store.segments)
+    const changed: RoadSegment[] = []
+    for (const seg of store.segments.values()) {
+      if (seg.id !== target?.id && !heights.has(seg.startNodeId) && !heights.has(seg.endNodeId)) continue
+      const elevation = {
+        startZ: heights.get(seg.startNodeId) ?? seg.elevation.startZ,
+        endZ: heights.get(seg.endNodeId) ?? seg.elevation.endZ,
+        mode: seg.id === target?.id ? target.profile.mode : seg.elevation.mode,
+      }
+      const next = { ...seg, elevation, meshData: undefined }
+      candidates.set(seg.id, next)
+      changed.push(next)
+    }
+    for (const seg of changed) {
+      const warning = reshapeWarning(seg, seg.centerLine, candidates)
+      if (warning) throw new Error(`无法设置高程：路段 ${seg.id} ${warning}`)
+    }
+    for (const seg of changed) {
+      const before = store.getSegment(seg.id)!
+      this.segments.set(seg.id, { elevation: before.elevation, meshData: before.meshData })
+      store.updateSegment(seg.id, { elevation: seg.elevation, meshData: undefined })
+    }
+    for (const [id, elevation] of heights) {
+      this.nodes.set(id, store.getNode(id)!.elevation)
+      store.updateNode(id, { elevation })
+    }
+  }
+
+  undo(): void {
+    const store = useRoadNetworkStore()
+    for (const [id, patch] of this.segments) store.updateSegment(id, patch)
+    for (const [id, elevation] of this.nodes) store.updateNode(id, { elevation })
+    this.segments.clear()
+    this.nodes.clear()
+  }
+}
+
 export class SetElevationCommand implements ICommand {
   readonly timestamp = Date.now()
-  private oldProfile: ElevationProfile | null = null
+  private change = new ElevationChange()
 
   constructor(
     private segmentId: string,
@@ -299,19 +346,16 @@ export class SetElevationCommand implements ICommand {
   ) {}
 
   execute(): void {
-    const store = useRoadNetworkStore()
-    const segment = store.getSegment(this.segmentId)
+    const segment = useRoadNetworkStore().getSegment(this.segmentId)
     if (!segment) throw new Error('无法设置高程：目标路段不存在')
-    if (!this.oldProfile) {
-      this.oldProfile = { ...segment.elevation }
-    }
-    store.updateSegment(this.segmentId, { elevation: { ...this.newProfile } })
+    const heights = new Map<string, number>()
+    if (this.newProfile.startZ !== segment.elevation.startZ) heights.set(segment.startNodeId, this.newProfile.startZ)
+    if (this.newProfile.endZ !== segment.elevation.endZ) heights.set(segment.endNodeId, this.newProfile.endZ)
+    this.change.apply(heights, { id: this.segmentId, profile: this.newProfile })
   }
 
   undo(): void {
-    if (!this.oldProfile) return
-    const store = useRoadNetworkStore()
-    store.updateSegment(this.segmentId, { elevation: { ...this.oldProfile } })
+    this.change.undo()
   }
 
   getDescription(): string {
@@ -320,6 +364,7 @@ export class SetElevationCommand implements ICommand {
 }
 
 export class UpdateNodeCommand implements ICommand {
+  private change = new ElevationChange()
   readonly timestamp = Date.now()
   private beforeNode: RoadNode | null = null
 
@@ -332,14 +377,18 @@ export class UpdateNodeCommand implements ICommand {
     const store = useRoadNetworkStore()
     const node = store.getNode(this.nodeId)
     if (!node) throw new Error('无法更新节点：目标节点不存在')
-    if (!this.beforeNode) this.beforeNode = cloneNode(node)
-    store.updateNode(this.nodeId, this.patch)
+    const { elevation, ...patch } = this.patch
+    if (elevation !== undefined) this.change.apply(new Map([[this.nodeId, elevation]]))
+    if (Object.keys(patch).length) {
+      this.beforeNode = cloneNode(node)
+      store.updateNode(this.nodeId, patch)
+    }
   }
 
   undo(): void {
-    if (!this.beforeNode) return
-    const store = useRoadNetworkStore()
-    store.updateNode(this.nodeId, cloneNode(this.beforeNode))
+    this.change.undo()
+    if (this.beforeNode) useRoadNetworkStore().updateNode(this.nodeId, cloneNode(this.beforeNode))
+    this.beforeNode = null
   }
 
   getDescription(): string {

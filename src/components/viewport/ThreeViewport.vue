@@ -98,7 +98,7 @@ import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, type Ref 
 import * as THREE from 'three'
 import { useThreeRenderer } from '@/composables/useThreeRenderer'
 import { useRoadRenderer, type LampState } from '@/composables/useRoadRenderer'
-import { useVehicleRenderer } from '@/composables/useVehicleRenderer'
+import { useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRenderer'
 import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
 import { useNodeAdjustmentStore, type GizmoMode } from '@/stores/nodeAdjustmentStore'
@@ -135,7 +135,7 @@ import {
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
 import { pointAtArc } from '@/services/polylineGeometry'
 import { buildSegmentGeometry, createSegmentFromPoints, rebuildCurvedCenterLine } from '@/utils/roadGeometry'
-import { getProfileById, laneAnchors } from '@/utils/roadProfiles'
+import { getProfileById, laneAnchors, laneLayout } from '@/utils/roadProfiles'
 import { buildMarkingSpecs } from '@/utils/roadMarkings'
 import { buildQuadraticCenterLine, approximateCurveLength } from '@/adapters/BezierJsAdapter'
 import {
@@ -143,7 +143,8 @@ import {
   type SnapResult, type GuideLine,
 } from '@/services/snapService'
 import { planSegmentNode, recalculateBoundary, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
-import { sameElevation } from '@/services/roadElevation'
+import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
+import { sameElevation, roadSections } from '@/services/roadElevation'
 import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS } from '@/services/roadTopologyError'
 import {
   adjustElevation,
@@ -168,7 +169,7 @@ import {
   type PointerSample,
 } from '@/services/drawingInteractionService'
 import LaneArrowPicker from '@/components/panels/LaneArrowPicker.vue'
-import type { Lane, LaneConnector, Point2D, Point3D, RoadSegment, RoadNode, CrossSectionProfile, MeshData, TurnDirection, ElevationMode, DrawingMode, AngleAnnotation } from '@/types'
+import type { Lane, LaneConnector, Point2D, Point3D, RoadSegment, RoadNode, CrossSectionProfile, ElevationProfile, TurnDirection, ElevationMode, DrawingMode, AngleAnnotation } from '@/types'
 import { SLOPE_LIMITS } from '@/types/road-network'
 import { calculateAngleAnnotation, segmentDirectionAtNode } from '@/services/angleAnnotationService'
 import { MeasurementCommand } from '@/commands/MeasurementCommand'
@@ -195,6 +196,27 @@ const cameraRef = computed(() => renderer.state.value?.camera ?? null) as Ref<TH
 const roadRenderer = useRoadRenderer(sceneRef)
 const decalRenderer = useDecalRenderer(sceneRef, roadRenderer.segmentMeshes, roadRenderer.intersectionMeshes)
 const vehicleRenderer = useVehicleRenderer(sceneRef)
+// 仅在路网改变时重建断面和车道索引，仿真帧复用。
+const vehiclePaths = computed(() => {
+  const paths = new Map<string, VehicleLane>()
+  const bySegment = new Map<string, { sections: ReturnType<typeof roadSections>; centers: number[] }>()
+  for (const lane of roadStore.lanes.values()) {
+    let path = bySegment.get(lane.segmentId)
+    if (!path) {
+      const segment = roadStore.getSegment(lane.segmentId)
+      if (!segment) continue
+      path = {
+        sections: roadSections(segment.centerLine, segment.elevation),
+        centers: laneLayout(segment.profile).centers,
+      }
+      bySegment.set(segment.id, path)
+    }
+    paths.set(lane.id, { sections: path.sections, offset: path.centers[lane.index] ?? 0, reverse: lane.direction === 'BACKWARD' })
+  }
+  return { paths, ids: Array.from(roadStore.lanes.keys()) }
+})
+const modeLabel: Record<ElevationMode, string> = { GROUND: '地面', BRIDGE: '高架', TUNNEL: '隧道', ANARCHY: '例外' }
+let previousMode: ElevationMode = 'GROUND'
 const cameraControls = useCameraControls(cameraRef, containerRef, event => {
   if (editorStore.activeTool !== 'ROAD_DRAW' || roadStore.drawingContext.mode === 'FREE') return
   const point = screenToWorld(event)
@@ -286,7 +308,8 @@ function screenToWorld(event: Pick<MouseEvent, 'clientX' | 'clientY'>): Point2D 
   const target = new THREE.Vector3()
   const drawing = editorStore.activeTool === 'ROAD_DRAW'
   if (drawing) drawPointer = { clientX: event.clientX, clientY: event.clientY }
-  pointerPlane.constant = drawing ? -roadStore.drawingContext.endElevation : 0
+  pointerPlane.constant = drawing ? -roadStore.drawingContext.endElevation
+    : curveEdit.value ? -curveEdit.value.source.elevation.endZ : 0
   if (raycaster.ray.intersectPlane(pointerPlane, target)) {
     return { x: target.x, y: target.z }
   }
@@ -527,7 +550,7 @@ function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile, cent
     `宽 ${profile.totalWidth}m`,
     `方向 ${heading.toFixed(0)}°`,
     ...(angle === null ? [] : [`最小夹角 ${angle.toFixed(0)}°`]),
-    `${slope.toFixed(1)}%`,
+    `${modeLabel[ctx.currentElevationMode]} ${slope.toFixed(1)}%`,
     `¥${cost.toLocaleString()}`,
   ]
   if (ctx.currentElevationMode !== 'GROUND' || ctx.endElevation || relativeHeight) {
@@ -539,7 +562,7 @@ function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile, cent
     length,
     slopePct: slope,
     slopeLimit: SLOPE_LIMITS[ctx.currentElevationMode],
-    allowSteep: editorStore.allowSteepSlope,
+    allowSteep: ctx.currentElevationMode === 'ANARCHY',
   })
   if (!validation.valid) {
     hud.invalid = true
@@ -740,7 +763,9 @@ function positionCurveGuide(): void {
   const guide = curveGuide.value
   if (!svg || !camera || !guide) return
   const width = svg.clientWidth, height = svg.clientHeight
-  const points = guide.map(p => new THREE.Vector3(p.x, 0, p.y).project(camera))
+  const ctx = roadStore.drawingContext
+  const elevation = editableCurve.value?.elevation ?? { startZ: ctx.startElevation, endZ: ctx.endElevation }
+  const points = guide.map((p, i) => new THREE.Vector3(p.x, i === 0 ? elevation.startZ : elevation.endZ, p.y).project(camera))
   svg.style.visibility = points[1].z > 1 ? 'hidden' : 'visible'
   const screen = points.map(p => [(1 + p.x) * width / 2, (1 - p.y) * height / 2])
   svg.querySelector('polyline')?.setAttribute('points', screen.map(p => p.join(',')).join(' '))
@@ -769,7 +794,7 @@ function previewCurveEdit(raw: Point2D): void {
     metrics: `长度 ${polylineLength(line).toFixed(1)}m`,
     reason, invalid: !!reason,
   }
-  drawPreviewRoad(line[0], line[line.length - 1], seg.profile, line, seg.elevation.startZ)
+  drawPreviewRoad(line, seg.profile, seg.elevation)
 }
 
 function cancelCurveEdit(): void {
@@ -791,7 +816,7 @@ async function commitCurveEdit(): Promise<void> {
   }
   const line = buildQuadraticCenterLine(source.centerLine[0], point, source.centerLine[source.centerLine.length - 1])
   try {
-    const meshData = await buildRoadMesh(line, source.profile, source.elevation.startZ)
+    const meshData = await buildSegmentGeometry(line, source.profile, source.elevation)
     if (curveEdit.value !== edit || editableCurve.value !== source || !isCurrentHistorySession(session)) return
     await executeHistoryCommand(new UpdateSegmentCommand(source.id, {
       controlPoint: point, centerLine: line, length: polylineLength(line), meshData,
@@ -859,12 +884,14 @@ const gizmoDragStartPos = ref<Point2D | null>(null)
 
 // Road preview materials (shared, not disposed per-frame)
 const previewSurfaceMaterial = new THREE.MeshBasicMaterial({
-  color: 0x3a7bd5,
+  color: 0x28a867,
   transparent: true,
   opacity: 0.4,
   side: THREE.DoubleSide,
   depthWrite: false,
 })
+const previewNearLimitMaterial = previewSurfaceMaterial.clone()
+previewNearLimitMaterial.color.setHex(0xe5ac28)
 /** 坡度超限时的路面色（模块级共享，避免每帧新建材质泄漏） */
 const previewSurfaceOverLimitMaterial = new THREE.MeshBasicMaterial({
   color: 0xcc3333,
@@ -925,10 +952,6 @@ const RESTRICTION_OPTIONS: { value: TurnRestrictionType['restriction']; label: s
   { value: 'NONE', label: '无限制' },
 ]
 const restrictionOpts = RESTRICTION_OPTIONS
-
-async function buildRoadMesh(centerLine: Point2D[], profile: CrossSectionProfile, elevation: number): Promise<MeshData> {
-  return buildSegmentGeometry(centerLine, profile, elevation)
-}
 
 function makePreviewLine(
   start: Point2D, end: Point2D,
@@ -1301,83 +1324,39 @@ async function handleMeasure(event: MouseEvent, sessionId: HistorySessionId): Pr
   clearMeasureState()
 }
 
-function drawPreviewRoad(
-  start: Point2D,
-  end: Point2D,
-  profile: CrossSectionProfile,
-  centerLine?: Point2D[],
-  baseElevation = 0,
-): void {
+function drawPreviewRoad(pts: Point2D[], profile: CrossSectionProfile, elevation: ElevationProfile): void {
   const scene = sceneRef.value
   if (!scene) return
   clearPreview()
-
-  // Use provided centerLine (curve) or fall back to straight [start, end]
-  const pts = centerLine && centerLine.length >= 2 ? centerLine : [start, end]
-  const length = approximateCurveLength(pts)
+  const length = polylineLength(pts)
   if (length < 0.5) return
 
+  const start = pts[0], end = pts[pts.length - 1]
   const halfWidth = profile.totalWidth / 2
-  const E = baseElevation + 0.15
-
+  const sections = roadSections(pts, elevation)
+  const slopePct = slopePercent(elevation.startZ, elevation.endZ, length)
+  const slopeLimit = SLOPE_LIMITS[elevation.mode]
+  const surfaceMat = drawHud.value?.invalid ? previewSurfaceOverLimitMaterial
+    : slopePct >= slopeLimit * 0.8 ? previewNearLimitMaterial : previewSurfaceMaterial
   const group = new THREE.Group()
-
-  // Semi-transparent road surface — red if slope exceeds limit
-  const editing = curveEdit.value?.source.elevation
-  const elevDiff = editing ? editing.endZ - editing.startZ : roadStore.drawingContext.endElevation - roadStore.drawingContext.startElevation
-  const slopePct = length > 0.01 ? Math.abs(elevDiff / length * 100) : 0
-  const elevationMode: ElevationMode = editing?.mode ?? roadStore.drawingContext.currentElevationMode
-  const slopeLimit = SLOPE_LIMITS[elevationMode]
-  const slopeOverLimit = slopePct > slopeLimit
   group.name = 'road-preview'
-  const surfaceMat = drawHud.value?.invalid || (slopeOverLimit && !editorStore.allowSteepSlope)
-    ? previewSurfaceOverLimitMaterial : previewSurfaceMaterial
+  const ribbon = triangulateRibbon(sections, halfWidth, 0, 0.15)
+  const surface = new THREE.BufferGeometry()
+  surface.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3))
+  surface.setIndex(new THREE.BufferAttribute(ribbon.indices, 1))
+  group.add(new THREE.Mesh(surface, surfaceMat))
 
-  // Build ribbon surface from centerLine
-  const leftEdge = offsetCenterLineLocal(pts, halfWidth)
-  const rightEdge = offsetCenterLineLocal(pts, -halfWidth)
-  if (leftEdge.length === rightEdge.length && leftEdge.length >= 2) {
-    const verts: number[] = []
-    const norms: number[] = []
-    const idx: number[] = []
-    for (let i = 0; i < leftEdge.length; i++) {
-      verts.push(leftEdge[i].x, E, leftEdge[i].y)
-      norms.push(0, 1, 0)
-      verts.push(rightEdge[i].x, E, rightEdge[i].y)
-      norms.push(0, 1, 0)
-    }
-    for (let i = 0; i < leftEdge.length - 1; i++) {
-      const a = i * 2, b = i * 2 + 1, c = (i + 1) * 2, d = (i + 1) * 2 + 1
-      idx.push(a, b, c, c, b, d)
-    }
-    const surfGeom = new THREE.BufferGeometry()
-    surfGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts), 3))
-    surfGeom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(norms), 3))
-    surfGeom.setIndex(idx)
-    group.add(new THREE.Mesh(surfGeom, surfaceMat))
-  }
-
-  // 预览与成路共用断面布局，包括非对称人行道和隔离带。
-  for (const { offset, kind } of buildMarkingSpecs(profile)) {
-    const points = offsetCenterLineLocal(pts, offset)
+  const specs = buildMarkingSpecs(profile)
+  for (const offset of [-halfWidth, halfWidth]) specs.push({ offset, kind: 'WHITE_SOLID' })
+  for (const { offset, kind } of specs) {
     const geometry = new THREE.BufferGeometry().setFromPoints(
-      points.map(p => new THREE.Vector3(p.x, E + 0.01, p.y)),
+      sections.map(p => new THREE.Vector3(p.x + p.nx * offset, p.z + 0.16, p.y + p.ny * offset)),
     )
     const material = kind === 'YELLOW_SOLID' ? previewCenterLineMaterial
       : kind === 'WHITE_DASHED' ? previewLaneDividerMaterial : previewEdgeMaterial
     const line = new THREE.Line(geometry, material)
     if (kind === 'WHITE_DASHED') line.computeLineDistances()
     group.add(line)
-  }
-
-  // Edge lines (road surface boundary)
-  for (const edge of [leftEdge, rightEdge]) {
-    if (edge.length >= 2) {
-      const eg = new THREE.BufferGeometry().setFromPoints(
-        edge.map(p => new THREE.Vector3(p.x, E + 0.01, p.y))
-      )
-      group.add(new THREE.Line(eg, previewEdgeMaterial))
-    }
   }
 
   // Measurement label (length + slope + mode)
@@ -1389,41 +1368,14 @@ function drawPreviewRoad(
   const perpX = -dy / baseLen
   const perpY = dx / baseLen
   const slopeStr = slopePct.toFixed(1)
-  const modeLabel: Record<string, string> = { GROUND: '地面', BRIDGE: '高架', TUNNEL: '隧道', ANARCHY: '自由' }
-  const slopeWarning = slopeOverLimit ? ' !坡度超限' : ''
-  const label = createMeasurementSprite(`${length.toFixed(1)}m | ${slopeStr}% | ${modeLabel[elevationMode] ?? elevationMode}${slopeWarning}`)
-  label.position.set(midPt.x + perpX * (halfWidth + 2), E + 0.8, midPt.y + perpY * (halfWidth + 2))
+  const label = createMeasurementSprite(`${length.toFixed(1)}m | ${slopeStr}% | ${modeLabel[elevation.mode]}`)
+  const midZ = pts.length === 2 ? (elevation.startZ + elevation.endZ) / 2 : sections[midIdx].z
+  label.position.set(midPt.x + perpX * (halfWidth + 2), midZ + 0.95, midPt.y + perpY * (halfWidth + 2))
   group.add(label)
 
   scene.add(group)
   previewGroup = group
 }
-
-function offsetCenterLineLocal(centerLine: Point2D[], offset: number): Point2D[] {
-  if (centerLine.length < 2) return centerLine.map(p => ({ ...p }))
-  const result: Point2D[] = []
-  for (let i = 0; i < centerLine.length; i++) {
-    let nx: number, ny: number
-    if (i === 0) {
-      nx = centerLine[1].x - centerLine[0].x
-      ny = centerLine[1].y - centerLine[0].y
-    } else if (i === centerLine.length - 1) {
-      nx = centerLine[i].x - centerLine[i - 1].x
-      ny = centerLine[i].y - centerLine[i - 1].y
-    } else {
-      nx = centerLine[i + 1].x - centerLine[i - 1].x
-      ny = centerLine[i + 1].y - centerLine[i - 1].y
-    }
-    const len = Math.sqrt(nx * nx + ny * ny)
-    if (len < 1e-10) { result.push({ ...centerLine[i] }); continue }
-    result.push({
-      x: centerLine[i].x + (-ny / len) * offset,
-      y: centerLine[i].y + (nx / len) * offset,
-    })
-  }
-  return result
-}
-
 
 function recalculateBoundaryForNode(nodeId: string): void {
   const node = roadStore.getNode(nodeId)
@@ -1830,7 +1782,7 @@ function updateHoverFeedback(target: DrawSnapTarget): void {
   const reason = junctionFull(target) ? JUNCTION_LIMIT_MESSAGE : placement && 'error' in placement ? placement.error : null
   drawHud.value = {
     snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
-    metrics: `起点高程 ${roadStore.drawingContext.endElevation.toFixed(2)}m`,
+    metrics: `${modeLabel[roadStore.drawingContext.currentElevationMode]} · 起点高程 ${roadStore.drawingContext.endElevation.toFixed(2)}m · F1/F2/F3 换层 · Ctrl+Shift+A 切换例外`,
     reason,
     invalid: !!reason,
   }
@@ -1878,7 +1830,7 @@ function updateDrawFeedback(path: DrawPath): DrawHudState {
   if (guide) hud.snapLabel = '约束：' + ({ PARALLEL: '平行', PERPENDICULAR: '垂直', ANGLE: '15° 倍数' })[guide.type]
   drawHud.value = hud
   drawCursor.value = hud.invalid ? 'not-allowed' : 'crosshair'
-  drawPreviewRoad(line[0], target.point, profile, line, ctx.startElevation)
+  drawPreviewRoad(line, profile, { startZ: ctx.startElevation, endZ: ctx.endElevation, mode: ctx.currentElevationMode })
   return hud
 }
 
@@ -2003,7 +1955,7 @@ async function confirmDrawSegment(path: DrawPath, sessionId: HistorySessionId): 
   const elevation = { startZ: startResolved.node.elevation, endZ: endResolved.node.elevation, mode: ctx.currentElevationMode }
   submitting = origin
   try {
-    const meshData = await buildRoadMesh(centerLine, profile, elevation.startZ)
+    const meshData = await buildSegmentGeometry(centerLine, profile, elevation)
     if (!isCurrentHistorySession(sessionId) || pendingStart !== origin || editorStore.activeTool !== 'ROAD_DRAW') return
     const segment = createSegmentFromPoints({
       id: genId(),
@@ -2259,7 +2211,7 @@ function rebuildSegmentsForNode(nodeId: string): void {
       const endNode = roadStore.getNode(seg.endNodeId)
       if (startNode && endNode) {
         const newCenterLine = rebuildCurvedCenterLine(seg, startNode.position, endNode.position)
-        roadStore.updateSegment(segId, { centerLine: newCenterLine, length: approximateCurveLength(newCenterLine) })
+        roadStore.updateSegment(segId, { centerLine: newCenterLine, length: approximateCurveLength(newCenterLine), meshData: undefined })
         const updated = roadStore.getSegment(segId)
         if (updated) {
           roadRenderer.removeSegment(segId)
@@ -2489,7 +2441,7 @@ async function handleRoadUpgrade(event: MouseEvent, sessionId: HistorySessionId)
   let command: UpgradeSegmentCommand | null = null
 
   try {
-    const meshData = await buildRoadMesh(segment.centerLine, profile, segment.elevation.startZ)
+    const meshData = await buildSegmentGeometry(segment.centerLine, profile, segment.elevation)
     if (!isCurrentHistorySession(sessionId) || roadStore.getSegment(segment.id) !== segment ||
       editorStore.activeTool !== 'ROAD_UPGRADE') return
     command = new UpgradeSegmentCommand(segment.id, profile, meshData)
@@ -2536,7 +2488,7 @@ async function createParallelRoad(sourceId?: string): Promise<void> {
   if (!draft) return
   parallelBusy.value = true
   try {
-    draft.segment.meshData = await buildRoadMesh(draft.segment.centerLine, profile, draft.segment.elevation.startZ)
+    draft.segment.meshData = await buildSegmentGeometry(draft.segment.centerLine, profile, draft.segment.elevation)
     if (!isCurrentHistorySession(sessionId) || editorStore.activeTool !== 'PARALLEL_ROAD' ||
         roadStore.getSegment(sourceId) !== source) return
     await executeHistoryCommand(new CreateParallelSegmentCommand(
@@ -2560,7 +2512,7 @@ function getLaneAnchorPositions(segmentId: string): LaneAnchor[] {
   const points = laneAnchors(segment)
   return roadStore.getLanesBySegment(segmentId).map(lane => ({
     segmentId, laneId: lane.id, laneIndex: lane.index,
-    point: points[lane.index], elevation: segment.elevation.startZ,
+    point: points[lane.index], elevation: (segment.elevation.startZ + segment.elevation.endZ) / 2,
   }))
 }
 
@@ -2596,10 +2548,13 @@ function updateLaneConnectorMeshes(): void {
   }
   for (const connector of trafficRuleStore.laneConnectors.values()) {
     const fromLane = roadStore.lanes.get(connector.fromLaneId)
-    if (!fromLane) continue
+    const toLane = roadStore.lanes.get(connector.toLaneId)
+    const from = fromLane && roadStore.getSegment(fromLane.segmentId)
+    const to = toLane && roadStore.getSegment(toLane.segmentId)
+    if (!from || !to) continue
     const geom = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(connector.fromAnchor.x, 0.15, connector.fromAnchor.y),
-      new THREE.Vector3(connector.toAnchor.x, 0.15, connector.toAnchor.y),
+      new THREE.Vector3(connector.fromAnchor.x, (from.elevation.startZ + from.elevation.endZ) / 2 + 0.15, connector.fromAnchor.y),
+      new THREE.Vector3(connector.toAnchor.x, (to.elevation.startZ + to.elevation.endZ) / 2 + 0.15, connector.toAnchor.y),
     ])
     const line = new THREE.Line(geom, laneConnectorMaterial)
     line.userData.connectorId = connector.id
@@ -2912,7 +2867,7 @@ async function onMeshRebuildNeeded(): Promise<void> {
       const meshData = await buildSegmentGeometry(
         seg.centerLine,
         seg.profile,
-        seg.elevation.startZ,
+        seg.elevation,
       )
       if (roadStore.getSegment(seg.id) !== seg) continue
       roadStore.updateSegment(seg.id, { meshData })
@@ -3077,7 +3032,14 @@ function onKeyDown(event: KeyboardEvent): void {
     applyElevationDelta(0)
   } else if (event.ctrlKey && event.shiftKey && (event.key === 'a' || event.key === 'A')) {
     event.preventDefault()
-    roadStore.setElevationMode('ANARCHY')
+    if (event.repeat) return
+    const mode = roadStore.drawingContext.currentElevationMode
+    if (mode === 'ANARCHY') roadStore.setElevationMode(previousMode)
+    else {
+      previousMode = mode
+      roadStore.setElevationMode('ANARCHY')
+    }
+    if (lastDrawRaw && editorStore.activeTool === 'ROAD_DRAW') updateDrawPreview(lastDrawRaw, false)
   } else if (event.key === 'F5' && !isEditableTarget(event)) {
     event.preventDefault()
     editorStore.toggleSnap()
@@ -3196,7 +3158,7 @@ watch(
       updateLaneAnchorMeshes()
     }
     syncRendererWithStore()
-    decalRenderer.syncAllDecals()
+    updateLaneConnectorMeshes()
     updateAngleAnnotations()
     if (editorStore.activeTool === 'NODE_ADJUST') {
       updateNodeAdjustVisuals()
@@ -3275,7 +3237,10 @@ function updateTrafficLightRender(): void {
   for (const light of trafficRuleStore.trafficLights.values()) {
     const node = roadStore.getNode(light.nodeId)
     if (!node || node.controlMode !== 'TRAFFIC_LIGHT') continue
-    if (!roadRenderer.trafficLightGroups.has(light.nodeId)) {
+    const group = roadRenderer.trafficLightGroups.get(light.nodeId)
+    if (group) {
+      group.position.set(node.position.x, node.elevation, node.position.y)
+    } else {
       roadRenderer.addTrafficLight(light.nodeId, node.position, node.elevation)
     }
     // Determine lamp states from current step's greenLanes
@@ -3375,18 +3340,8 @@ onMounted(() => {
       }
       const buf = simStore.getVehicleView()
       if (buf) {
-        const lanePositions = new Map<string, THREE.Vector3[]>()
-        for (const lane of roadStore.lanes.values()) {
-          const seg = roadStore.getSegment(lane.segmentId)
-          const pts = (seg?.centerLine ?? []).map(p => new THREE.Vector3(p.x, 0, p.y))
-          lanePositions.set(lane.id, pts)
-        }
-        vehicleRenderer.updateFromBuffer(
-          buf,
-          simStore.vehicleCount,
-          lanePositions,
-          Array.from(roadStore.lanes.keys()),
-        )
+        const { paths, ids } = vehiclePaths.value
+        vehicleRenderer.updateFromBuffer(buf, simStore.vehicleCount, paths, ids)
         // Flight lines: render if enabled and simulation is running
         if (evaluationStore.flightLineVisible) {
           const laneGeos = new Map(
@@ -3437,6 +3392,7 @@ onBeforeUnmount(() => {
   // 画路预览：先移除场景节点并释放 geometry，再释放共享材质
   clearPreview()
   previewSurfaceMaterial.dispose()
+  previewNearLimitMaterial.dispose()
   previewSurfaceOverLimitMaterial.dispose()
   previewLaneDividerMaterial.dispose()
   previewCenterLineMaterial.dispose()
@@ -3470,6 +3426,7 @@ onBeforeUnmount(() => {
   tangentHandleMaterial.dispose()
   tangentHandleActiveMaterial.dispose()
   tangentLineMaterial.dispose()
+  vehicleRenderer.dispose()
   decalRenderer.dispose()
   roadRenderer.dispose()
   cameraControls.detach()

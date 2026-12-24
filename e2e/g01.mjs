@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { bridge10, reachable } from './g01-checks.mjs'
+import { checkRenderedPaths } from './render-checks.mjs'
 import { runProjectTest } from './project-browser.mjs'
 import { projectChecks, scene } from './project-checks.mjs'
 
@@ -18,6 +19,7 @@ await runProjectTest(async (page, base) => {
     await page.reload()
     await ready(saved.topologyData.segments.length)
     assert.deepEqual(await current(), scene(saved))
+    await checkRenderedPaths(page)
   }
   await page.goto(base + 'login')
   await page.locator('.tab').last().click()
@@ -63,6 +65,7 @@ await runProjectTest(async (page, base) => {
   const ramp = joined.segments.find(s => s.startNodeId === bridge.startNodeId && s.endNodeId === ground.startNodeId)
   assert.equal(ramp.elevation.startZ, 10)
   assert.equal(ramp.elevation.endZ, 0)
+  await checkRenderedPaths(page)
   for (const [a, b] of [[from, to], [to, from]]) {
     assert.equal(reachable(joined, a, b), true)
     assert.equal(reachable(joined, a, b, ramp.id), false)

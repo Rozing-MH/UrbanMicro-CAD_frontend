@@ -1,3 +1,4 @@
+import { roadSections, sectionInterval, type RoadSection, type RoadPath } from '@/services/roadElevation'
 import * as THREE from 'three'
 import { laneLayout } from './roadProfiles'
 import type { CrossSectionProfile, Point2D } from '@/types/road-network'
@@ -61,104 +62,45 @@ interface RibbonBuffers {
   indices: number[]
 }
 
-function computeUnitNormals(points: Point2D[]): Point2D[] {
-  return points.map((point, i) => {
-    const prev = points[Math.max(0, i - 1)]
-    const next = points[Math.min(points.length - 1, i + 1)]
-    const dx = next.x - prev.x
-    const dy = next.y - prev.y
-    const len = Math.hypot(dx, dy)
-    if (len < 1e-9) return { x: 0, y: 1 }
-    return { x: -dy / len, y: dx / len }
+function appendRibbon(buffers: RibbonBuffers, sections: RoadSection[], offset: number, lift: number): void {
+  const base = buffers.positions.length / 3
+  const left = offset + MARKING_WIDTH / 2
+  const right = offset - MARKING_WIDTH / 2
+  sections.forEach(({ x, y, z, nx, ny }, i) => {
+    buffers.positions.push(
+      x + nx * left, z + lift, y + ny * left,
+      x + nx * right, z + lift, y + ny * right,
+    )
+    if (i === 0) return
+    const a = base + (i - 1) * 2
+    buffers.indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3)
   })
 }
 
-/** 把一条折线按横向偏移扩展成带宽度的三角带，追加到共享缓冲区 */
-function appendRibbon(
-  buffers: RibbonBuffers,
-  points: Point2D[],
-  offset: number,
-  elevation: number,
-): void {
-  if (points.length < 2) return
-  const base = buffers.positions.length / 3
-  const halfMark = MARKING_WIDTH / 2
-  const normals = computeUnitNormals(points)
-
-  for (let i = 0; i < points.length; i++) {
-    const point = points[i]
-    const normal = normals[i]
-    buffers.positions.push(
-      point.x + normal.x * (offset + halfMark), elevation, point.y + normal.y * (offset + halfMark),
-      point.x + normal.x * (offset - halfMark), elevation, point.y + normal.y * (offset - halfMark),
-    )
-    if (i < points.length - 1) {
-      const left = base + i * 2
-      const right = left + 1
-      const nextLeft = left + 2
-      const nextRight = left + 3
-      buffers.indices.push(left, nextLeft, right, right, nextLeft, nextRight)
-    }
+// 在原始断面之间裁切，保留弯道法线与全段里程，不能从每条虚线的起点重新爬坡。
+function cutAt(sections: RoadSection[], arc: number): RoadSection {
+  const i = sectionInterval(sections, arc)
+  const a = sections[i], b = sections[i + 1]
+  const t = (arc - a.arc) / (b.arc - a.arc || 1)
+  return {
+    arc, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t,
+    nx: a.nx + (b.nx - a.nx) * t, ny: a.ny + (b.ny - a.ny) * t,
+    z: a.z + (b.z - a.z) * t,
   }
 }
 
-function buildUpNormals(vertexCount: number): Float32Array {
-  const normals = new Float32Array(vertexCount * 3)
-  for (let i = 0; i < vertexCount; i++) normals[i * 3 + 1] = 1
-  return normals
-}
-
-function cumulativeLengths(points: Point2D[]): number[] {
-  const lengths = [0]
-  for (let i = 1; i < points.length; i++) {
-    lengths.push(lengths[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y))
-  }
-  return lengths
-}
-
-/** 在折线上按弧长取点（超出范围夹紧到端点） */
-function pointAtDistance(points: Point2D[], lengths: number[], distance: number): Point2D {
-  const total = lengths[lengths.length - 1]
-  if (distance <= 0) return { ...points[0] }
-  if (distance >= total) return { ...points[points.length - 1] }
-
-  for (let i = 1; i < points.length; i++) {
-    if (lengths[i] < distance) continue
-    const span = lengths[i] - lengths[i - 1]
-    const t = span > 1e-9 ? (distance - lengths[i - 1]) / span : 0
-    return {
-      x: points[i - 1].x + (points[i].x - points[i - 1].x) * t,
-      y: points[i - 1].y + (points[i].y - points[i - 1].y) * t,
-    }
-  }
-  return { ...points[points.length - 1] }
-}
-
-function extractSlice(
-  points: Point2D[],
-  lengths: number[],
-  start: number,
-  end: number,
-): Point2D[] {
-  const slice = [pointAtDistance(points, lengths, start)]
-  for (let i = 0; i < points.length; i++) {
-    if (lengths[i] > start + 1e-6 && lengths[i] < end - 1e-6) slice.push({ ...points[i] })
-  }
-  slice.push(pointAtDistance(points, lengths, end))
-  return slice.length >= 2 ? slice : []
-}
-
-function splitDashes(points: Point2D[]): Point2D[][] {
-  const lengths = cumulativeLengths(points)
-  const total = lengths[lengths.length - 1]
-  const sections: Point2D[][] = []
-  const stride = DASH_LENGTH + DASH_GAP
-  for (let start = 0; start < total - 0.1; start += stride) {
+function splitDashes(sections: RoadSection[]): RoadSection[][] {
+  const total = sections[sections.length - 1].arc
+  const dashes: RoadSection[][] = []
+  for (let start = 0; start < total; start += DASH_LENGTH + DASH_GAP) {
     const end = Math.min(start + DASH_LENGTH, total)
-    if (end - start < 0.3) continue
-    sections.push(extractSlice(points, lengths, start, end))
+    if (end - start < 0.3) break
+    const dash = [cutAt(sections, start)]
+    for (let i = sectionInterval(sections, start) + 1; sections[i].arc < end; i++) dash.push(sections[i])
+    dash.push(cutAt(sections, end))
+    dashes.push(dash)
   }
-  return sections
+  return dashes
 }
 
 /**
@@ -168,15 +110,22 @@ function splitDashes(points: Point2D[]): Point2D[][] {
 export function buildMarkingGeometries(
   centerLine: Point2D[],
   profile: CrossSectionProfile,
-  elevation: number,
+  elevation: RoadPath['elevation'] | number = 0,
+  lift = 0,
 ): { kind: MarkingKind; geometry: THREE.BufferGeometry }[] {
   if (centerLine.length < 2) return []
 
+  const sections = roadSections(centerLine, typeof elevation === 'number' ? { startZ: elevation, endZ: elevation } : elevation)
+  let dashes: RoadSection[][] | undefined
   const buffersByKind = new Map<MarkingKind, RibbonBuffers>()
   for (const spec of buildMarkingSpecs(profile)) {
     const buffers = buffersByKind.get(spec.kind) ?? { positions: [], indices: [] }
-    const sections = spec.kind === 'WHITE_DASHED' ? splitDashes(centerLine) : [centerLine]
-    for (const section of sections) appendRibbon(buffers, section, spec.offset, elevation)
+    if (spec.kind === 'WHITE_DASHED') {
+      dashes ??= splitDashes(sections)
+      for (const dash of dashes) appendRibbon(buffers, dash, spec.offset, lift)
+    } else {
+      appendRibbon(buffers, sections, spec.offset, lift)
+    }
     buffersByKind.set(spec.kind, buffers)
   }
 
@@ -184,10 +133,9 @@ export function buildMarkingGeometries(
   for (const [kind, buffers] of buffersByKind) {
     if (buffers.indices.length === 0) continue
     const geometry = new THREE.BufferGeometry()
-    const vertexCount = buffers.positions.length / 3
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(buffers.positions, 3))
-    geometry.setAttribute('normal', new THREE.BufferAttribute(buildUpNormals(vertexCount), 3))
     geometry.setIndex(buffers.indices)
+    geometry.computeVertexNormals()
     geometries.push({ kind, geometry })
   }
   return geometries

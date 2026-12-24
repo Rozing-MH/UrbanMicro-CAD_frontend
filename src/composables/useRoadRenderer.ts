@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import { type Ref } from 'vue'
 import type { RoadSegment, RoadNode, MeshData, Point2D } from '@/types/road-network'
-import { triangulatePolygon } from '@/adapters/DelaunayTriangulator'
+import { roadSections } from '@/services/roadElevation'
+import { triangulatePolygon, triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { createAsphaltTexture, ASPHALT_TILE_METERS } from '@/utils/asphaltTexture'
 import { buildMarkingGeometries, type MarkingKind } from '@/utils/roadMarkings'
 
@@ -112,76 +113,8 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       return new THREE.BufferGeometry()
     }
 
-    const cl = seg.centerLine
-    const halfWidth = (seg.profile?.totalWidth ?? 8) / 2
-    const z = seg.elevation?.startZ ?? 0
-
-    if (cl.length <= 2) {
-      const start = cl[0]
-      const end = cl[cl.length - 1]
-      const dx = end.x - start.x
-      const dy = end.y - start.y
-      const len = Math.hypot(dx, dy) || 1
-      const nx = -dy / len
-      const ny = dx / len
-      const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.Float32BufferAttribute([
-        start.x + nx * halfWidth, z, start.y + ny * halfWidth,
-        start.x - nx * halfWidth, z, start.y - ny * halfWidth,
-        end.x + nx * halfWidth, z, end.y + ny * halfWidth,
-        end.x - nx * halfWidth, z, end.y - ny * halfWidth,
-      ], 3))
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3))
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2))
-      // 逆时针绕序（法向朝 +Y），避免被背面剔除导致路面不可见
-      geo.setIndex([0, 2, 1, 1, 2, 3])
-      return geo
-    }
-
-    const positions: number[] = []
-    const uvArr: number[] = []
-    const idxArr: number[] = []
-    let totalLen = 0
-    for (let i = 1; i < cl.length; i++) {
-      totalLen += Math.hypot(cl[i].x - cl[i - 1].x, cl[i].y - cl[i - 1].y)
-    }
-    let accLen = 0
-
-    for (let i = 0; i < cl.length; i++) {
-      let nx: number, ny: number
-      if (i === 0) {
-        nx = cl[1].x - cl[0].x; ny = cl[1].y - cl[0].y
-      } else if (i === cl.length - 1) {
-        nx = cl[i].x - cl[i - 1].x; ny = cl[i].y - cl[i - 1].y
-      } else {
-        nx = cl[i + 1].x - cl[i - 1].x; ny = cl[i + 1].y - cl[i - 1].y
-      }
-      const segLen = Math.hypot(nx, ny) || 1
-      const perpX = -ny / segLen
-      const perpY = nx / segLen
-
-      positions.push(
-        cl[i].x + perpX * halfWidth, z, cl[i].y + perpY * halfWidth,
-        cl[i].x - perpX * halfWidth, z, cl[i].y - perpY * halfWidth,
-      )
-      const v = totalLen > 0 ? accLen / totalLen : 0
-      uvArr.push(v, 0, v, 1)
-
-      if (i < cl.length - 1) {
-        const li = i * 2, ri = i * 2 + 1, nli = (i + 1) * 2, nri = (i + 1) * 2 + 1
-        idxArr.push(li, nli, ri, ri, nli, nri)
-      }
-      if (i > 0) {
-        accLen += Math.hypot(cl[i].x - cl[i - 1].x, cl[i].y - cl[i - 1].y)
-      }
-    }
-
-    const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(cl.length * 6).fill(0).map((_, i) => i % 3 === 1 ? 1 : 0), 3))
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2))
-    geo.setIndex(idxArr)
-    return geo
+    const sections = roadSections(seg.centerLine, seg.elevation ?? { startZ: 0, endZ: 0 })
+    return meshDataToGeometry(triangulateRibbon(sections, (seg.profile?.totalWidth ?? 8) / 2))
   }
 
   function polylineLength(centerLine: Point2D[]): number {
@@ -221,12 +154,11 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     segmentMarkings.delete(segmentId)
   }
 
-  /** 由断面派生默认车道标线，几何烘焙在同一高程，材质共享 */
+  /** 由断面派生默认车道标线，随路面抬升，材质共享 */
   function addMarkings(seg: RoadSegment): void {
     if (!scene.value || !seg.centerLine || seg.centerLine.length < 2) return
-    const elevation = (seg.elevation?.startZ ?? 0) + MARKING_Y_OFFSET
     const meshes: THREE.Mesh[] = []
-    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, elevation)) {
+    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation, MARKING_Y_OFFSET)) {
       const mesh = new THREE.Mesh(geometry, getMarkingMaterial(kind))
       mesh.renderOrder = 2
       mesh.userData.segmentId = seg.id

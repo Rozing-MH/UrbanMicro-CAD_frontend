@@ -1,5 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { HistoryStack } from '@/commands/HistoryStack'
+import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
+import { roadSections } from '@/services/roadElevation'
 import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import {
   BatchDeleteCommand,
@@ -8,6 +10,8 @@ import {
   MoveNodeCommand,
   SetCrosswalkCommand,
   SetCrossSectionCommand,
+  SetElevationCommand,
+  UpdateNodeCommand,
   SetLaneArrowCommand,
   SetLaneConnectorCommand,
   SetLaneRestrictionCommand,
@@ -119,6 +123,50 @@ function seedNetwork(profile?: CrossSectionProfile) {
 describe('road commands', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+  })
+
+  it('G02 updates a shared summit atomically, validates both slopes and restores mesh and rules', async () => {
+    const { road, rules } = seedNetwork()
+    road.addNode(makeNode('n3', 150))
+    road.addSegment({ ...makeSegment('s2','n2','n3'), centerLine: [{x:100,y:0},{x:150,y:0}], length:50 })
+    rules.setLaneRestriction(makeRestriction('s2:lane:0'))
+    const history = new HistoryStack()
+    const session = history.startSession()
+    const profile = road.getSegment('s1')!.elevation
+    const mesh = triangulateRibbon(roadSections(road.getSegment('s1')!.centerLine, profile),5)
+    road.rebuildSegmentMeshData('s1',mesh)
+    const heights = () => [road.getSegment('s1')!.elevation.endZ, road.getNode('n2')!.elevation, road.getSegment('s2')!.elevation.startZ]
+    const version = road.topologyVersion
+    await expect(history.execute(new SetElevationCommand('s1', { ...profile, endZ:3 }), session)).rejects.toThrow(/s2.*坡度超限/)
+    expect(road.topologyVersion).toBe(version)
+    expect(history.canUndo()).toBe(false)
+    expect(heights()).toEqual([0,0,0])
+    await history.execute(new SetElevationCommand('s1', { ...profile, endZ:2.5 }), session)
+    expect(heights()).toEqual([2.5,2.5,2.5])
+    expect(road.getSegment('s1')?.meshData).toBeUndefined()
+    await history.execute(new UpdateNodeCommand('n2', {elevation:-2}), session)
+    expect(heights()).toEqual([-2,-2,-2])
+    await history.undo(session)
+    expect(heights()).toEqual([2.5,2.5,2.5])
+    await history.undo(session)
+    expect(heights()).toEqual([0,0,0])
+    expect(road.getSegment('s1')?.meshData).toEqual(mesh)
+    await history.redo(session)
+    await history.redo(session)
+    expect(heights()).toEqual([-2,-2,-2])
+    expect(rules.laneRestrictions.get('s2:lane:0')?.speedLimit).toBe(40)
+  })
+
+  it('G02 rejects lowering a bridge to an unconnected at-grade crossing', () => {
+    const { road } = seedNetwork()
+    road.addNode({ ...makeNode('a',50,-100), elevation:5 })
+    road.addNode({ ...makeNode('b',50,100), elevation:5 })
+    road.addSegment({ ...makeSegment('bridge','a','b'), centerLine:[{x:50,y:-100},{x:50,y:100}],
+      length:200, elevation:{ startZ:5,endZ:5,mode:'BRIDGE' } })
+    const cmd = new SetElevationCommand('bridge', {startZ:0,endZ:0,mode:'GROUND'})
+    expect(() => cmd.execute()).toThrow(/新增交叉/)
+    expect(road.getNode('a')?.elevation).toBe(5)
+    expect(road.getSegment('bridge')?.elevation.endZ).toBe(5)
   })
 
   describe('DrawRoadCommand', () => {

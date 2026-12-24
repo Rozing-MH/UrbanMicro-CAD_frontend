@@ -153,7 +153,7 @@ export const useCrossSectionEditorStore = defineStore('crossSectionEditor', () =
     const editingOriginal = segmentId === targetSegmentId.value
     if (editingOriginal && sourceProfile !== segment.profile) throw new Error('断面已变化，请重新打开编辑器')
     const draft = profile.value
-    const mesh = await buildSegmentGeometry(segment.centerLine, p, segment.elevation.startZ)
+    const mesh = await buildSegmentGeometry(segment.centerLine, p, segment.elevation)
     if (!historyStack.isSessionActive(sessionId) || draft !== profile.value ||
       roadStore.getSegment(segmentId) !== segment || !roadStore.selectedSegmentIds.has(segmentId)) return
     try {

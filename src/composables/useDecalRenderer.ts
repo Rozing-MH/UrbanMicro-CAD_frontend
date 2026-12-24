@@ -3,6 +3,8 @@
  * 使用 Three.js DecalGeometry 将箭头/斑马线/标线投影到路面 mesh 表面
  */
 import * as THREE from 'three'
+import { roadSections } from '@/services/roadElevation'
+import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { laneLayout } from '@/utils/roadProfiles'
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js'
 import type { Ref } from 'vue'
@@ -139,7 +141,7 @@ export function useDecalRenderer(
 
   // ─── 工具：添加贴花 mesh ──────────────────────────────
 
-  function addDecal(key: string, geometry: DecalGeometry, material: THREE.MeshBasicMaterial): void {
+  function addDecal(key: string, geometry: THREE.BufferGeometry, material: THREE.MeshBasicMaterial): void {
     const s = scene.value
     if (!s) return
 
@@ -147,6 +149,7 @@ export function useDecalRenderer(
     removeDecal(key)
 
     const mesh = new THREE.Mesh(geometry, material)
+    mesh.name = key
     mesh.renderOrder = 1
     s.add(mesh)
     decalMeshes.set(key, mesh)
@@ -269,72 +272,25 @@ export function useDecalRenderer(
     const segment = roadStore.getSegment(lane.segmentId)
     if (!segment) return
 
-    const targetMesh = getTargetMesh(segmentMeshes, lane.segmentId)
-    if (!targetMesh) return
-
-    const centerLine = segment.centerLine
-    if (centerLine.length < 2) return
-
-    const startNode = roadStore.getNode(segment.startNodeId)
-    if (!startNode) return
-
-    // 计算车道横向偏移
+    if (!segmentMeshes.has(segment.id) || segment.centerLine.length < 2) return
     const laneOffset = computeLaneOffset(lane.segmentId, lane.index)
     if (laneOffset === null) return
 
-    // 车道边界偏移 = 车道中心偏移 + 车道半宽
-    const boundaryOffset = laneOffset + lane.width / 2
-
-    // 先清除旧标线
-    clearDecals(`marking:${lane.segmentId}:${laneId}`)
-
+    const key = `marking:${segment.id}:${laneId}`
+    clearDecals(key)
     const texture = getMarkingTexture(textureCache, markingType)
-    const matKey = `marking:${markingType}`
-    const material = getOrCreateMaterial(matKey, texture)
+    texture.wrapS = THREE.RepeatWrapping
+    const material = getOrCreateMaterial(`marking:${markingType}`, texture)
 
-    // 沿中心线分段投影标线贴花
-    const totalLen = segment.length
-    const segments = Math.ceil(totalLen / MARKING_SEGMENT_LEN)
-
-    for (let s = 0; s < segments; s++) {
-      const t0 = s / segments
-      const t1 = (s + 1) / segments
-      const tMid = (t0 + t1) / 2
-
-      // 插值中心点
-      const idx0 = Math.min(Math.floor(t0 * (centerLine.length - 1)), centerLine.length - 1)
-      const idx1 = Math.min(Math.floor(t1 * (centerLine.length - 1)), centerLine.length - 1)
-      const p0 = centerLine[idx0]
-      const p1 = centerLine[idx1]
-      const midX = (p0.x + p1.x) / 2
-      const midY = (p0.y + p1.y) / 2
-
-      // 高程插值
-      const z = startNode.elevation + (segment.elevation.endZ - segment.elevation.startZ) * tMid
-
-      // 方向角
-      const dx = p1.x - p0.x
-      const dy = p1.y - p0.y
-      const heading = Math.atan2(dy, dx)
-
-      // 法线偏移
-      const nx = -Math.sin(heading)
-      const ny = Math.cos(heading)
-
-      const position = new THREE.Vector3(
-        midX + nx * boundaryOffset,
-        z + DECAL_Y_OFFSET,
-        midY + ny * boundaryOffset,
-      )
-
-      const segLen = Math.min(MARKING_SEGMENT_LEN, totalLen * (t1 - t0))
-      const size = new THREE.Vector3(segLen, MARKING_WIDTH, DECAL_DEPTH)
-      const euler = new THREE.Euler(-Math.PI / 2, 0, -heading)
-
-      const geometry = new DecalGeometry(targetMesh, position, euler, size)
-      const key = `marking:${lane.segmentId}:${laneId}:${s}`
-      addDecal(key, geometry, material)
-    }
+    // 纹理横轴沿里程平铺，避免水平投影盒裁掉坡面，或点数少于分段数时贴花挤在起点。
+    const sections = roadSections(segment.centerLine, segment.elevation)
+    const ribbon = triangulateRibbon(sections, MARKING_WIDTH / 2, laneOffset + lane.width / 2, DECAL_Y_OFFSET)
+    sections.forEach(({ arc }, i) => ribbon.uvs.set([arc / MARKING_SEGMENT_LEN, 0, arc / MARKING_SEGMENT_LEN, 1], i * 4))
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3))
+    geometry.setAttribute('uv', new THREE.BufferAttribute(ribbon.uvs, 2))
+    geometry.setIndex(new THREE.BufferAttribute(ribbon.indices, 1))
+    addDecal(key, geometry, material)
   }
 
   // ─── clearDecals ─────────────────────────────────────
