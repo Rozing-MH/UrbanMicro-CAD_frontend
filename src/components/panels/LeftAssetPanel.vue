@@ -72,9 +72,9 @@
     <div v-else-if="activeTab === 'assets'" class="panel-content">
       <!-- Category filter -->
       <div v-if="assetCategories.length > 1" class="category-filter">
-        <select v-model="selectedCategory" class="category-select">
+        <select v-model="selectedCategory" class="category-select" aria-label="样例分类">
           <option value="">全部分类</option>
-          <option v-for="cat in assetCategories" :key="cat" :value="cat">{{ cat }}</option>
+          <option v-for="cat in assetCategories" :key="cat" :value="cat">{{ categoryName(cat) }}</option>
         </select>
       </div>
       <div v-if="loadingAssets" class="placeholder">
@@ -83,17 +83,17 @@
       </div>
       <div v-else-if="filteredAssets.length === 0" class="placeholder">
         <PackageIcon :size="20" />
-        <span>暂无资产</span>
+        <span>{{ assetsFailed ? '样例加载失败，请刷新重试' : '暂无匹配样例' }}</span>
       </div>
       <ul v-else class="asset-grid">
-        <li v-for="a in filteredAssets" :key="a.id" class="asset-card" draggable="true" @dragstart="onAssetDrag($event, a.id)">
-          <div class="asset-card-thumb">{{ a.category[0]?.toUpperCase() ?? '?' }}</div>
-          <div class="asset-card-info">
-            <div class="asset-card-name">{{ a.name }}</div>
-            <div class="asset-card-meta">{{ a.category }}</div>
-          </div>
-          <button class="asset-load-btn" title="加载到当前工程" @click.stop="onLoadAsset(a.id, a.name)">
-            <PlusIcon :size="14" />
+        <li v-for="a in filteredAssets" :key="a.id" class="asset-card">
+          <button class="asset-load-btn" :title="'加载到当前工程 · ' + a.name" @click="onLoadAsset(a.id, a.name)">
+            <span class="asset-card-info">
+              <span class="asset-card-name">{{ a.name }}</span>
+              <span v-if="a.name !== categoryName(a.category)" class="asset-card-meta">{{ categoryName(a.category) }}</span>
+            </span>
+            <LoaderIcon v-if="pendingAsset === a.id" :size="16" class="spin" />
+            <PlusIcon v-else :size="16" />
           </button>
         </li>
       </ul>
@@ -207,12 +207,15 @@ type TabId = 'sections' | 'assets' | 'layers' | 'simulation'
 interface TabDef { id: TabId; icon: Component; label: string; title: string }
 const tabs: TabDef[] = [
   { id: 'sections',   icon: RoadIcon,   label: '横断面', title: '横断面模板' },
-  { id: 'assets',     icon: BoxIcon,    label: '资源',   title: '项目资源' },
+  { id: 'assets',     icon: BoxIcon,    label: '样例',   title: '项目资源' },
   { id: 'layers',     icon: EyeIcon,    label: '图层',   title: '图层可见性' },
   { id: 'simulation', icon: GaugeIcon,  label: '仿真',   title: '仿真参数' },
 ]
 const activeTab = ref<TabId>('sections')
-watch(activeTab, () => csEditor.stopPreview())
+watch(activeTab, () => {
+  csEditor.stopPreview()
+  search.value = ''
+})
 const search = ref('')
 
 const profiles = ref<CrossSectionProfile[]>([])
@@ -221,6 +224,14 @@ const assets = ref<Array<{ id: string; name: string; category: string; thumbnail
 const loadingAssets = ref(false)
 const assetCategories = ref<string[]>([])
 const selectedCategory = ref('')
+const pendingAsset = ref('')
+let assetRequest = 0
+const assetsFailed = ref(false)
+const categories: Record<string, string> = {
+  BASIC_INTERSECTION: '基础路口', ROUNDABOUT: '环岛', CLOVERLEAF: '苜蓿叶立交',
+  DIAMOND: '菱形立交', TURBINE: '涡轮立交', CUSTOM: '自定义与其他',
+}
+const categoryName = (category: string) => categories[category] ?? category
 
 interface LayerToggle { id: string; label: string; visible: boolean }
 const layers = ref<LayerToggle[]>([
@@ -286,20 +297,23 @@ function onDragStart(ev: DragEvent, id: string): void {
   ev.dataTransfer?.setData('application/x-cross-section', id)
 }
 
-function onAssetDrag(ev: DragEvent, id: string): void {
-  ev.dataTransfer?.setData('application/x-asset', id)
-}
-
 const projectStore = useProjectStore()
 
 async function onLoadAsset(templateId: string, templateName: string): Promise<void> {
+  if (pendingAsset.value === templateId) return
   const confirmed = window.confirm(`加载模板「${templateName}」将替换当前场景，未保存的修改将丢失。是否继续？`)
   if (!confirmed) return
+  const request = ++assetRequest
+  pendingAsset.value = templateId
   try {
-    await projectStore.loadFromTemplate(templateId)
+    if (!await projectStore.loadFromTemplate(templateId)) return
     editor.showNotification({ type: 'success', message: `已加载模板「${templateName}」` })
   } catch (err) {
-    editor.showNotification({ type: 'error', message: err instanceof Error ? err.message : '模板加载失败' })
+    if (request === assetRequest) {
+      editor.showNotification({ type: 'error', message: err instanceof Error ? err.message : '模板加载失败' })
+    }
+  } finally {
+    if (request === assetRequest) pendingAsset.value = ''
   }
 }
 
@@ -364,6 +378,7 @@ onMounted(async () => {
   try {
     assets.value = await templateApi.listAssets()
   } catch {
+    assetsFailed.value = true
     assets.value = []
   } finally {
     loadingAssets.value = false
@@ -375,6 +390,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  assetRequest++
   csEditor.reset()
   storeEventBus.off('cross-section:template-saved', onTemplateSaved)
 })
@@ -458,16 +474,13 @@ onBeforeUnmount(() => {
 .asset-info { flex: 1; display: flex; flex-direction: column; justify-content: center; }
 .asset-name { font-size: 13px; font-weight: 600; }
 .asset-meta { font-size: 11px; color: #8e94a0; }
-.asset-grid { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.asset-card { background: #262b35; border-radius: 5px; padding: 8px; cursor: pointer; display: flex; align-items: center; gap: 8px; position: relative; }
-.asset-card:hover { background: #313847; }
-.asset-card-thumb { width: 36px; height: 36px; min-width: 36px; background: #1a1d24; border-radius: 4px; display: flex; align-items: center; justify-content: center; color: #6cb6ff; font-weight: 700; font-size: 14px; }
+.asset-grid { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.asset-card { min-width: 0; }
+.asset-load-btn { width: 100%; padding: 9px 10px; border-radius: 5px; background: #262b35; border: 1px solid #343b49; color: #6cb6ff; cursor: pointer; display: flex; align-items: center; text-align: left; gap: 8px; }
+.asset-load-btn:hover, .asset-load-btn:focus-visible { background: #2d3548; border-color: #6cb6ff; }
 .asset-card-info { flex: 1; min-width: 0; }
-.asset-card-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.asset-card-meta { font-size: 10px; color: #8892a4; margin-top: 2px; }
-.asset-load-btn { background: none; border: 1px solid #3d4455; border-radius: 4px; color: #6cb6ff; cursor: pointer; padding: 3px 5px; display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity 0.15s; }
-.asset-card:hover .asset-load-btn { opacity: 1; }
-.asset-load-btn:hover { background: #2d3548; border-color: #6cb6ff; }
+.asset-card-name { display: block; color: #e2e8f0; font-size: 13px; overflow-wrap: anywhere; }
+.asset-card-meta { display: block; font-size: 11px; color: #a8b4c9; margin-top: 3px; }
 .category-filter { margin-bottom: 8px; }
 .category-select { width: 100%; background: #262b35; color: #c8cdd5; border: 1px solid #3d4455; border-radius: 4px; padding: 5px 8px; font-size: 12px; outline: none; }
 .category-select:focus { border-color: #6cb6ff; }

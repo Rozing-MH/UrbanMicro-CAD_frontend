@@ -2,7 +2,7 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
-## P01、P02、M1-A、G01、G03 工程真实联调
+## P01、P02、P03、M1-A、G01、G03 工程真实联调
 
 需两仓并列，先准备下节前端依赖、JDK 21、Maven、PostgreSQL 命令行、PostGIS 和 uuid-ossp。按[后端 K01 说明](../../Backend/README.md)用隔离目录构建并检查 Spring Boot 可执行 jar，确保构建副本不含本地连接或凭据。默认取 Backend/target 下的 0.1.0 版本，也可指定隔离构建产物。以下从工作区根目录运行，路径为本机示例。
 
@@ -12,6 +12,7 @@ $env:P01_JAR = (Resolve-Path .local/verify/k01-backend/target/urbanmicro-cad-bac
 node Backend/scripts/k01.mjs
 node Frontend/e2e/p01.mjs
 node Frontend/e2e/p02.mjs
+node Frontend/e2e/p03.mjs
 node Frontend/e2e/m1-a.mjs
 node Frontend/e2e/g01.mjs
 node Frontend/e2e/g03.mjs
@@ -30,6 +31,14 @@ node Frontend/e2e/g03.mjs
 [工程用例](p02.mjs)使用两个隔离的浏览器会话，验证列表翻页、工程归属、另存当前未保存修改、编辑副本与删除确认。故意触发重名、错误 UUID、异常引用、容量上限、损坏历史与另存事务回退，核对状态码、可见原因和原工程数据。强制插入失败时预期一次 500。旧快照通过临时库构造，验证老键名、扁平规则和派生数据重建。测试结束应看到容量边界通过、临时集群清理及退出码 0。
 
 工作台每页 20 项。另存入口在编辑器“保存”旁。名称最多 100 字，同账号已软删除的名称也会占用。工程描述最多 1000 字，快照说明最多 200 字。服务器校验规则、请求样例与回退范围见[接口设计](../docs/开发设计文档/系统详细设计说明书.md)和[数据库设计](../docs/开发设计文档/数据库设计文档.md)。
+
+### P03 模板加载与二次编辑
+
+[P03 脚本](p03.mjs)在上述临时库执行 §7 的九份初始化样例，拒绝预置账号。注册后用 SQL 补一份归当前账号的 CUSTOM 场景，使用 topologyData 和 ruleData。已有八份非空场景和空白场景在库中沿用 topology 和 rules。普通接口由服务端改名返回，客户端直接接收旧键和混用键另见[单测](../src/__tests__/projectStore.test.ts)与[模拟浏览器](editor.test.mjs)。
+
+1. Windows、Chrome 无头模式、1510 × 910、Vite 和服务端同机。逐个筛选分类，从样例按钮的 click 捕获阶段开始计时，自动接受确认，直到 Three.js 的 onAfterRender 看见新场景、对应数量的路面及每段的网格数据。空白场景检查旧路面已移除。每项一次，上限 3000 ms。计入详情请求、迁移、网格重建和绘制，不含启动、列表与人工等待，也不等可选模型下载。
+2. 每份非空场景用鼠标选路，设首车道 30 km/h、增加一条反向车道、外端高程改到 1 m，撤销和重做各三步。另存并打开，逐项比对拓扑和规则，检查原模板表和源工程历史。三种立交还检查桥段数、中心线去重、节点切口和端点，截图在 e2e/.cache/p03。
+3. 空白场景绘路，依次刷三种 ROAD_SECTION、两种非对称断面和通过 POST 保存的个人三车道，再另存重开。纯断面不进样例列表。第二个账号仅能列出九份共享场景，两个私人模板详情均返回 404。以 P03 OK、清理提示与退出码 0 为准。
 
 ### M1-A 街区交付演示
 

@@ -240,8 +240,8 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
   function rebuildSegmentMeshData(segmentId: string, meshData: MeshData | undefined): void {
     const existing = segments.value.get(segmentId)
     if (!existing) return
-    segments.value.set(segmentId, { ...existing, meshData })
-    topologyVersion.value++
+    // 网格只是派生缓存。保留正在编辑的路段引用，不触发整网拓扑重绘。
+    existing.meshData = meshData
   }
 
   /** 应用已完成规则检查的断面，保留路段、端点与半边连接。 */

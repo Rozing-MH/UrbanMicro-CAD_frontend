@@ -2448,6 +2448,23 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
   }
 }
 
+function fitTemplate(): void {
+  const camera = cameraRef.value
+  if (!camera || !roadStore.nodes.size) return cameraControls.reset()
+  const points = Array.from(roadStore.nodes.values(), node =>
+    new THREE.Vector3(node.position.x, node.elevation, node.position.y))
+  for (const segment of roadStore.segments.values()) {
+    for (const p of segment.centerLine) points.push(new THREE.Vector3(p.x, segment.elevation.startZ, p.y))
+  }
+  const sphere = new THREE.Sphere().setFromPoints(points)
+  const { target, spherical } = cameraControls.state
+  target.copy(sphere.center)
+  const halfFov = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect))
+  const radius = sphere.radius + 12
+  spherical.set(THREE.MathUtils.clamp(radius / Math.sin(halfFov), 40, 2000), Math.PI / 6, 0)
+  cameraControls.updateCamera()
+}
+
 function syncRendererWithStore(): void {
   renderNetwork(roadStore.nodes, roadStore.segments)
   updateTrafficLightRender()
@@ -2478,10 +2495,8 @@ async function onMeshRebuildNeeded(): Promise<void> {
       )
       if (!sceneRef.value) return
       if (roadStore.getSegment(seg.id) !== seg) continue
-      roadStore.updateSegment(seg.id, { meshData })
-      // 统一走 addSegment：重建 mesh 时同步 UV 平铺与默认车道标线
-      const updated = roadStore.getSegment(seg.id)
-      if (updated) roadRenderer.addSegment(updated,roadStore.segments)
+      roadStore.rebuildSegmentMeshData(seg.id, meshData)
+      roadRenderer.addSegment(seg,roadStore.segments)
     } catch {
       // fallback geometry 已在 syncRendererWithStore 中设置，无需额外处理
     }
@@ -2902,7 +2917,9 @@ onMounted(() => {
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('blur', onPointerLeave)
   storeEventBus.on('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
-  syncRendererWithStore()
+  storeEventBus.on('scene:fit-template', fitTemplate)
+  // 初次打开或另存重开时，工程加载完成后才挂载视口，之前发出的重建事件无法收到。
+  void onMeshRebuildNeeded()
   renderer.startRenderLoop(() => {
     positionCurveGuide()
     if (simStore.state === 'RUNNING') {
@@ -2989,6 +3006,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keyup', onKeyUp)
   window.removeEventListener('blur', onPointerLeave)
   storeEventBus.off('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
+  storeEventBus.off('scene:fit-template', fitTemplate)
   // 画路交互临时资源：计时器、闪烁环、共享材质
   if (shakeTimer) { clearTimeout(shakeTimer); shakeTimer = null }
   if (flashTimer) { clearTimeout(flashTimer); flashTimer = null }

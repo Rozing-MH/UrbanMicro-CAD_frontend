@@ -2,7 +2,10 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
-import type { ODMatrix, VehicleMixConfig } from '@/types/simulation'
+import type { ODMatrix } from '@/types/simulation'
+import { readTemplateScene } from '@/domain/scene-serializer/template-scene'
+import { buildSegmentGeometry } from '@/utils/roadGeometry'
+import { useCrossSectionEditorStore } from './crossSectionEditorStore'
 import { projectApi } from '@/api/projectApi'
 import { templateApi } from '@/api/templateApi'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
@@ -313,39 +316,26 @@ export const useProjectStore = defineStore('project', () => {
    * 对齐设计文档 FR5：样例库一键加载
    * 获取模板的 snapshotData，通过 SceneSerializer 反序列化后恢复到各 Store。
    */
-  async function loadFromTemplate(templateId: string): Promise<void> {
+  async function loadFromTemplate(templateId: string): Promise<boolean> {
+    if (!currentProject.value) throw new Error('未加载工程')
     const gen = ++restoreGeneration
+    const revision = editRevision.value
     const template = await templateApi.getTemplate(templateId)
-    if (gen !== restoreGeneration) return
+    if (gen !== restoreGeneration) return false
     if (!template) throw new Error('模板不存在')
-
-    const snapshot = template.snapshotData as
-      | { topologyData?: TopologyData; ruleData?: RuleData }
-      | undefined
-
-    if (!snapshot?.topologyData) {
-      throw new Error('模板缺少拓扑数据')
-    }
-
-    const payload: ProjectPayload = {
-      topologyData: snapshot.topologyData,
-      ruleData: snapshot.ruleData ?? { ruleSets: [], odConfig: { pairs: [], vehicleMix: { ratios: [{ type: 'CAR', ratio: 0.82 }, { type: 'BUS', ratio: 0.06 }, { type: 'TRUCK', ratio: 0.08 }, { type: 'BIKE', ratio: 0.04 }, { type: 'TRAM', ratio: 0 }] } as VehicleMixConfig } },
-      version: snapshot.topologyData.version,
-    }
-
-    const result = serializer.deserialize(payload)
-    applySceneResult(result)
+    const result = readTemplateScene(template.snapshotData, template.name, template.category, serializer)
+    // 先准备完整网格，再一次替换，避免每返回一段都触发全场景重绘。
+    await Promise.all(Array.from(result.network.segments.values(), async s => {
+      s.meshData = await buildSegmentGeometry(s.centerLine, s.profile, s.elevation)
+    }))
+    if (gen !== restoreGeneration) return false
+    if (revision !== editRevision.value) throw new Error('加载期间工程有新修改，请重新选择模板')
+    useCrossSectionEditorStore().reset()
+    applySceneResult({ ...result, requiresMeshRebuild: false })
     resetHistoryAfterRestore()
-
-    // 更新项目元数据
-    if (currentProject.value) {
-      updateProjectMeta({
-        name: `${template.name} - ${currentProject.value.name}`,
-        description: `从模板「${template.name}」加载`,
-      })
-    }
-
     markDirty()
+    storeEventBus.emit('scene:fit-template', {})
+    return true
   }
 
   function clearSnapshots(): void {

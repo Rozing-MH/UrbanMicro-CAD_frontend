@@ -1,6 +1,7 @@
 import apiClient, { getApiError, isApiSuccess, type ApiResponse } from './client'
 import { isAxiosError } from 'axios'
 import type { CrossSectionProfile } from '@/types/road-network'
+import { sectionFromTemplate } from '@/domain/scene-serializer/template-scene'
 
 export interface UserTemplatePayload {
   name: string
@@ -19,16 +20,19 @@ export interface TemplateDTO {
 
 function extractCrossSection(template: TemplateDTO): CrossSectionProfile | null {
   if (template.profile) return template.profile
-  const snapshot = template.snapshotData as { profile?: CrossSectionProfile; topology?: { segments?: Array<{ profile?: CrossSectionProfile }> } } | undefined
-  return snapshot?.profile ?? snapshot?.topology?.segments?.[0]?.profile ?? null
+  const snapshot = template.snapshotData as { profile?: CrossSectionProfile } | undefined
+  return snapshot?.profile ?? sectionFromTemplate(snapshot, template.id, template.name)
 }
 
 async function fetchSections(category: 'ROAD_SECTION' | 'CUSTOM'): Promise<CrossSectionProfile[]> {
   try {
     const res = await apiClient.get<ApiResponse<TemplateDTO[]>>('/templates?category=' + category)
     return (res.data.data ?? []).flatMap(template => {
-      const profile = extractCrossSection(template)
-      if (!profile?.id || !profile.lanes?.length || !Number.isFinite(profile.totalWidth)) return []
+      let profile
+      try { profile = extractCrossSection(template) } catch { return [] }
+      if (!profile?.id || !Array.isArray(profile.lanes) || !profile.lanes.length ||
+        !profile.lanes.every(l => Number.isFinite(l?.width) && l.width > 0) ||
+        !profile.median || !profile.sidewalk || !Number.isFinite(profile.totalWidth)) return []
       return [{ ...profile, name: template.name || profile.name }]
     })
   } catch {
@@ -93,9 +97,12 @@ export const templateApi = {
   async getTemplate(id: string): Promise<TemplateDTO | null> {
     try {
       const res = await apiClient.get<ApiResponse<TemplateDTO>>(`/templates/${id}`)
+      if (!isApiSuccess(res.data)) throw new Error(getApiError(res.data, '模板加载失败'))
       return res.data.data ?? null
-    } catch {
-      return null
+    } catch (error) {
+      if (!isAxiosError(error)) throw error
+      if (error.response?.status === 404) return null
+      throw new Error('模板加载失败，请检查网络后重试')
     }
   },
 

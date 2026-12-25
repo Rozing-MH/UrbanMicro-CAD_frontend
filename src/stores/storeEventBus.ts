@@ -40,6 +40,7 @@ export interface StoreEventMap {
   'node-adjustment:tangent-changed': { nodeId: string; handleIndex: number; direction: Point3D }
   // --- scene ---
   'scene:mesh-rebuild-needed': {}
+  'scene:fit-template': {}
 }
 
 type EventKey = keyof StoreEventMap

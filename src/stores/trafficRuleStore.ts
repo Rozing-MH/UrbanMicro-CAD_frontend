@@ -32,6 +32,12 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   const laneConnectors = ref<Map<string, LaneConnector>>(new Map())
   const turnRestrictions = ref<Map<string, TurnRestriction>>(new Map())
   const crosswalks = ref<Map<string, Crosswalk>>(new Map())
+  // 早期样例仅记录节点级开关，没有每个方位的人行横道。不要虚构方位或丢失该标记。
+  let legacyCrosswalks = new Set<string>()
+
+  function rememberCrosswalkFlags(sets: TrafficRuleSetData[]) {
+    legacyCrosswalks = new Set(sets.filter(set => set.crosswalkEnabled && !set.crosswalks?.length).map(set => set.nodeId))
+  }
   const ruleVersion = ref(1)
 
   const selectedLightId = ref<string | null>(null)
@@ -85,6 +91,11 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   function collectNodeIds(): Set<string> {
     const road = useRoadNetworkStore()
     const nodeIds = new Set<string>()
+    for (const node of road.nodes.values()) {
+      if (legacyCrosswalks.has(node.id) || node.controlMode === 'YIELD' || node.controlMode === 'ROUNDABOUT') {
+        nodeIds.add(node.id)
+      }
+    }
     for (const light of trafficLights.value.values()) nodeIds.add(light.nodeId)
     for (const tr of turnRestrictions.value.values()) nodeIds.add(tr.nodeId)
     for (const crosswalk of crosswalks.value.values()) nodeIds.add(crosswalk.nodeId)
@@ -202,8 +213,8 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
       )
       return {
         nodeId,
-        nodeControlMode: nodeTrafficLights.length > 0 ? 'TRAFFIC_LIGHT' : 'NONE',
-        crosswalkEnabled: nodeCrosswalks.some((crosswalk) => crosswalk.isActive),
+        nodeControlMode: nodeTrafficLights.length > 0 ? 'TRAFFIC_LIGHT' : road.getNode(nodeId)?.controlMode ?? 'NONE',
+        crosswalkEnabled: nodeCrosswalks.length ? nodeCrosswalks.some(c => c.isActive) : legacyCrosswalks.has(nodeId),
         turnRestrictions: Array.from(turnRestrictions.value.values()).filter((tr) => tr.nodeId === nodeId),
         laneArrows: Array.from(road.laneArrows.values()).filter((arrow) => arrow.nodeId === nodeId),
         laneConnectors: nodeConnectors,
@@ -228,6 +239,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   function deserialize(data: RuleData | LegacyRuleData): void {
     const road = useRoadNetworkStore()
     if (isDocumentRuleData(data)) {
+      rememberCrosswalkFlags(data.ruleSets)
       const flattenedLaneRestrictions = data.ruleSets.flatMap((set) =>
         set.laneRestrictions.map((item) => normalizeLaneRestriction({ ...item.restriction, laneId: item.laneId })),
       )
@@ -249,6 +261,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
       return
     }
 
+    legacyCrosswalks.clear()
     laneRestrictions.value = new Map(data.laneRestrictions.map((r) => [r.laneId, normalizeLaneRestriction(r)]))
     laneConnectors.value = new Map(data.laneConnectors.map((c) => [c.id, c]))
     trafficLights.value = new Map(data.trafficLights.map((l) => [l.id, normalizeTrafficLight(l)]))
@@ -259,6 +272,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
 
   /** 接收 SceneSerializer 预处理的规则数据，无需跨 Store 依赖 */
   function restoreRules(ruleSets: TrafficRuleSetData[]): void {
+    rememberCrosswalkFlags(ruleSets)
     const flatRestrictions = ruleSets.flatMap((set) =>
       set.laneRestrictions.map((item) =>
         normalizeLaneRestriction({ ...item.restriction, laneId: item.laneId }),
@@ -299,6 +313,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   }
 
   function clear(): void {
+    legacyCrosswalks.clear()
     trafficLights.value.clear()
     laneRestrictions.value.clear()
     laneConnectors.value.clear()

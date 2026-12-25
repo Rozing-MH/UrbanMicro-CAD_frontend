@@ -72,14 +72,13 @@ after(async () => {
   await server?.close()
 })
 
-async function openEditor(t, isolated = true, empty = false) {
+async function openEditor(t, isolated = true, empty = false, templates = []) {
   const page = await browser.newPage({ viewport: { width: 1510, height: 910 } })
   t.after(() => page.close())
   page.setDefaultTimeout(12000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   const saves = []
-  const templates = []
   let project = {
     id: 'sample', name: 'sample',
     topologyData: { version: 1, nodes: [], lanes: [], segments: [], halfEdges: [], laneArrows: [] },
@@ -1305,6 +1304,47 @@ async function roadWidth(page) {
     return Math.hypot(pos.getX(0)-pos.getX(1), pos.getZ(0)-pos.getZ(1))
   })
 }
+
+test('P03: cancel, invalid references and late template responses preserve the current edit', async t => {
+  const templates = ['取消测试','损坏测试','迟到测试','空白测试'].map((name,i) =>
+    ({id:String(i),name,category:'CUSTOM',snapshotData:{topology:{nodes:[],segments:[]},rules:{ruleSets:[]}}}))
+  const {page,errors} = await openEditor(t,true,false,templates)
+  const original = await page.evaluate(()=>JSON.parse(projectStore.exportToJson()))
+  templates[1].snapshotData = {topology:{...original.topologyData,nodes:[]},rules:{ruleSets:[]}}
+  const requests = []
+  let release
+  const gate = new Promise(done=>{release=done})
+  await page.route('**/api/templates/*', async route => {
+    const id = route.request().url().split('/').at(-1)
+    requests.push(id)
+    if (id==='2') await gate
+    await route.fulfill({json:{code:200,data:templates[id]}})
+  })
+  await page.getByTitle('项目资源').click()
+  const search = page.locator('.left-panel .panel-search input')
+  await search.fill('取消')
+  assert.equal(await page.locator('.asset-card').count(),1)
+  page.once('dialog',d=>d.dismiss())
+  await page.locator('.asset-load-btn').click()
+  await search.fill('')
+  page.on('dialog',d=>d.accept())
+  await page.getByText('损坏测试').click()
+  await page.locator('.toast.error').waitFor()
+  assert.deepEqual(requests,['1'])
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(projectStore.exportToJson()).topologyData),original.topologyData)
+  assert.equal(await page.evaluate(()=>editor.canUndo),true)
+  const late = page.waitForRequest('**/api/templates/2')
+  await page.getByText('迟到测试').click()
+  await late
+  await page.getByText('空白测试').click()
+  await page.locator('.toast.success').filter({hasText:'空白测试'}).waitFor()
+  const returned = page.waitForResponse('**/api/templates/2')
+  release()
+  await (await returned).finished()
+  assert.deepEqual(await page.evaluate(()=>[road.segments.size,sim.odMatrix.pairs.length,editor.historyLength]),[0,0,0])
+  assert.match(await page.locator('.toast').innerText(),/空白测试/)
+  assert.deepEqual(errors,[])
+})
 
 test('R05b: asymmetric template survives refresh and can be brushed onto the road', async t => {
   const {page, click, errors} = await openEditor(t)

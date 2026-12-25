@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { projectApi } from '@/api/projectApi'
+import { templateApi } from '@/api/templateApi'
 import { useProjectStore, type ProjectExportData } from '@/stores/projectStore'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useEditorStateStore } from '@/stores/editorStateStore'
@@ -34,6 +35,76 @@ beforeEach(() => {
 function exported(): ProjectExportData {
   return JSON.parse(useProjectStore().exportToJson())
 }
+
+describe('P03 样例加载', () => {
+  function mockTemplate(snapshotData: unknown) {
+    return vi.spyOn(templateApi, 'getTemplate').mockResolvedValue({
+      id: 't', name: '样例', category: 'CUSTOM', snapshotData,
+    })
+  }
+
+  it.each(['旧键', '新键', '混用'])('%s保留 OD、交规和手工边界，重建网格不污染原模板', async kind => {
+    const { topologyData: topology, ruleData: rules } = exported()
+    topology.nodes[0].polygonVertices = [{x:11,y:13},{x:13,y:13},{x:12,y:15}]
+    const source = kind === '旧键' ? { topology, rules } : kind === '混用'
+      ? { topologyData: topology, rules } : { topologyData: topology, ruleData: rules }
+    const original = structuredClone(source)
+    mockTemplate(source)
+    const project = useProjectStore()
+    project.markSaved()
+    expect(await project.loadFromTemplate('t')).toBe(true)
+    expect(project.currentProject).toEqual(meta)
+    expect(project.isDirty).toBe(true)
+    expect(useEditorStateStore().historyLength).toBe(0)
+    expect(useRoadNetworkStore().selectedSegmentIds.size).toBe(0)
+    expect(useRoadNetworkStore().getSegment('s')?.meshData?.positions.length).toBeGreaterThan(0)
+    expect(exported()).toMatchObject({ topologyData: topology, ruleData: rules })
+    expect(source).toEqual(original)
+  })
+
+  it('损坏的引用和纯断面不能替换现场或清空历史', async () => {
+    const project = useProjectStore()
+    const { topologyData, ruleData } = exported()
+    const request = mockTemplate({ profile: DEFAULT_PROFILE })
+    await expect(project.loadFromTemplate('t')).rejects.toThrow(/拓扑/)
+    request.mockResolvedValue({id:'t', name:'错误', category:'CUSTOM',
+      snapshotData:{ topologyData:{ ...topologyData, nodes:[] } }})
+    await expect(project.loadFromTemplate('t')).rejects.toThrow(/端点|连接/)
+    expect(exported()).toMatchObject({ topologyData, ruleData })
+    expect(useEditorStateStore().historyLength).toBe(2)
+    expect(useRoadNetworkStore().selectedSegmentIds.has('s')).toBe(true)
+  })
+
+  it('切换工程、重复选样例和请求期间继续编辑都能拦截过期响应', async () => {
+    const project = useProjectStore()
+    mockTemplate({ topology:{ nodes:[], segments:[] } })
+    const stale = project.loadFromTemplate('t')
+    const newer = project.loadFromTemplate('t')
+    project.markDirty()
+    expect(await stale).toBe(false)
+    await expect(newer).rejects.toThrow(/有新修改/)
+    const leave = project.loadFromTemplate('t')
+    project.setCurrentProject(null)
+    expect(await leave).toBe(false)
+    expect(useRoadNetworkStore().segments.size).toBe(1)
+    expect(useEditorStateStore().historyLength).toBe(2)
+  })
+
+  it('保留已调整的旧边界并拒绝重复断面车道标识', async () => {
+    const project = useProjectStore()
+    const { topologyData, ruleData } = exported()
+    const boundary = [{x:-15,y:-15},{x:15,y:-15},{x:16,y:15},{x:-15,y:15}]
+    const nodes = topologyData.nodes.map(({polygonVertices, ...n}) => ({ ...n, boundary }))
+    const topology = { ...topologyData, nodes }
+    mockTemplate({ topology, rules:ruleData })
+    expect(await project.loadFromTemplate('t')).toBe(true)
+    expect(exported().topologyData.nodes[0].polygonVertices).toEqual(boundary)
+    const lanes = topology.segments[0].profile.lanes
+    lanes[1].id = lanes[0].id
+    await expect(project.loadFromTemplate('t')).rejects.toThrow(/重复/)
+    expect(exported().topologyData.segments[0].profile.lanes).toEqual(DEFAULT_PROFILE.lanes)
+  })
+})
 
 describe('P01 local history', () => {
   function historyRequest() {
