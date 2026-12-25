@@ -18,6 +18,8 @@ import {
   SetLaneConnectorCommand,
   SetLaneRestrictionCommand,
   SetNodeControlModeCommand,
+  AddTrafficLightCommand,
+  RemoveSignalStepCommand,
   UpgradeSegmentCommand,
 } from '@/commands/roadCommands'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
@@ -836,6 +838,34 @@ describe('road commands', () => {
   })
 
   describe('SetNodeControlModeCommand', () => {
+    it('T03 refuses a second light at the same node without changing selection', () => {
+      const { rules } = seedNetwork()
+      new SetNodeControlModeCommand('n2', 'TRAFFIC_LIGHT').execute()
+      const first = rules.trafficLights.get(rules.selectedLightId!)!
+      const duplicate = new AddTrafficLightCommand({ ...first, id: 'second' })
+      expect(() => duplicate.execute()).toThrow('此节点已有信号灯')
+      duplicate.undo()
+      expect([...rules.trafficLights.keys()]).toEqual([first.id])
+      expect(rules.selectedLightId).toBe(first.id)
+    })
+
+    it('T03 keeps the active step after deletion, resets a removed phase and restores on undo', () => {
+      const { rules } = seedNetwork()
+      new SetNodeControlModeCommand('n2', 'TRAFFIC_LIGHT').execute()
+      const id = rules.selectedLightId!
+      const light = () => rules.trafficLights.get(id)!
+      const steps = ['a','b'].map(id => ({ ...light().steps[0], id }))
+      rules.updateTrafficLight(id, { steps, currentStepIndex: 1, timeInCurrentStep: 8 })
+      for (const removed of ['a','b']) {
+        const command = new RemoveSignalStepCommand(id, removed)
+        command.execute()
+        expect(light()).toMatchObject({ currentStepIndex: 0, timeInCurrentStep: removed === 'a' ? 8 : 0 })
+        expect(() => new RemoveSignalStepCommand(id, light().steps[0].id).execute()).toThrow('至少保留')
+        command.undo()
+        expect(light()).toMatchObject({ steps, currentStepIndex: 1, timeInCurrentStep: 8 })
+      }
+    })
+
     it('creates a default traffic light and removes it on undo', () => {
       const { road, rules } = seedNetwork()
       const command = new SetNodeControlModeCommand('n2', 'TRAFFIC_LIGHT')

@@ -43,7 +43,7 @@
           </li>
         </ul>
       </section>
-      <div v-else-if="!selectedSegment && !selectedNode && !selectedLight" class="placeholder">
+      <div v-else-if="!selectedSegment && !selectedNode" class="placeholder">
         <MousePointerClickIcon :size="24" />
         <span>请在视口中选择一个对象</span>
       </div>
@@ -198,6 +198,8 @@
           <span>{{ selectedNode.connectedSegmentIds.length }} 条</span>
         </div>
 
+        <TrafficLightEditor v-if="selectedLight" :key="selectedLight.id" :light="selectedLight"
+                            :focus-id="focusSignal" />
         <template v-if="selectedNode.connectedSegmentIds.length > 1">
           <h4 class="sub-title">路口形状</h4>
           <div class="prop-row">
@@ -234,11 +236,6 @@
             <span v-if="!arms.get(pos)" class="blocked">{{ arms.has(pos) ? '多路臂' : '无路臂' }}</span>
           </label>
         </div>
-      </section>
-
-      <section v-else-if="selectedLight" class="prop-group">
-        <h3 class="prop-title">信号灯控制器</h3>
-        <TrafficLightEditor :light="selectedLight" />
       </section>
 
       <section v-if="approaches.length && editor.panelState.propertiesTab !== 'validation'" class="prop-group">
@@ -426,8 +423,9 @@ const cornerRadius = computed(() => {
 })
 
 const selectedLight = computed(() => {
-  if (!rules.selectedLightId) return null
-  return rules.trafficLights.get(rules.selectedLightId) ?? null
+  const node = selectedNode.value
+  if (node?.controlMode !== 'TRAFFIC_LIGHT') return null
+  return [...rules.trafficLights.values()].find(light => light.nodeId === node.id)
 })
 
 const evalStore = useEvaluationStore()
@@ -493,22 +491,27 @@ const orphanArrows = computed(() => [...road.laneArrows.values()].filter(a =>
 const focusNode = ref('')
 const focusLane = ref('')
 const focusExit = ref(false)
+const focusSignal = ref('')
 function locate(issue: ValidationIssue) {
   if (!issue.nodeId) return
   focusNode.value = issue.nodeId
   focusExit.value = issue.checkId === 'DEAD_END_OUTGOING'
   const link = rules.laneConnectors.get(issue.entityId)
-  const lane = road.lanes.get(link?.fromLaneId ?? issue.entityId)
+  const signal = issue.ruleType === 'TRAFFIC_LIGHT' || issue.ruleType === 'SENSOR'
+  focusSignal.value = signal ? issue.entityId : ''
+  const lane = signal ? undefined : road.lanes.get(link?.fromLaneId ?? issue.entityId)
   focusLane.value = lane?.id ?? ''
   road.clearSelection()
   if (lane) road.selectSegment(lane.segmentId)
   else road.selectNode(issue.nodeId)
   editor.setPanelState({ propertiesTab: 'rules' })
   storeEventBus.emit('scene:focus-junction', { nodeId: issue.nodeId })
-  nextTick(() => document.querySelector('.approach.focused')?.scrollIntoView({ block: 'nearest' }))
+  nextTick(() => document.querySelector(signal ? '.light-editor .focused' : '.approach.focused')
+    ?.scrollIntoView({ block: 'nearest' }))
 }
 
 watch([() => road.topologyVersion, () => rules.ruleVersion], () => {
+  focusSignal.value = ''
   focusLane.value = ''
   focusExit.value = false
   if (editor.panelState.propertiesTab === 'validation') runValidation()

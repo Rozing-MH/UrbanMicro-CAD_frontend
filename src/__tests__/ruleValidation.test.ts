@@ -244,6 +244,62 @@ describe('checkDeadEndLanes', () => {
 // ============================================================
 
 describe('checkSignalPhaseConflicts', () => {
+  function cross() {
+    const arms = ['w','e','n','s']
+    const node = makeNode('hub', 'TRAFFIC_LIGHT', arms)
+    const step = { id:'phase', greenLanes:['w-in','n-in'], minGreenTime:5, maxGreenTime:180,
+      yellowTime:2.5, allRedTime:0, sensorBindings:[] }
+    const light = makeTrafficLight('signal',node.id,[step])
+    const ctx = makeContext({ nodes:new Map([[node.id,node]]), trafficLights:new Map([[light.id,light]]) })
+    for (const [i,arm] of arms.entries()) {
+      const segment = makeSegment(arm, node.id, arm)
+      const [x,y] = [[-50,0],[50,0],[0,-50],[0,50]][i]
+      segment.centerLine[1] = {x,y}
+      ctx.segments.set(arm,segment)
+      ctx.lanes.set(arm+'-out', makeLane(arm+'-out',arm))
+      ctx.lanes.set(arm+'-in', {...makeLane(arm+'-in',arm,'BACKWARD'), index:1})
+    }
+    ctx.laneConnectors.set('we',makeLaneConnector('we','w-in','e-out'))
+    ctx.laneConnectors.set('ns',makeLaneConnector('ns','n-in','s-out'))
+    const conflicts = () => validateRules(ctx).issues.filter(i => i.checkId === 'SIGNAL_MOVEMENT_CONFLICT')
+    return { ctx, light, conflicts }
+  }
+
+  it('T03 locates crossing greens and excludes banned or manually disabled exits', () => {
+    const { ctx, conflicts } = cross()
+    expect(conflicts()).toMatchObject([{ nodeId:'hub', entityId:'phase', message:expect.stringContaining('交叉放行') }])
+    ctx.turnRestrictions.set('ban',makeTurnRestriction('hub','n','s','NO_STRAIGHT'))
+    expect(conflicts()).toEqual([])
+    ctx.turnRestrictions.clear()
+    ctx.laneArrows.set('hub:w-in',{nodeId:'hub',laneId:'w-in',allowedDirections:['RIGHT'],isManualOverride:true})
+    expect(conflicts()).toEqual([])
+  })
+
+  it('T03 distinguishes opposing straight movements, separate phases and a shared exit', () => {
+    const { ctx, light, conflicts } = cross()
+    light.steps[0].greenLanes = ['w-in','e-in']
+    ctx.laneConnectors.set('ew',makeLaneConnector('ew','e-in','w-out'))
+    expect(conflicts()).toEqual([])
+    light.steps.push({...light.steps[0],id:'other',greenLanes:['n-in']})
+    expect(conflicts()).toEqual([])
+    ctx.laneConnectors.set('ee',makeLaneConnector('ee','e-in','e-out'))
+    expect(conflicts()[0].message).toContain('汇入同一出口')
+  })
+
+  it('T03 checks inbound sensors, timing, missing or duplicate bindings and empty steps', () => {
+    const { ctx, light } = cross()
+    light.strategy = 'ACTUATED'
+    light.sensors = [{id:'det',laneId:'e-out',detectionZoneLength:10}]
+    light.steps[0].maxGreenTime = 4
+    light.steps[0].greenLanes = []
+    light.steps[0].sensorBindings = ['det','det','lost'].map(sensorId=>({sensorId,extensionSeconds:5}))
+    const issues = validateRules(ctx).issues.filter(i=>i.checkId.startsWith('SIGNAL_'))
+    expect(issues.map(i=>i.checkId)).toEqual(['SIGNAL_SENSOR','SIGNAL_TIMING','SIGNAL_EMPTY_GREEN',
+      'SIGNAL_BINDING','SIGNAL_BINDING'])
+    expect(issues[0].entityId).toBe('det')
+    expect(issues.slice(1).every(i=>i.entityId==='phase' && i.nodeId==='hub')).toBe(true)
+  })
+
   it('detects duplicate green lane in different steps', () => {
     const node = makeNode('n1', 'TRAFFIC_LIGHT', ['s1'])
     const seg = makeSegment('s1', 'n1', 'n2')

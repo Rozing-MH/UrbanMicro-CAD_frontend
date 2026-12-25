@@ -1,4 +1,5 @@
 import { buildLaneMovements, turnAt, turnBan, turnLabel } from './laneMovements'
+import { signalConflicts, signalLanes, timingError } from './signalPlan'
 import type { RoadNode, RoadSegment, Lane, LaneArrow } from '@/types/road-network'
 import type {
   TrafficLightController,
@@ -155,8 +156,9 @@ function checkDanglingReferences(ctx: ValidationContext, issues: ValidationIssue
 // 2–3. Directed connectors, conflicts and dead ends
 // ============================================================
 
-function checkMovements(ctx: ValidationContext, issues: ValidationIssue[]): void {
-  const { junctions, invalid } = buildLaneMovements(ctx, ctx.laneConnectors, ctx.turnRestrictions)
+type Movements = ReturnType<typeof buildLaneMovements>
+
+function checkMovements(ctx: ValidationContext, issues: ValidationIssue[], { junctions, invalid }: Movements): void {
   for (const c of ctx.laneConnectors.values()) {
     if (!invalid.has(c.id)) continue
     const from = ctx.lanes.get(c.fromLaneId)
@@ -218,7 +220,7 @@ function checkMovements(ctx: ValidationContext, issues: ValidationIssue[]): void
 // 4. Signal Phase Conflicts
 // ============================================================
 
-function checkSignalPhaseConflicts(ctx: ValidationContext, issues: ValidationIssue[]): void {
+function checkSignalPhaseConflicts(ctx: ValidationContext, issues: ValidationIssue[], { junctions }: Movements): void {
   for (const light of ctx.trafficLights.values()) {
     const node = ctx.nodes.get(light.nodeId)
     if (!node) continue
@@ -228,27 +230,52 @@ function checkSignalPhaseConflicts(ctx: ValidationContext, issues: ValidationIss
         `信号灯控制器 ${light.id} 无任何步阶定义`, light.nodeId)
     }
 
-    const nodeLaneIds = new Set<string>()
-    for (const segId of node.connectedSegmentIds) {
-      for (const lane of ctx.lanes.values()) {
-        if (lane.segmentId === segId) nodeLaneIds.add(lane.id)
+    const junction = junctions.get(node.id)
+    const lanes = signalLanes(node, ctx.segments, junction
+      ? [...junction.incoming.values()].map(row => row.lane) : ctx.lanes.values())
+    const conflict = junction && signalConflicts(node.id, ctx.segments, junction)
+    const sensors = new Set<string>()
+    for (const [index, sensor] of light.sensors.entries()) {
+      sensors.add(sensor.id)
+      if (!lanes.has(sensor.laneId) || !Number.isFinite(sensor.detectionZoneLength) || sensor.detectionZoneLength <= 0) {
+        emit(issues, 'SENSOR', 'SIGNAL_SENSOR', 'error', sensor.id,
+          `节点 ${node.id} 的传感器 ${index + 1} 需选择进口车道并设置正检测长度`, node.id)
       }
     }
 
-    const seenGreen = new Map<string, string>()
-    for (const step of light.steps) {
+    const seenGreen = new Map<string, number>()
+    for (const [index, step] of light.steps.entries()) {
+      const report = (check: ValidationCheckId, message: string, severity: 'error' | 'warning' = 'error') =>
+        emit(issues, 'TRAFFIC_LIGHT', check, severity, step.id,
+          `节点 ${node.id} · 步阶 ${index + 1} · ${message}`, node.id)
+      const error = timingError(step)
+      if (error) report('SIGNAL_TIMING', error)
+      if (!step.greenLanes.length) report('SIGNAL_EMPTY_GREEN', '尚未选择绿灯车道', 'warning')
+      const bound = new Set<string>()
+      for (const { sensorId, extensionSeconds } of step.sensorBindings) {
+        if (!sensors.has(sensorId) || bound.has(sensorId) || !Number.isFinite(extensionSeconds) || extensionSeconds <= 0) {
+          report('SIGNAL_BINDING', `请检查传感器 ${sensorId} 的绑定和延长秒数`)
+        }
+        bound.add(sensorId)
+      }
+      const active = new Set<string>()
       for (const gl of step.greenLanes) {
         const prev = seenGreen.get(gl)
         if (prev) {
-          emit(issues, 'TRAFFIC_LIGHT', 'SIGNAL_DUPLICATE_GREEN_LANE', 'error', step.id,
-            `车道 ${gl} 在步阶 ${prev} 和 ${step.id} 中均设为绿灯`, light.nodeId)
+          report('SIGNAL_DUPLICATE_GREEN_LANE', `车道 ${lanes.get(gl) ?? gl} 在步阶 ${prev} 和 ${index + 1} 中均设为绿灯`)
         } else {
-          seenGreen.set(gl, step.id)
+          seenGreen.set(gl, index + 1)
         }
-        if (!nodeLaneIds.has(gl)) {
-          emit(issues, 'TRAFFIC_LIGHT', 'SIGNAL_GREEN_LANE_NOT_AT_NODE', 'error', step.id,
-            `步阶 ${step.id} 的绿灯车道 ${gl} 不属于节点 ${light.nodeId} 的连接路段`, light.nodeId)
+        if (!lanes.has(gl)) {
+          report('SIGNAL_GREEN_LANE_NOT_AT_NODE', `绿灯车道 ${gl} 不是本节点进口`)
+          continue
         }
+        if (active.has(gl)) continue
+        for (const other of active) {
+          const reason = conflict?.(other, gl)
+          if (reason) report('SIGNAL_MOVEMENT_CONFLICT', `${lanes.get(other)} 与 ${lanes.get(gl)} ${reason}`)
+        }
+        active.add(gl)
       }
     }
   }
@@ -261,7 +288,8 @@ function checkSignalPhaseConflicts(ctx: ValidationContext, issues: ValidationIss
 export function validateRules(ctx: ValidationContext): ValidationResult {
   const issues: ValidationIssue[] = []
   checkDanglingReferences(ctx, issues)
-  checkMovements(ctx, issues)
-  checkSignalPhaseConflicts(ctx, issues)
+  const movements = buildLaneMovements(ctx, ctx.laneConnectors, ctx.turnRestrictions)
+  checkMovements(ctx, issues, movements)
+  checkSignalPhaseConflicts(ctx, issues, movements)
   return { issues, timestamp: Date.now() }
 }

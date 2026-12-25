@@ -619,7 +619,7 @@ export class AddSignalStepCommand implements ICommand {
 
 export class RemoveSignalStepCommand implements ICommand {
   readonly timestamp = Date.now()
-  private oldSteps: SignalStep[] | null = null
+  private before: TrafficLightController | null = null
 
   constructor(
     private controllerId: string,
@@ -629,15 +629,21 @@ export class RemoveSignalStepCommand implements ICommand {
   execute(): void {
     const rules = useTrafficRuleStore()
     const light = rules.trafficLights.get(this.controllerId)
-    if (!light) return
-    if (!this.oldSteps) this.oldSteps = light.steps.map((s) => ({ ...s, greenLanes: [...s.greenLanes], sensorBindings: s.sensorBindings.map((b) => ({ ...b })) }))
-    rules.updateTrafficLight(this.controllerId, { steps: light.steps.filter((s) => s.id !== this.stepId) })
+    if (!light) throw new Error('无法删除步阶：目标控制器不存在')
+    const steps = light.steps.filter(s => s.id !== this.stepId)
+    if (!steps.length) throw new Error('至少保留一个步阶')
+    if (steps.length !== light.steps.length - 1) throw new Error('无法唯一确定要删除的步阶')
+    this.before ??= cloneTrafficLight(light)
+    const currentId = light.steps[light.currentStepIndex]?.id
+    const current = steps.findIndex(step => step.id === currentId)
+    rules.updateTrafficLight(this.controllerId, {
+      steps, currentStepIndex: Math.max(0, current),
+      timeInCurrentStep: current < 0 ? 0 : light.timeInCurrentStep,
+    })
   }
 
   undo(): void {
-    if (!this.oldSteps) return
-    const rules = useTrafficRuleStore()
-    rules.updateTrafficLight(this.controllerId, { steps: this.oldSteps.map((s) => ({ ...s, greenLanes: [...s.greenLanes], sensorBindings: s.sensorBindings.map((b) => ({ ...b })) })) })
+    if (this.before) useTrafficRuleStore().updateTrafficLight(this.controllerId, cloneTrafficLight(this.before))
   }
 
   getDescription(): string {
@@ -688,9 +694,13 @@ export class AddTrafficLightCommand implements ICommand {
     const rules = useTrafficRuleStore()
     const node = road.getNode(this.light.nodeId)
     if (!node) throw new Error('无法添加信号灯：目标节点不存在')
+    const existing = rules.trafficLights.get(this.light.id)
+    if (existing && existing.nodeId !== node.id) throw new Error('信号灯 ID 已被其他节点使用')
+    if ([...rules.trafficLights.values()].some(l => l.nodeId === node.id && l.id !== this.light.id)) {
+      throw new Error('此节点已有信号灯')
+    }
     if (!this.beforeNode) this.beforeNode = cloneNode(node)
     if (this.beforeLight === undefined) {
-      const existing = rules.trafficLights.get(this.light.id)
       this.beforeLight = existing ? cloneTrafficLight(existing) : null
       this.beforeSelectedLightId = rules.selectedLightId
     }
@@ -702,6 +712,7 @@ export class AddTrafficLightCommand implements ICommand {
   }
 
   undo(): void {
+    if (this.beforeLight === undefined) return
     const road = useRoadNetworkStore()
     const rules = useTrafficRuleStore()
     if (this.beforeLight) {

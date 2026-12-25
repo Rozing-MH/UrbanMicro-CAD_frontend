@@ -122,7 +122,7 @@ import { historyStack, type HistorySessionId } from '@/commands/HistoryStack'
 import {
   DrawRoadCommand,
   UpdateSegmentCommand,
-  AddTrafficLightCommand,
+  SetNodeControlModeCommand,
   CreateParallelSegmentCommand,
   MoveNodeCommand,
   AdjustNodeCommand,
@@ -301,7 +301,7 @@ const hint = computed(() => {
     case 'BULLDOZER': return '点击或框选路段中点、节点。删除节点会同时删除相接路段'
     case 'ROAD_EDIT': return '左键选择节点拖动调整'
     case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
-    case 'TRAFFIC_LIGHT': return '点击交叉口添加信号灯'
+    case 'TRAFFIC_LIGHT': return '点击交叉口添加或编辑信号灯'
     case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，红线表示冲突，Esc 取消' : '点击或拖动蓝色进口锚点连接车道'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
     case 'TURN_RESTRICTION': return '点击交叉口节点设置转向限制'
@@ -2433,26 +2433,16 @@ function onTurnRestrictionCancel(): void {
 async function handleTrafficLight(event: MouseEvent, sessionId: HistorySessionId): Promise<void> {
   const picked = pickSceneObject(event)
   if (!picked?.nodeId) return
-  const id = `tl_${picked.nodeId}`
-  await executeHistoryCommand(new AddTrafficLightCommand({
-    id,
-    nodeId: picked.nodeId,
-    strategy: 'FIXED',
-    steps: [
-      {
-        id: `${id}:step:0`,
-        greenLanes: [],
-        minGreenTime: 30,
-        maxGreenTime: 60,
-        yellowTime: 3,
-        allRedTime: 2,
-        sensorBindings: [],
-      },
-    ],
-    sensors: [],
-    currentStepIndex: 0,
-    timeInCurrentStep: 0,
-  }), sessionId)
+  const node = roadStore.getNode(picked.nodeId)
+  if (!node) return
+  const existing = [...trafficRuleStore.trafficLights.values()].find(light => light.nodeId === node.id)
+  if (!existing || node.controlMode !== 'TRAFFIC_LIGHT') {
+    await executeHistoryCommand(new SetNodeControlModeCommand(node.id, 'TRAFFIC_LIGHT'), sessionId)
+  }
+  if (!isCurrentHistorySession(sessionId)) return
+  roadStore.clearSelection()
+  roadStore.selectNode(node.id)
+  editorStore.setPanelState({ rightPanelOpen: true, propertiesTab: 'rules' })
 }
 
 async function onPointerDown(event: MouseEvent): Promise<void> {

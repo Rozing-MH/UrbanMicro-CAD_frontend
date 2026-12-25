@@ -1,65 +1,78 @@
 <template>
   <div class="light-editor">
     <div class="prop-row">
-      <label>策略</label>
-      <select :value="light.strategy" @change="onStrategyChange">
+      <label>信控策略</label>
+      <select aria-label="信控策略" :value="light.strategy" @change="onStrategyChange">
         <option value="FIXED">固定时间</option>
         <option value="ACTUATED">感应控制</option>
       </select>
     </div>
     <div class="prop-row">
-      <label>周期 (s)</label>
-      <span>{{ cycleLength.toFixed(1) }}</span>
+      <label>周期范围 (s)</label>
+      <span>{{ cycle('minGreenTime') }} – {{ cycle('maxGreenTime') }}</span>
     </div>
-
-    <div class="steps-header">
+    <div v-if="actuated || light.sensors.length" class="steps-header">
+      <h4 class="sub-title">虚拟传感器</h4>
+      <button class="add-btn" :disabled="!lanes.size" @click="addSensor">+ 添加传感器</button>
+    </div>
+    <p v-if="!actuated && light.sensors.length" class="note">已保留感应配置，固定时间下不启用。</p>
+    <div v-for="(sensor, i) in light.sensors" :key="sensor.id" class="sensor-card"
+         :class="{ focused: focusId === sensor.id }">
+      <div class="step-header">
+        <span>传感器 {{ i + 1 }}</span>
+        <button class="remove" title="删除传感器及全部绑定" @click="removeSensor(sensor.id)">删除</button>
+      </div>
+      <div class="fields">
+        <label>进口车道
+          <select :value="sensor.laneId" @change="setSensor(sensor.id, { laneId: ($event.target as HTMLSelectElement).value })">
+            <option v-if="!lanes.has(sensor.laneId)" disabled :value="sensor.laneId">请重新选择</option>
+            <option v-for="[id, label] in lanes" :key="id" :value="id">{{ label }}</option>
+          </select>
+        </label>
+        <label>检测长度 (m)
+          <input type="number" step="any" min="0" :value="sensor.detectionZoneLength"
+                 @change="editPositive($event, sensor.detectionZoneLength, value => setSensor(sensor.id, { detectionZoneLength: value }))" />
+        </label>
+      </div>
+    </div>
+    <div class="steps-header" :class="{ focused: light.id === focusId }">
       <h4 class="sub-title">步阶列表</h4>
-      <button class="add-step-btn" @click="addStep">+ 添加步阶</button>
+      <button class="add-btn add-step-btn" @click="addStep">+ 添加步阶</button>
     </div>
-
-    <div v-if="light.steps.length === 0" class="no-steps">暂无步阶</div>
-
-    <div v-for="(step, i) in light.steps" :key="step.id" class="step-card">
+    <p v-if="!light.steps.length" class="note">暂无步阶</p>
+    <div v-for="(step, i) in light.steps" :key="step.id" class="step-card"
+         :class="{ focused: focusId === step.id }" :data-step="step.id">
       <div class="step-header">
         <span class="step-idx">步阶 {{ i + 1 }}</span>
-        <button v-if="light.steps.length > 1" class="step-remove" @click="removeStep(step.id)">✕</button>
+        <button v-if="light.steps.length > 1" class="remove step-remove" @click="removeStep(step.id)">删除步阶</button>
       </div>
-
-      <div class="step-field">
-        <label>绿灯车道</label>
-        <div class="lane-chips">
-          <label v-for="lane in nodeLanes" :key="lane.id" class="lane-chip" :class="{ active: step.greenLanes.includes(lane.id) }">
-            <input
-              type="checkbox"
-              :checked="step.greenLanes.includes(lane.id)"
-              @change="toggleGreenLane(step, lane.id)"
-            />
-            {{ lane.index + 1 }}
+      <div class="note">绿灯车道 · 进口</div>
+      <div class="lane-chips">
+        <label v-for="[id, label] in lanes" :key="id" class="lane-chip" :data-lane="id" :title="id"
+               :class="{ active: step.greenLanes.includes(id) }">
+          <input type="checkbox" :checked="step.greenLanes.includes(id)" @change="toggleGreenLane(step, id)" />
+          {{ label }}
+        </label>
+        <span v-if="!lanes.size">无进口车道</span>
+      </div>
+      <button v-for="id in step.greenLanes.filter(id => !lanes.has(id))" :key="id" class="remove"
+              @click="toggleGreenLane(step, id)">移除非进口 {{ id }}</button>
+      <div class="fields">
+        <label v-for="field in timings" :key="field.key">{{ field.label }} (s)
+          <input type="number" :min="field.min" :max="field.max" :step="field.step" :value="step[field.key]"
+                 @change="editTiming($event, step, field.key)" />
+        </label>
+      </div>
+      <template v-if="actuated">
+        <div v-for="(sensor, j) in light.sensors" :key="sensor.id" class="binding">
+          <label><input type="checkbox" :checked="!!binding(step, sensor.id)"
+                        @change="toggleBinding(step, sensor.id)" />传感器 {{ j + 1 }}</label>
+          <label v-if="binding(step, sensor.id)">延长 (s)
+            <input type="number" step="any" min="0" :value="binding(step, sensor.id)!.extensionSeconds"
+                   @change="editExtension($event, step, sensor.id)" />
           </label>
-          <span v-if="nodeLanes.length === 0" class="no-lanes">无车道</span>
         </div>
-      </div>
-
-      <div class="step-row">
-        <div class="step-field compact">
-          <label>最小绿灯 (s)</label>
-          <input type="number" min="5" max="120" step="1" :value="step.minGreenTime" @change="onStepTimeChange(step, 'minGreenTime', $event)" />
-        </div>
-        <div class="step-field compact">
-          <label>最大绿灯 (s)</label>
-          <input type="number" min="5" max="180" step="1" :value="step.maxGreenTime" @change="onStepTimeChange(step, 'maxGreenTime', $event)" />
-        </div>
-      </div>
-      <div class="step-row">
-        <div class="step-field compact">
-          <label>黄灯 (s)</label>
-          <input type="number" min="1" max="10" step="0.5" :value="step.yellowTime" @change="onStepTimeChange(step, 'yellowTime', $event)" />
-        </div>
-        <div class="step-field compact">
-          <label>全红 (s)</label>
-          <input type="number" min="0" max="5" step="0.5" :value="step.allRedTime" @change="onStepTimeChange(step, 'allRedTime', $event)" />
-        </div>
-      </div>
+      </template>
     </div>
   </div>
 </template>
@@ -74,29 +87,22 @@ import {
   RemoveSignalStepCommand,
   UpdateTrafficLightCommand,
 } from '@/commands/roadCommands'
-import type { SignalStep, TrafficLightController } from '@/types/traffic-rule'
-import type { Lane } from '@/types/road-network'
+import type { SignalStep, TrafficLightController, VirtualSensor } from '@/types/traffic-rule'
+import { signalLanes, timings, timingError } from '@/services/signalPlan'
 
-const props = defineProps<{
-  light: TrafficLightController
-}>()
-
+const props = defineProps<{ light: TrafficLightController, focusId: string }>()
 const road = useRoadNetworkStore()
 const editor = useEditorStateStore()
-
-const cycleLength = computed(() =>
-  props.light.steps.reduce((sum, s) => sum + s.minGreenTime + s.yellowTime + s.allRedTime, 0),
-)
-
-const nodeLanes = computed<Lane[]>(() => {
+const actuated = computed(() => props.light.strategy === 'ACTUATED')
+const lanes = computed(() => {
   const node = road.getNode(props.light.nodeId)
-  if (!node) return []
-  const laneIds = new Set<string>()
-  for (const segId of node.connectedSegmentIds) {
-    for (const id of road.getSegmentLaneIds(segId)) laneIds.add(id)
-  }
-  return Array.from(road.lanes.values()).filter((l) => laneIds.has(l.id))
+  return node ? signalLanes(node, road.segments, node.connectedSegmentIds.flatMap(id => road.getLanesBySegment(id)))
+    : new Map<string, string>()
 })
+
+function cycle(key: 'minGreenTime' | 'maxGreenTime') {
+  return props.light.steps.reduce((sum, step) => sum + step[key] + step.yellowTime + step.allRedTime, 0)
+}
 
 function isCurrentSession(sessionId: HistorySessionId): boolean {
   return editor.historySessionId === sessionId && historyStack.isSessionActive(sessionId)
@@ -114,16 +120,16 @@ async function exec(cmd: Parameters<typeof historyStack.execute>[0]): Promise<vo
 
 function onStrategyChange(ev: Event): void {
   const strategy = (ev.target as HTMLSelectElement).value as 'FIXED' | 'ACTUATED'
-  void exec(new UpdateTrafficLightCommand(props.light.id, { strategy }))
+  update({ strategy })
 }
 
 function genId(): string {
-  return `step_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
 }
 
 function addStep(): void {
   void exec(new AddSignalStepCommand(props.light.id, {
-    id: `${props.light.id}:${genId()}`,
+    id: `${props.light.id}:step:${genId()}`,
     greenLanes: [],
     minGreenTime: 30,
     maxGreenTime: 60,
@@ -137,78 +143,102 @@ function removeStep(stepId: string): void {
   void exec(new RemoveSignalStepCommand(props.light.id, stepId))
 }
 
-function toggleGreenLane(step: SignalStep, laneId: string): void {
-  const greenLanes = step.greenLanes.includes(laneId)
-    ? step.greenLanes.filter((id) => id !== laneId)
-    : [...step.greenLanes, laneId]
-  const updatedSteps = props.light.steps.map((s) =>
-    s.id === step.id ? { ...s, greenLanes } : s,
-  )
-  void exec(new UpdateTrafficLightCommand(props.light.id, { steps: updatedSteps }))
+function update(patch: Partial<TrafficLightController>) {
+  void exec(new UpdateTrafficLightCommand(props.light.id, patch))
 }
 
-function onStepTimeChange(
-  step: SignalStep,
-  field: 'minGreenTime' | 'maxGreenTime' | 'yellowTime' | 'allRedTime',
-  ev: Event,
-): void {
-  const raw = (ev.target as HTMLInputElement).value.trim()
-  const value = Number(raw)
-  if (!Number.isFinite(value) || value < 0) {
-    editor.showNotification({ type: 'warning', message: '请输入有效正数' })
-    return
-  }
-  const updatedSteps = props.light.steps.map((s) =>
-    s.id === step.id ? { ...s, [field]: value } : s,
-  )
-  void exec(new UpdateTrafficLightCommand(props.light.id, { steps: updatedSteps }))
+function setStep(step: SignalStep, patch: Partial<SignalStep>) {
+  update({ steps: props.light.steps.map(s => s.id === step.id ? { ...s, ...patch } : s) })
+}
+
+function toggleGreenLane(step: SignalStep, id: string) {
+  const greenLanes = step.greenLanes.includes(id)
+    ? step.greenLanes.filter(lane => lane !== id) : [...step.greenLanes, id]
+  setStep(step, { greenLanes })
+}
+
+function reject(input: HTMLInputElement, before: number, message: string) {
+  input.value = String(before)
+  editor.showNotification({ type: 'warning', message })
+}
+
+function editTiming(event: Event, step: SignalStep, key: typeof timings[number]['key']) {
+  const input = event.target as HTMLInputElement
+  const value = input.valueAsNumber
+  const error = timingError({ ...step, [key]: value }, key)
+  if (error) return reject(input, step[key], error)
+  if (value !== step[key]) setStep(step, { [key]: value })
+}
+
+function editPositive(event: Event, before: number, apply: (value: number) => void) {
+  const input = event.target as HTMLInputElement
+  const value = input.valueAsNumber
+  if (!Number.isFinite(value) || value <= 0) return reject(input, before, '请输入大于 0 的数值')
+  if (value !== before) apply(value)
+}
+
+function addSensor() {
+  const laneId = lanes.value.keys().next().value
+  if (!laneId) return
+  const sensor = { id: `${props.light.id}:sensor:${genId()}`, laneId, detectionZoneLength: 10 }
+  update({ sensors: [...props.light.sensors, sensor] })
+}
+
+function setSensor(id: string, patch: Partial<VirtualSensor>) {
+  update({ sensors: props.light.sensors.map(s => s.id === id ? { ...s, ...patch } : s) })
+}
+
+function removeSensor(id: string) {
+  update({
+    sensors: props.light.sensors.filter(s => s.id !== id),
+    steps: props.light.steps.map(s => ({
+      ...s, sensorBindings: s.sensorBindings.filter(b => b.sensorId !== id),
+    })),
+  })
+}
+
+function binding(step: SignalStep, id: string) {
+  return step.sensorBindings.find(b => b.sensorId === id)
+}
+
+function toggleBinding(step: SignalStep, id: string) {
+  const sensorBindings = binding(step, id)
+    ? step.sensorBindings.filter(b => b.sensorId !== id)
+    : [...step.sensorBindings, { sensorId: id, extensionSeconds: 3 }]
+  setStep(step, { sensorBindings })
+}
+
+function editExtension(event: Event, step: SignalStep, id: string) {
+  editPositive(event, binding(step, id)!.extensionSeconds, extensionSeconds => {
+    setStep(step, { sensorBindings: step.sensorBindings.map(b => b.sensorId === id ? { ...b, extensionSeconds } : b) })
+  })
 }
 </script>
 
 <style scoped>
-.light-editor { display: flex; flex-direction: column; gap: 8px; }
-.prop-row { display: flex; align-items: center; justify-content: space-between; padding: 4px 0; font-size: 12px; }
-.prop-row label { color: #8e94a0; }
-.prop-row select, .prop-row span { color: #d8dde6; font-size: 12px; }
-.prop-row select {
-  width: 110px; padding: 3px 6px;
-  background: #14171c; border: 1px solid #2a2f3a;
-  color: #d8dde6; border-radius: 3px; font-size: 12px;
+.light-editor { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; color: #c4ccdc; font-size: 12px; }
+.prop-row, .steps-header, .step-header, .binding { display: flex; align-items: center; justify-content: space-between; }
+.sub-title { font-size: 12px; margin: 4px 0; }
+.add-btn { padding: 4px 8px; background: #2c5d99; border: none; border-radius: 3px; color: white; cursor: pointer; }
+.add-btn:hover { background: #3670b8; }
+.add-btn:disabled { opacity: .55; cursor: default; }
+.step-card, .sensor-card { background: #181b21; border: 1px solid #323949; border-radius: 4px; padding: 8px; }
+.focused { outline: 2px solid #e7ac59; }
+.step-idx { font-weight: 600; color: #6cb6ff; }
+.remove { background: transparent; border: none; color: #f09191; font-size: 11px; cursor: pointer; overflow-wrap: anywhere; }
+.note { margin: 6px 0; color: #aab2bf; font-size: 11px; }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+.fields label, .binding { color: #aab2bf; font-size: 11px; }
+.binding { margin-top: 6px; }
+.binding input[type=number] { width: 64px; }
+input[type=number], select {
+  width: 100%; padding: 4px; margin-top: 2px; box-sizing: border-box;
+  background: #14171c; border: 1px solid #394353; border-radius: 3px; color: #d8dde6; font-size: 12px;
 }
-.steps-header { display: flex; align-items: center; justify-content: space-between; }
-.sub-title { font-size: 12px; color: #aab2bf; margin: 10px 0 6px; text-transform: uppercase; letter-spacing: 0.5px; }
-.add-step-btn {
-  padding: 3px 10px; background: #2c5d99; border: none; border-radius: 3px;
-  color: #fff; font-size: 11px; cursor: pointer;
-}
-.add-step-btn:hover { background: #3670b8; }
-.no-steps { font-size: 11px; color: #6a7180; margin: 4px 0; }
-.step-card {
-  background: #181b21; border: 1px solid #2a2f3a; border-radius: 4px;
-  padding: 8px; margin-bottom: 6px;
-}
-.step-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.step-idx { font-size: 12px; font-weight: 600; color: #6cb6ff; }
-.step-remove { background: transparent; border: none; color: #a13c3c; cursor: pointer; font-size: 12px; padding: 0 4px; }
-.step-remove:hover { color: #e05050; }
-.step-field { margin-bottom: 4px; }
-.step-field label { display: block; font-size: 11px; color: #8e94a0; margin-bottom: 2px; }
-.step-field input[type='number'] {
-  width: 100%; padding: 3px 6px;
-  background: #14171c; border: 1px solid #2a2f3a;
-  color: #d8dde6; border-radius: 3px; font-size: 11px;
-  box-sizing: border-box;
-}
-.step-row { display: flex; gap: 6px; }
-.step-row .compact { flex: 1; }
+.prop-row select { width: 110px; }
 .lane-chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.lane-chip {
-  display: flex; align-items: center; gap: 2px;
-  padding: 2px 6px; border-radius: 3px; font-size: 11px;
-  background: #14171c; border: 1px solid #2a2f3a;
-  color: #8e94a0; cursor: pointer;
-}
-.lane-chip.active { background: #1a3a5c; border-color: #4a8cd0; color: #6cb6ff; }
-.lane-chip input { display: none; }
-.no-lanes { font-size: 11px; color: #6a7180; }
+.lane-chip, .binding label { display: flex; align-items: center; gap: 4px; }
+.lane-chip { padding: 4px 6px; border-radius: 3px; font-size: 11px; border: 1px solid #394353; cursor: pointer; }
+.lane-chip.active { background: #1a3a5c; border-color: #4a8cd0; color: #8bc7ff; }
+input[type=checkbox] { margin: 0; accent-color: #3670b8; }
 </style>
