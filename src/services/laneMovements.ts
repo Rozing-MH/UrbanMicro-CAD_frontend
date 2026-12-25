@@ -1,6 +1,9 @@
 import type { Lane, LaneArrow, RoadNetwork, RoadSegment, TurnDirection } from '@/types/road-network'
 import type { LaneConnector, TurnRestriction } from '@/types/traffic-rule'
-import { laneArrowKey } from '@/utils/roadGeometry'
+
+export function laneArrowKey(arrow: Pick<LaneArrow, 'nodeId' | 'laneId'>): string {
+  return `${arrow.nodeId}:${arrow.laneId}`
+}
 
 type Network = Pick<RoadNetwork, 'nodes' | 'segments' | 'lanes' | 'laneArrows'>
 type Ban = Exclude<TurnRestriction['restriction'], 'NONE'>

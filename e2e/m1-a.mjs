@@ -193,16 +193,19 @@ async function exercise(page,base,sql) {
   await page.waitForFunction(() => road.lanes.size === 16)
   const upgraded = await current()
   checkBlock(upgraded,pair,4,true,false)
-  await key('l')
-  for (const x of [-90,15]) {
-    await click(x,0)
-    const anchor = await page.evaluate(() => {
-      const mesh = world.children.find(o => o.userData.laneAnchor?.laneIndex === 0)
-      return point(mesh.position.x,mesh.position.z,mesh.position.y)
-    })
-    await page.mouse.click(...anchor)
+  async function connect(from, to, index, count) {
+    await key('l')
+    for (const [x,laneIndex] of [[from,index],[to,0]]) {
+      await click(x,0)
+      const anchor = await page.evaluate(index => {
+        const mesh = world.children.find(o => o.userData.laneAnchor?.laneIndex === index)
+        return point(mesh.position.x,mesh.position.z,mesh.position.y)
+      },laneIndex)
+      await page.mouse.click(...anchor)
+    }
+    await page.waitForFunction(n => rules.laneConnectors.size === n,count)
   }
-  await page.waitForFunction(() => rules.laneConnectors.size === 1)
+  await connect(-90,15,0,1)
   const connected = await current()
   checkBlock(connected,pair,4,true,true)
   const before = await status()
@@ -300,7 +303,26 @@ async function exercise(page,base,sql) {
   }
   page.once('dialog',d => d.accept())
   await reopen()
+  // 原样例只有公交进口到中段的连接，第二个路口未连接。
+  await page.getByTitle('开始仿真').click()
+  await page.waitForFunction(() => sim.stats.unserved.NO_ROUTE > 0,null,{timeout:45000})
+  assert.deepEqual(await page.evaluate(() => [sim.vehicleCount, sim.stats.totalVehicles, sim.stats.completedVehicles]),[0,0,0])
+  await page.getByTitle('重置仿真').click()
+  await page.waitForFunction(() => sim.state === 'IDLE')
+  await page.getByTitle('隐藏评估视图').click()
+  assert.deepEqual(await current(),deleted)
+  console.log('S01 incomplete block OD rejected')
+  // 临时补齐普通车道的两处连接，不改样例和历史快照。
+  for (const [from,to,index,count] of [[-90,15,1,2],[15,90,0,3]]) {
+    await connect(from,to,index,count)
+    await key('v')
+  }
   await playback(page,shot)
+  await page.getByTitle('隐藏评估视图').click()
+  for (const count of [2,1]) {
+    await key('Control+z')
+    await page.waitForFunction(n => rules.laneConnectors.size === n,count)
+  }
   assert.deepEqual(await current(),deleted)
   assert.deepEqual(await api(id),v2)
   assert.deepEqual(await history(id,v1,v2),records)

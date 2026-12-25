@@ -18,13 +18,15 @@ describe('G02 horizontal stationing', () => {
     expect(Array.from(triangulateRibbon([], 5).positions)).toEqual([])
   })
 
-  it.each([false,true])('keeps both axles on the grade at 0%, 50% and 100% progress, reverse=%s', reverse => {
+  it.each(['FORWARD','BACKWARD','BOTH'])('keeps both axles on the grade at 0%, 50% and 100% progress, lane=%s', direction => {
+    const reverse = direction !== 'FORWARD'
     const scene = new THREE.Scene()
     const renderer = useVehicleRenderer(shallowRef(scene))
     renderer.init()
     try {
-      const lanes = new Map([['lane', {sections, offset:1.75, reverse}]])
+      const lanes = new Map([['lane', {sections, offset:1.75, reverse:direction === 'BACKWARD'}]])
       const buffer = new Float32Array(VEHICLE_BUFFER_STRIDE)
+      buffer[VEHICLE_BUFFER_OFFSETS.reverse] = Number(direction === 'BOTH')
       const mesh = scene.getObjectByName('wheels-CAR') as THREE.InstancedMesh
       const transform = new THREE.Matrix4()
       for (const progress of [0,.5,1]) {

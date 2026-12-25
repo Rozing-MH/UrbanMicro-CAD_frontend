@@ -81,8 +81,8 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
 
   const target = new THREE.Vector3()
 
-  function positionVehicle(lane: VehicleLane, progress: number, lateralOffset: number): void {
-    const { sections, offset, reverse } = lane
+  function positionVehicle(lane: VehicleLane, progress: number, lateralOffset: number, reverse = lane.reverse): void {
+    const { sections, offset } = lane
     const travel = reverse ? -1 : 1
     const arc = THREE.MathUtils.clamp(reverse ? 1 - progress : progress, 0, 1) * sections[sections.length - 1].arc
     const i = sectionInterval(sections, arc)
@@ -151,7 +151,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       const positions = lanePositions.get(laneId)
       if (!positions || positions.sections.length < 2) continue
 
-      positionVehicle(positions, progress, lateralOffset)
+      positionVehicle(positions, progress, lateralOffset, positions.reverse || !!vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.reverse])
 
       const rendered = renderedCounts.get(vehicleType) ?? 0
       mesh.setMatrixAt(rendered, dummy.matrix)

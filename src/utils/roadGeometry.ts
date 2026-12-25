@@ -4,7 +4,6 @@ import type {
   ElevationProfile,
   HalfEdge,
   Lane,
-  LaneArrow,
   MeshData,
   Point2D,
   RoadSegment,
@@ -123,7 +122,5 @@ export function buildHalfEdgesForSegment(seg: RoadSegment): HalfEdge[] {
 }
 
 /** 生成车道箭头 Map 键（纯函数版本） */
-export function laneArrowKey(arrow: Pick<LaneArrow, 'nodeId' | 'laneId'>): string {
-  return `${arrow.nodeId}:${arrow.laneId}`
-}
+export { laneArrowKey } from '@/services/laneMovements'
 

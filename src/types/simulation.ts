@@ -102,9 +102,23 @@ export const DEFAULT_IDM: IDMParams = {
   delta: 4,
 }
 
+export const departureReasons = {
+  INVALID_OD: '起终点无效或相同',
+  NO_OUTLET: '起点无出向车道',
+  NO_ROUTE: '无合法连接路径',
+  RESTRICTED: '车型受限',
+  BLOCKED: '入口被占用',
+  CAPACITY: '车辆数已达上限',
+} as const
+
+export type DepartureFailure = keyof typeof departureReasons
+export const DEFAULT_FLOW_PER_HOUR = 360
+
 export interface SimulationStats {
+  /** 累计发车，未发车需求按原因另计。 */
   totalVehicles: number
   completedVehicles: number
+  unserved: Partial<Record<DepartureFailure, number>>
   averageSpeed: number
   averageDelay: number
   maxQueueLength: number
@@ -161,5 +175,6 @@ export const VEHICLE_BUFFER_OFFSETS = {
   laneChangeActive: 3,
   laneIndex: 4,
   typeIndex: 5,
+  reverse: 6,
 } as const
 export const MAX_VEHICLES = 1000

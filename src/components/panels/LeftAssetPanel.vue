@@ -114,7 +114,7 @@
       <div class="section-title"><MapPinIcon :size="13" /> OD 矩阵</div>
       <div v-if="sim.odMatrix.pairs.length === 0" class="placeholder small">
         <MapPinIcon :size="16" />
-        <span>暂无 OD，点击添加</span>
+        <span>未配置 OD，按每个出向节点 {{ DEFAULT_FLOW_PER_HOUR }} 辆/小时随机发车</span>
       </div>
       <div v-for="(pair, index) in sim.odMatrix.pairs" :key="index" class="od-row">
         <input :value="pair.fromNodeId" placeholder="起点节点" @change="onODChange(index, 'fromNodeId', $event)" />
@@ -166,6 +166,7 @@
 </template>
 
 <script setup lang="ts">
+import { DEFAULT_FLOW_PER_HOUR } from '@/types/simulation'
 import { ref, computed, watch, onMounted, onBeforeUnmount, type Component } from 'vue'
 import {
   ChevronLeftIcon,

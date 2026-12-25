@@ -1,0 +1,133 @@
+import { buildRoutes } from '@/services/simulationRoutes'
+import type { TopologyData } from '@/types/road-network'
+import type { RuleData, TrafficRuleSetData } from '@/types/traffic-rule'
+import { DEFAULT_VEHICLE_MIX, type VehicleType } from '@/types/simulation'
+import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
+
+function network() {
+  const topology: TopologyData = { version:1, segments:[], nodes:[], lanes:[], laneArrows:[], halfEdges:[] }
+  const rules: RuleData = { ruleSets:[], odConfig:{ pairs:[], vehicleMix:DEFAULT_VEHICLE_MIX } }
+  function node(id: string, x: number, y = 0) {
+    topology.nodes.push({id, position:{x,y}, controlMode:'NONE', connectedSegmentIds:[], elevation:0, polygonVertices:[]})
+    const set: TrafficRuleSetData = {nodeId:id, nodeControlMode:'NONE', crosswalkEnabled:false, laneArrows:[],
+      laneConnectors:[], turnRestrictions:[], laneRestrictions:[], trafficLight:null}
+    rules.ruleSets.push(set)
+    return set
+  }
+  function road(id: string, from: string, to: string, length?: number) {
+    const endpoints = [from,to].map(n => topology.nodes.find(item => item.id === n)!)
+    for (const n of endpoints) n.connectedSegmentIds.push(id)
+    const [a,b] = endpoints.map(n => n.position)
+    topology.segments.push({id, startNodeId:from, endNodeId:to, centerLine:[a,b], profile:DEFAULT_PROFILE,
+      length:length ?? Math.hypot(a.x-b.x,a.y-b.y), isCurved:false, elevation:{mode:'GROUND',startZ:0,endZ:0}})
+    const lane = {...DEFAULT_PROFILE.lanes[0], id, segmentId:id, index:0}
+    topology.lanes.push(lane)
+    return lane
+  }
+  function connect(at: TrafficRuleSetData, from: string, to: string) {
+    at.laneConnectors.push({id:from+'-'+to, fromLaneId:from, toLaneId:to, fromAnchor:{x:0,y:0}, toAnchor:{x:1,y:0}})
+  }
+  function compile() {
+    const graph = buildRoutes(topology,rules)
+    return (from: string, to?: string, type: VehicleType = 'CAR', blocked = '') => {
+      const result = graph.plan(from,to,type,id => graph.lanes.get(id)!.physicalId !== blocked,() => 0)
+      if (typeof result === 'string') return result
+      return result.map(r => {
+        const l = graph.lanes.get(r.laneId)!
+        return (l.reverse ? '-' : '') + l.physicalId
+      })
+    }
+  }
+  return { node, road, connect, compile, topology }
+}
+
+describe('S01 directed departure planning', () => {
+  it('enforces manual arrows and bans even when given unfiltered connectors', () => {
+    const {node, road, connect, compile, topology} = network()
+    node('w',-10)
+    const hub = node('c',0)
+    node('e',10)
+    node('n',0,-10)
+    road('in','w','c')
+    road('straight','c','e')
+    road('left','c','n')
+    connect(hub,'in','straight')
+    connect(hub,'in','left')
+    expect(compile()('w','n')).toEqual(['in','left'])
+    topology.laneArrows.push({laneId:'in', nodeId:'c', isManualOverride:true, allowedDirections:['STRAIGHT']})
+    expect(compile()('w','n')).toBe('NO_ROUTE')
+    expect(compile()('w','e')).toEqual(['in','straight'])
+    topology.laneArrows.length = 0
+    hub.turnRestrictions.push({nodeId:'c', fromSegmentId:'in', toSegmentId:'left', restriction:'NO_LEFT'})
+    expect(compile()('w','n')).toBe('NO_ROUTE')
+    hub.laneConnectors.shift()
+    expect(compile()('w','e')).toBe('NO_ROUTE')
+    expect(compile()('w')).toEqual(['in'])
+  })
+
+  it('routes BOTH in both directions through the correct end and rejects reverse one-way OD', () => {
+    const {node, road, connect, compile} = network()
+    node('a',0)
+    const b = node('b',10)
+    node('c',20)
+    node('d',30)
+    road('one','a','b').direction = 'BOTH'
+    road('two','b','c').direction = 'BOTH'
+    road('three','c','d')
+    connect(b,'one','two')
+    connect(b,'two','one')
+    const plan = compile()
+    expect(plan('a','c')).toEqual(['one','two'])
+    expect(plan('c','a')).toEqual(['-two','-one'])
+    expect(plan('d','c')).toBe('NO_OUTLET')
+    expect(plan('a','a')).toBe('INVALID_OD')
+    expect(plan('','a')).toBe('INVALID_OD')
+  })
+
+  it('selects the shortest complete route and rechecks entrance occupancy for cached OD', () => {
+    const {node, road, connect, compile} = network()
+    node('a',0)
+    const b = node('b',10)
+    node('c',20)
+    road('first','a','b')
+    road('long','b','c',50)
+    road('second','a','b',20)
+    road('short','b','c')
+    connect(b,'first','long')
+    connect(b,'second','short')
+    const plan = compile()
+    expect(plan('a','c')).toEqual(['second','short'])
+    expect(plan('a','c','CAR','second')).toEqual(['first','long'])
+    expect(plan('a','c')).toEqual(['second','short'])
+  })
+
+  it('distinguishes unreachable paths from vehicle restrictions and searches beyond the first lane', () => {
+    const {node, road, connect, compile} = network()
+    node('a',0)
+    const b = node('b',10)
+    node('c',20)
+    road('bus','a','b').type = 'BUS'
+    road('mixed','a','b')
+    road('end','b','c')
+    connect(b,'bus','end')
+    const plan = compile()
+    expect(plan('a','b')).toEqual(['mixed'])
+    expect(plan('a','c')).toBe('RESTRICTED')
+    expect(plan('a','c','BUS')).toEqual(['bus','end'])
+    expect(plan('a','c')).toBe('RESTRICTED')
+    connect(b,'mixed','end')
+    expect(compile()('a','c')).toEqual(['mixed','end'])
+  })
+
+  it('does not cut off a reachable destination after 500 lanes', () => {
+    const {node, road, connect, compile} = network()
+    let previous = node('0',0)
+    for (let i=1; i<=503; i++) {
+      const next = node(String(i),i*10)
+      road('r'+i,String(i-1),String(i))
+      if (i>1) connect(previous,'r'+(i-1),'r'+i)
+      previous = next
+    }
+    expect(compile()('0','503')).toHaveLength(503)
+  })
+})

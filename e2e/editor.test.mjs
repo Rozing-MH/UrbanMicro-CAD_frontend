@@ -152,6 +152,202 @@ async function drawingFixture(t) {
   return { page, at, move, click, segments, errors, key, state, end, snap }
 }
 
+test('S01 D06: disconnected OD never departs or counts as arrived', async t => {
+  const {page, click, segments, key, errors} = await drawingFixture(t)
+  await click(-40, 0)
+  await click(0, 0)
+  await segments(1)
+  await click(40, 0)
+  await segments(2)
+  await key('Escape')
+  const result = await page.evaluate(async () => {
+    const {getSimulationWorker} = await import('/src/workers/index.ts')
+    const {DEFAULT_IDM, DEFAULT_MOBIL, MAX_VEHICLES, VEHICLE_BUFFER_STRIDE} = await import('/src/types/simulation.ts')
+    const worker = getSimulationWorker()
+    const [a, b] = road.segments.values()
+    const mix = {ratios:[{type:'CAR',ratio:1}]}
+    const runs = []
+    for (const toNodeId of [b.endNodeId, 'missing']) {
+      const od = {pairs:[{fromNodeId:a.startNodeId, toNodeId, volumePerHour:1e10}]}
+      const {topology, rules: input} = JSON.parse(JSON.stringify(rules.simulationInput(od, mix)))
+      await worker.init(topology, input, od, DEFAULT_IDM, DEFAULT_MOBIL, mix,
+        new ArrayBuffer(MAX_VEHICLES * VEHICLE_BUFFER_STRIDE * 4), 1972)
+      await worker.start()
+      const indices = new Set()
+      let frame
+      for (let i=0; i<110; i++) {
+        frame = await worker.tick(.1)
+        for (let j=0; j<frame.vehicleCount; j++) indices.add(frame.vehicleData[j*VEHICLE_BUFFER_STRIDE+4])
+      }
+      runs.push([[...indices], frame.stats.totalVehicles, frame.stats.completedVehicles, frame.stats.unserved])
+    }
+    await worker.reset()
+    return runs
+  })
+  assert.deepEqual(result, [[[],0,0,{NO_ROUTE:110}], [[],0,0,{INVALID_OD:110}]])
+  await page.evaluate(() => {
+    const [a,b] = road.segments.values()
+    sim.setODMatrix({pairs:[{fromNodeId:a.startNodeId, toNodeId:b.endNodeId, volumePerHour:1e10}]})
+  })
+  await page.getByTitle('开始仿真').click()
+  await page.locator('.reasons').getByText(/无合法连接路径/).waitFor()
+  await page.getByTitle('暂停仿真').click()
+  await page.waitForFunction(() => sim.state === 'PAUSED')
+  assert.ok(Number(await page.locator('.departures .stat-value').innerText()) > 0)
+  assert.equal(await page.evaluate(() => sim.stats.completedVehicles), 0)
+  await page.getByTitle('重置仿真').click()
+  await page.waitForFunction(() => sim.state === 'IDLE' && !Object.keys(sim.stats.unserved).length)
+  assert.deepEqual(errors, [])
+})
+
+test('S01: seeded Worker replays directed lanes, restrictions and default demand', async t => {
+  const {page, click, segments, key, errors} = await drawingFixture(t)
+  await click(-40, 0)
+  await click(0, 0)
+  await segments(1)
+  await click(40, 0)
+  await segments(2)
+  await key('Escape')
+  const runs = await page.evaluate(async () => {
+    const {getSimulationWorker} = await import('/src/workers/index.ts')
+    const {DEFAULT_IDM, DEFAULT_MOBIL, MAX_VEHICLES, VEHICLE_BUFFER_STRIDE: stride,
+      VEHICLE_BUFFER_OFFSETS: slot} = await import('/src/types/simulation.ts')
+    const worker = getSimulationWorker()
+    const [a,b] = road.segments.values()
+    const [east1,west1,east2,west2] = [...road.lanes.keys()]
+    const connect = (fromLaneId, toLaneId) => rules.addLaneConnector({
+      id:fromLaneId, fromLaneId, toLaneId, fromAnchor:{x:-1,y:0}, toAnchor:{x:1,y:0},
+    })
+    connect(east1,east2)
+    connect(west2,west1)
+    const od = (fromNodeId,toNodeId,volumePerHour=36) => [{fromNodeId,toNodeId,volumePerHour}]
+    const east = od(a.startNodeId,b.endNodeId)
+    const west = od(b.endNodeId,a.startNodeId)
+    async function run(pairs, type='CAR', shared=false) {
+      const mix = {ratios:[{type,ratio:1}]}
+      const {topology,rules:input} = JSON.parse(JSON.stringify(rules.simulationInput({pairs},mix)))
+      const buffer = new (shared ? SharedArrayBuffer : ArrayBuffer)(MAX_VEHICLES * stride * 4)
+      const view = new Float32Array(buffer)
+      await worker.init(topology,input,{pairs},DEFAULT_IDM,DEFAULT_MOBIL,mix,buffer,1972)
+      await worker.start()
+      const trace = []
+      const lanes = new Set()
+      let frame
+      for (let i=0; i<120; i++) {
+        frame = await worker.tick(.1)
+        if (frame.stats.totalVehicles !== frame.vehicleCount + frame.stats.completedVehicles) throw Error('count mismatch')
+        const data = shared ? view : frame.vehicleData
+        const row = []
+        for (let j=0; j<frame.vehicleCount*stride; j+=stride) {
+          const lane = [data[j+slot.laneIndex],data[j+slot.reverse],data[j+slot.typeIndex]]
+          lanes.add(lane.join('/'))
+          row.push([...lane,data[j+slot.progress]])
+        }
+        trace.push(row)
+      }
+      return {lanes:[...lanes], trace, stats:frame.stats}
+    }
+    const single = await run(od(a.startNodeId,a.endNodeId))
+    const forward = await run(east)
+    const backward = await run(west,'CAR',true)
+    const zero = await run(od(a.startNodeId,b.endNodeId,0))
+    const random = await run([])
+    const replay = await run([],'CAR',true)
+    const blocked = await run(od(a.startNodeId,b.endNodeId,1e10))
+    let restrictedExit
+    for (const laneId of [east2,east1]) {
+      rules.setLaneRestriction({laneId, speedLimit:40, allowedVehicleTypes:['BUS'], isBusOnly:true,
+        allowLeftChange:false,allowRightChange:false,markingType:'SOLID_WHITE'})
+      if (laneId === east2) restrictedExit = await run(east)
+    }
+    const restrictedStart = await run(od(a.startNodeId,a.endNodeId))
+    const bus = await run(east,'BUS')
+    rules.addTurnRestriction({nodeId:a.endNodeId,fromSegmentId:a.id,toSegmentId:b.id,restriction:'NO_STRAIGHT'})
+    const banned = await run(east,'BUS')
+    await worker.reset()
+    return {single,forward,backward,zero,random,replay,blocked,restrictedExit,restrictedStart,bus,banned}
+  })
+  for (const [name,lanes] of Object.entries({
+    single:['0/0/0'], forward:['0/0/0','2/0/0'], backward:['3/1/0','1/1/0'], bus:['0/0/1','2/0/1'],
+  })) {
+    const run = runs[name]
+    assert.deepEqual(run.lanes,lanes,name)
+    assert.equal(run.stats.totalVehicles,1)
+    assert.equal(run.stats.completedVehicles,1)
+    assert.deepEqual(run.stats.unserved,{})
+    assert.ok(run.trace[0][0][3] < .02)
+    assert.deepEqual(run.trace.at(-1),[])
+    for (const lane of lanes) {
+      const samples = run.trace.flat().filter(r => r.slice(0,3).join('/') === lane)
+      assert.ok(samples.at(-1)[3] > .95)
+      assert.ok(samples.every((r,i) => !i || r[3] > samples[i-1][3]))
+    }
+  }
+  assert.deepEqual(runs.random,runs.replay)
+  assert.ok(runs.random.stats.completedVehicles > 0)
+  assert.equal(runs.zero.stats.totalVehicles,0)
+  assert.deepEqual(runs.zero.stats.unserved,{})
+  assert.ok(runs.blocked.stats.unserved.BLOCKED > 0)
+  assert.equal(runs.blocked.stats.totalVehicles + runs.blocked.stats.unserved.BLOCKED,120)
+  for (const run of [runs.restrictedExit,runs.restrictedStart]) {
+    assert.deepEqual(run.stats.unserved,{RESTRICTED:1})
+    assert.equal(run.stats.totalVehicles,0)
+  }
+  assert.deepEqual(runs.banned.stats.unserved,{NO_ROUTE:1})
+  assert.equal(runs.banned.stats.totalVehicles,0)
+  assert.deepEqual(errors, [])
+})
+
+test('S01: left turn needs an allowed connector, BOTH keeps its physical lane index', async t => {
+  const {page, click, segments, key, errors} = await drawingFixture(t)
+  await click(-40,0)
+  await click(0,0)
+  await segments(1)
+  await click(0,-40)
+  await segments(2)
+  await key('Escape')
+  const result = await page.evaluate(async () => {
+    const {getSimulationWorker} = await import('/src/workers/index.ts')
+    const {DEFAULT_IDM, DEFAULT_MOBIL, MAX_VEHICLES, VEHICLE_BUFFER_STRIDE: stride,
+      VEHICLE_BUFFER_OFFSETS: slot} = await import('/src/types/simulation.ts')
+    const worker = getSimulationWorker()
+    const [a,b] = road.segments.values()
+    const [from,,to] = road.lanes.keys()
+    const nodeId = a.endNodeId
+    rules.addLaneConnector({id:'left',fromLaneId:from,toLaneId:to,fromAnchor:{x:-1,y:0},toAnchor:{x:0,y:-1}})
+    async function run(reverse = false) {
+      const mix = {ratios:[{type:'CAR',ratio:1}]}
+      const od = {pairs:[{fromNodeId:reverse ? nodeId : a.startNodeId,
+        toNodeId:reverse ? a.startNodeId : b.endNodeId, volumePerHour:36}]}
+      const {topology,rules:input} = JSON.parse(JSON.stringify(rules.simulationInput(od,mix)))
+      if (reverse) topology.lanes[0].direction = 'BOTH'
+      await worker.init(topology,input,od,DEFAULT_IDM,DEFAULT_MOBIL,mix,new ArrayBuffer(MAX_VEHICLES*stride*4),1972)
+      await worker.start()
+      const path = new Set()
+      let frame
+      for (let i=0; i<110; i++) {
+        frame = await worker.tick(.1)
+        if (frame.vehicleCount) path.add(frame.vehicleData[slot.laneIndex]+'/'+frame.vehicleData[slot.reverse])
+      }
+      return [[...path],frame.stats.completedVehicles,frame.stats.unserved]
+    }
+    const left = await run()
+    const both = await run(true)
+    road.setLaneArrow({nodeId,laneId:from,isManualOverride:true,allowedDirections:['STRAIGHT']})
+    const straight = await run()
+    road.removeLaneArrow(nodeId,from)
+    rules.addTurnRestriction({nodeId,fromSegmentId:a.id,toSegmentId:b.id,restriction:'NO_LEFT'})
+    const banned = await run()
+    await worker.reset()
+    return {left,both,straight,banned}
+  })
+  assert.deepEqual(result.left,[['0/0','2/0'],1,{}])
+  assert.deepEqual(result.both,[['0/1'],1,{}])
+  assert.deepEqual(result.straight,[[],0,{NO_ROUTE:1}])
+  assert.deepEqual(result.banned,[[],0,{NO_ROUTE:1}])
+  assert.deepEqual(errors,[])
+})
+
 test('R01: continue, cancel, drag, Q and input cleanup', async t => {
   const {page, click, move, segments, key, state, errors} = await drawingFixture(t)
   await click(-80, 0)

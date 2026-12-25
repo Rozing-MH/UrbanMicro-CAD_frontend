@@ -17,6 +17,7 @@ import type {
 import type { SimulationWorkerApi } from '@/workers/simulation.worker'
 import {
   DEFAULT_IDM,
+  DEFAULT_FLOW_PER_HOUR,
   DEFAULT_MOBIL,
   DEFAULT_VEHICLE_MIX,
   VEHICLE_BUFFER_STRIDE,
@@ -62,6 +63,7 @@ export const useSimulationStore = defineStore('simulation', () => {
   const stats = ref<SimulationStats>({
     totalVehicles: 0,
     completedVehicles: 0,
+    unserved: {},
     averageSpeed: 0,
     averageDelay: 0,
     maxQueueLength: 0,
@@ -246,7 +248,7 @@ export const useSimulationStore = defineStore('simulation', () => {
 
   function addODPair(): void {
     odMatrix.value = {
-      pairs: [...odMatrix.value.pairs, { fromNodeId: '', toNodeId: '', volumePerHour: 360 }],
+      pairs: [...odMatrix.value.pairs, { fromNodeId: '', toNodeId: '', volumePerHour: DEFAULT_FLOW_PER_HOUR }],
     }
   }
 
@@ -289,6 +291,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     stats.value = {
       totalVehicles: 0,
       completedVehicles: 0,
+      unserved: {},
       averageSpeed: 0,
       averageDelay: 0,
       maxQueueLength: 0,

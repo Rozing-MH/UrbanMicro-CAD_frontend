@@ -7,38 +7,25 @@ import type {
   VehicleMixConfig,
   VehicleType,
   VehicleSpec,
-  RouteWaypoint,
+  SimulationStats,
+  DepartureFailure,
   LaneMetricSnapshot,
 } from '@/types/simulation'
-import type { Lane, RoadSegment, RoadNode, TopologyData } from '@/types/road-network'
-import type { RuleData, TrafficLightController, LaneRestriction, LaneConnector } from '@/types/traffic-rule'
+import type { TopologyData } from '@/types/road-network'
+import type { RuleData, TrafficLightController } from '@/types/traffic-rule'
 import type { ODMatrix } from '@/types/simulation'
 import {
   DEFAULT_VEHICLE_MIX,
+  DEFAULT_FLOW_PER_HOUR,
   VEHICLE_BUFFER_OFFSETS,
   VEHICLE_BUFFER_STRIDE,
   MAX_VEHICLES,
   VEHICLE_SPECS,
 } from '@/types/simulation'
 
-// ============================================================
-// Lane Geometry Index
-// ============================================================
+import { buildRoutes } from '@/services/simulationRoutes'
 
-interface LaneGeo {
-  id: string
-  segmentId: string
-  length: number
-  index: number
-  direction: string
-  type: string
-  width: number
-  startNodeId: string
-  endNodeId: string
-  /** Adjacent lane IDs in same segment (left/right for MOBIL) */
-  leftLaneId: string | null
-  rightLaneId: string | null
-}
+let routes: ReturnType<typeof buildRoutes>
 
 // ============================================================
 // Signal State
@@ -62,27 +49,16 @@ interface SignalState {
 // ============================================================
 
 interface SimContext {
-  topology: TopologyData | null
-  rules: RuleData | null
   odMatrix: ODMatrix | null
   idmParams: IDMParams | null
   mobilParams: MOBILParams | null
   vehicleMix: VehicleMixConfig
 
-  // Indexed data
-  laneGeoMap: Map<string, LaneGeo>
-  nodeMap: Map<string, RoadNode>
-  segmentMap: Map<string, RoadSegment>
-  /** node ID → connected lane IDs */
-  nodeToLanes: Map<string, string[]>
-  /** node ID → traffic light controllers */
   signalControllers: Map<string, TrafficLightController>
-  /** lane ID → lane restriction */
-  laneRestrictions: Map<string, LaneRestriction>
-  /** from-lane ID → lane connectors */
-  laneConnectorsByFrom: Map<string, LaneConnector[]>
-  /** to-lane ID → lane connectors */
-  laneConnectorsByTo: Map<string, LaneConnector[]>
+  seed?: number
+  random: () => number
+  unserved: SimulationStats['unserved']
+  totalVehicles: number
 
   // Signal states
   signalStates: Map<string, SignalState>
@@ -92,13 +68,9 @@ interface SimContext {
   vehicles: Map<string, SimVehicle>
   /** lane ID → vehicle IDs sorted by progress descending (leader first) */
   laneVehicleIndex: Map<string, string[]>
-  laneIds: string[]
   completedVehicles: number
   time: number
   running: boolean
-
-  // A* route cache: "fromLaneId:toLaneId" → RouteWaypoint[]
-  routeCache: Map<string, RouteWaypoint[]>
 
   // PID tracker state per vehicle: vehicleId → { integral, prevError }
   pidState: Map<string, { integral: number; prevError: number }>
@@ -117,28 +89,20 @@ interface SimContext {
 }
 
 const ctx: SimContext = {
-  topology: null,
-  rules: null,
   odMatrix: null,
   idmParams: null,
   mobilParams: null,
   vehicleMix: DEFAULT_VEHICLE_MIX,
 
-  laneGeoMap: new Map(),
-  nodeMap: new Map(),
-  segmentMap: new Map(),
-  nodeToLanes: new Map(),
+  random: Math.random,
+  totalVehicles: 0,
+  unserved: {},
   signalControllers: new Map(),
-  laneRestrictions: new Map(),
-  laneConnectorsByFrom: new Map(),
-  laneConnectorsByTo: new Map(),
   signalStates: new Map(),
 
   vehicleBuffer: null,
   vehicles: new Map(),
   laneVehicleIndex: new Map(),
-  laneIds: [],
-  routeCache: new Map(),
   pidState: new Map(),
   laneStats: new Map(),
   statsInterval: 5, // compute stats every 5 sim-seconds
@@ -155,96 +119,11 @@ const VEHICLE_TYPES: VehicleType[] = ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM']
 // ============================================================
 
 function buildIndices(topology: TopologyData, rules: RuleData): void {
-  ctx.laneGeoMap.clear()
-  ctx.nodeMap.clear()
-  ctx.segmentMap.clear()
-  ctx.nodeToLanes.clear()
+  routes = buildRoutes(topology, rules)
   ctx.signalControllers.clear()
-  ctx.laneRestrictions.clear()
-  ctx.laneConnectorsByFrom.clear()
-  ctx.laneConnectorsByTo.clear()
   ctx.signalStates.clear()
-
-  // Node map
-  for (const node of topology.nodes) {
-    ctx.nodeMap.set(node.id, node)
-  }
-
-  // Segment map
-  for (const seg of topology.segments) {
-    ctx.segmentMap.set(seg.id, seg)
-  }
-
-  // Lane geometry with adjacent lane detection
-  const segmentLanes: Map<string, Lane[]> = new Map()
-  for (const lane of topology.lanes) {
-    const list = segmentLanes.get(lane.segmentId) ?? []
-    list.push(lane)
-    segmentLanes.set(lane.segmentId, list)
-  }
-
-  for (const [segId, lanes] of segmentLanes) {
-    const seg = ctx.segmentMap.get(segId)
-    if (!seg) continue
-
-    // Sort by index for adjacency
-    const sorted = [...lanes].sort((a, b) => a.index - b.index)
-
-    for (let i = 0; i < sorted.length; i++) {
-      const lane = sorted[i]
-      const reverse = lane.direction === 'BACKWARD'
-      const left = sorted[reverse ? i + 1 : i - 1]
-      const right = sorted[reverse ? i - 1 : i + 1]
-      const geo: LaneGeo = {
-        id: lane.id,
-        segmentId: seg.id,
-        length: seg.length,
-        index: lane.index,
-        direction: lane.direction,
-        type: lane.type,
-        width: lane.width,
-        startNodeId: reverse ? seg.endNodeId : seg.startNodeId,
-        endNodeId: reverse ? seg.startNodeId : seg.endNodeId,
-        leftLaneId: left?.direction === lane.direction ? left.id : null,
-        rightLaneId: right?.direction === lane.direction ? right.id : null,
-      }
-      ctx.laneGeoMap.set(lane.id, geo)
-    }
-  }
-
-  // Node to lanes mapping
-  for (const lane of topology.lanes) {
-    const geo = ctx.laneGeoMap.get(lane.id)
-    if (!geo) continue
-    const startLanes = ctx.nodeToLanes.get(geo.startNodeId) ?? []
-    startLanes.push(lane.id)
-    ctx.nodeToLanes.set(geo.startNodeId, startLanes)
-    const endLanes = ctx.nodeToLanes.get(geo.endNodeId) ?? []
-    endLanes.push(lane.id)
-    ctx.nodeToLanes.set(geo.endNodeId, endLanes)
-  }
-
-  // Extract from ruleSets (current format: RuleData.ruleSets)
-  for (const ruleSet of rules.ruleSets) {
-    // Traffic light controller
-    if (ruleSet.trafficLight) {
-      ctx.signalControllers.set(ruleSet.nodeId, ruleSet.trafficLight)
-    }
-
-    // Lane restrictions (RuleSetLaneRestriction has { laneId, restriction })
-    for (const lr of ruleSet.laneRestrictions) {
-      ctx.laneRestrictions.set(lr.laneId, lr.restriction)
-    }
-
-    // Lane connectors
-    for (const lc of ruleSet.laneConnectors) {
-      const fromList = ctx.laneConnectorsByFrom.get(lc.fromLaneId) ?? []
-      fromList.push(lc)
-      ctx.laneConnectorsByFrom.set(lc.fromLaneId, fromList)
-      const toList = ctx.laneConnectorsByTo.get(lc.toLaneId) ?? []
-      toList.push(lc)
-      ctx.laneConnectorsByTo.set(lc.toLaneId, toList)
-    }
+  for (const set of rules.ruleSets) {
+    if (set.trafficLight) ctx.signalControllers.set(set.nodeId, set.trafficLight)
   }
 
   // Initialize signal states from collected controllers
@@ -362,11 +241,11 @@ function idmAcceleration(
 function computeIDMAcceleration(vehicle: SimVehicle): number {
   if (!ctx.idmParams) return 0
   const spec = VEHICLE_SPECS[vehicle.type]
-  const geo = ctx.laneGeoMap.get(vehicle.currentLaneId)
+  const geo = routes.lanes.get(vehicle.currentLaneId)
   const laneLength = geo?.length ?? 100
 
   // Speed limit from lane restriction
-  const restriction = ctx.laneRestrictions.get(vehicle.currentLaneId)
+  const restriction = routes.restrictions.get(vehicle.currentLaneId)
   const speedLimitMs = restriction?.speedLimit && restriction.speedLimit > 0
     ? (restriction.speedLimit / 3.6)
     : spec.maxSpeed / 3.6
@@ -409,10 +288,10 @@ function computeMOBILDecision(vehicle: SimVehicle): LaneChangeDecision {
     return { shouldChange: false, targetLaneId: null, direction: 'NONE' }
   }
 
-  const geo = ctx.laneGeoMap.get(vehicle.currentLaneId)
+  const geo = routes.lanes.get(vehicle.currentLaneId)
   if (!geo) return { shouldChange: false, targetLaneId: null, direction: 'NONE' }
 
-  const restriction = ctx.laneRestrictions.get(vehicle.currentLaneId)
+  const restriction = routes.restrictions.get(vehicle.currentLaneId)
   // Check if lane change is allowed
   const canGoLeft = restriction ? restriction.allowLeftChange : true
   const canGoRight = restriction ? restriction.allowRightChange : true
@@ -462,19 +341,19 @@ function evaluateLaneChange(
   bSafe: number,
   politenessFactor: number,
 ): { shouldChange: boolean; gain: number } {
-  // Check if target lane is restricted for this vehicle type
-  const targetRestriction = ctx.laneRestrictions.get(targetLaneId)
-  if (targetRestriction?.allowedVehicleTypes.length && !targetRestriction.allowedVehicleTypes.includes(vehicle.type)) {
+  // 横向变道必须保留下一出口。末段的同向邻道具有相同终点。
+  const next = vehicle.plannedRoute[vehicle.currentRouteIndex + 1]
+  if (!routes.allows(targetLaneId, vehicle.type) || (next && !routes.lanes.get(targetLaneId)?.exits.has(next.laneId))) {
     return { shouldChange: false, gain: -Infinity }
   }
 
   // Acceleration in target lane (with target lane leader)
   const targetLeader = findLeaderInLane(vehicle, targetLaneId)
-  const geo = ctx.laneGeoMap.get(vehicle.currentLaneId)
+  const geo = routes.lanes.get(vehicle.currentLaneId)
   const laneLength = geo?.length ?? 100
 
   // Use target lane speed limit
-  const targetLaneRestriction = ctx.laneRestrictions.get(targetLaneId)
+  const targetLaneRestriction = routes.restrictions.get(targetLaneId)
   const targetSpeedLimitMs = targetLaneRestriction?.speedLimit && targetLaneRestriction.speedLimit > 0
     ? targetLaneRestriction.speedLimit / 3.6
     : vehicleSpec.maxSpeed / 3.6
@@ -582,7 +461,7 @@ function updateSignals(dt: number): void {
 
 function isGreenForLane(laneId: string): boolean {
   // Find which node this lane approaches
-  const geo = ctx.laneGeoMap.get(laneId)
+  const geo = routes.lanes.get(laneId)
   if (!geo) return true // No geometry info → assume green
 
   // A lane approaching a node means vehicles on this lane are heading toward the end node
@@ -590,257 +469,75 @@ function isGreenForLane(laneId: string): boolean {
   const signal = ctx.signalStates.get(endNodeId)
   if (!signal) return true // No signal at this node → yield, assume passable
 
-  return signal.greenLanes.has(laneId)
+  return signal.greenLanes.has(geo.physicalId)
 }
 
 // ============================================================
 // Poisson Vehicle Spawning
 // ============================================================
 
+function demandRandom(seed?: number): () => number {
+  if (seed === undefined) return Math.random
+  let state = seed >>> 0
+  return () => {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0
+    return state / 4294967296
+  }
+}
+
 function sampleVehicleType(): VehicleType {
-  const r = Math.random()
+  const r = ctx.random()
   let acc = 0
   for (const item of ctx.vehicleMix.ratios) {
     acc += item.ratio
-    if (r <= acc) return item.type
+    if (r < acc) return item.type
   }
   return 'CAR'
 }
 
-function findSpawnLane(fromNodeId: string): LaneGeo | null {
-  const lanesFromNode = ctx.nodeToLanes.get(fromNodeId)
-  if (!lanesFromNode || lanesFromNode.length === 0) return null
-
-  // 仅允许从行驶方向的起点发车，避免从单行坡道末端瞬移到另一端。
-  for (const laneId of lanesFromNode) {
-    const geo = ctx.laneGeoMap.get(laneId)
-    if (geo && geo.startNodeId === fromNodeId) return geo
+function entranceClear(id: string): boolean {
+  const length = routes.lanes.get(id)!.length
+  for (const vid of ctx.laneVehicleIndex.get(id) ?? []) {
+    const leader = ctx.vehicles.get(vid)!
+    if (leader.progress * length < VEHICLE_SPECS[leader.type].length + ctx.idmParams!.minGap) return false
   }
-  return null
+  return true
+}
+
+function rejectDeparture(reason: DepartureFailure) {
+  ctx.unserved[reason] = (ctx.unserved[reason] ?? 0) + 1
+}
+
+function attemptDeparture(from: string, to?: string) {
+  const type = sampleVehicleType()
+  const plannedRoute = routes.plan(from, to, type, entranceClear, ctx.random)
+  if (typeof plannedRoute === 'string') return rejectDeparture(plannedRoute)
+  if (ctx.vehicles.size >= MAX_VEHICLES) return rejectDeparture('CAPACITY')
+  const id = 'v_' + ++ctx.totalVehicles
+  const currentLaneId = plannedRoute[0].laneId
+  ctx.vehicles.set(id, {
+    id, type, currentLaneId, plannedRoute,
+    progress: 0, currentSpeed: 5, lateralOffset: 0,
+    targetLaneId: null, laneChangeState: 'NONE', laneChangeProgress: 0,
+    currentRouteIndex: 0, totalDistanceTraveled: 0, spawnTime: ctx.time,
+  })
+  addToLaneIndex(currentLaneId, id)
 }
 
 function spawnVehicles(dt: number): void {
-  if (!ctx.odMatrix || !ctx.topology) return
-
-  for (const entry of ctx.odMatrix.pairs) {
-    if (!entry.fromNodeId || !entry.toNodeId || entry.volumePerHour <= 0) continue
-
-    // Poisson distribution: P(at least 1 vehicle in dt) = 1 - exp(-lambda * dt)
-    const lambda = entry.volumePerHour / 3600
-    if (Math.random() >= 1 - Math.exp(-lambda * dt)) continue
-
-    const spawnLane = findSpawnLane(entry.fromNodeId)
-    if (!spawnLane) continue
-
-    // Check if spawn position is clear (no vehicle too close to start)
-    const laneVehicles = ctx.laneVehicleIndex.get(spawnLane.id) ?? []
-    let canSpawn = true
-    for (const vid of laneVehicles) {
-      const veh = ctx.vehicles.get(vid)
-      if (veh && veh.progress < 0.05) { canSpawn = false; break }
+  if (!ctx.odMatrix || dt <= 0) return
+  const pairs = ctx.odMatrix.pairs
+  if (!pairs.length) {
+    const probability = -Math.expm1(-DEFAULT_FLOW_PER_HOUR * dt / 3600)
+    for (const from of routes.starts.keys()) {
+      if (ctx.random() < probability) attemptDeparture(from)
     }
-    if (!canSpawn) continue
-
-    const vehicleId = `v_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
-    const type = sampleVehicleType()
-    // A* route from spawn lane to destination node
-    const plannedRoute = findRoute(spawnLane.id, entry.toNodeId, type)
-    const newVehicle: SimVehicle = {
-      id: vehicleId,
-      type,
-      currentLaneId: spawnLane.id,
-      progress: 0.001, // Slightly past start to avoid spawn collision
-      currentSpeed: 5, // Initial speed 5 m/s (~18 km/h)
-      lateralOffset: 0,
-      targetLaneId: null,
-      laneChangeState: 'NONE',
-      laneChangeProgress: 0,
-      plannedRoute,
-      currentRouteIndex: 0,
-      totalDistanceTraveled: 0,
-      spawnTime: ctx.time,
-    }
-    ctx.vehicles.set(vehicleId, newVehicle)
-    addToLaneIndex(spawnLane.id, vehicleId)
+    return
   }
-}
-
-// ============================================================
-// A* Path Finder (lane-level graph)
-// ============================================================
-
-/**
- * A* search on the lane-level graph.
- * Nodes = lanes; edges = lane connectors + same-segment adjacency + node-to-node transitions.
- * Heuristic = Euclidean distance between end-node of current lane and destination node.
- * Vehicle type filter: skips lanes whose allowedVehicleTypes excludes the vehicle type.
- */
-function aStarFindPath(
-  fromLaneId: string,
-  toNodeId: string,
-  vehicleType: VehicleType,
-): RouteWaypoint[] | null {
-  const fromGeo = ctx.laneGeoMap.get(fromLaneId)
-  if (!fromGeo) return null
-  const destNode = ctx.nodeMap.get(toNodeId)
-  if (!destNode) return null
-
-  // If already on a lane ending at destination, simple route
-  if (fromGeo.endNodeId === toNodeId) {
-    return [{ laneId: fromLaneId }]
+  for (const { fromNodeId, toNodeId, volumePerHour } of pairs) {
+    if (!(volumePerHour > 0)) continue
+    if (ctx.random() < -Math.expm1(-volumePerHour * dt / 3600)) attemptDeparture(fromNodeId, toNodeId ?? '')
   }
-
-  const openSet = new Map<string, { g: number; f: number }>() // laneId → g,f
-  const cameFrom = new Map<string, { laneId: string; connectorId?: string }>()
-  const gScore = new Map<string, number>()
-  const closedSet = new Set<string>()
-
-  const startKey = fromLaneId
-  const h0 = heuristic(fromGeo, destNode)
-  gScore.set(startKey, 0)
-  openSet.set(startKey, { g: 0, f: h0 })
-
-  while (openSet.size > 0) {
-    // Pick node with lowest f
-    let currentKey = ''
-    let bestF = Infinity
-    for (const [key, val] of openSet) {
-      if (val.f < bestF) { bestF = val.f; currentKey = key }
-    }
-
-    const currentGeo = ctx.laneGeoMap.get(currentKey)
-    if (!currentGeo) { openSet.delete(currentKey); continue }
-
-    // Goal: a lane whose endNodeId equals the destination
-    if (currentGeo.endNodeId === toNodeId) {
-      return reconstructPath(cameFrom, currentKey)
-    }
-
-    openSet.delete(currentKey)
-    closedSet.add(currentKey)
-
-    // Expand neighbors
-    const neighbors = getLaneNeighbors(currentKey, vehicleType)
-    for (const neighbor of neighbors) {
-      if (closedSet.has(neighbor.laneId)) continue
-
-      const neighborGeo = ctx.laneGeoMap.get(neighbor.laneId)
-      if (!neighborGeo) continue
-
-      const tentativeG = (gScore.get(currentKey) ?? Infinity) + currentGeo.length
-      const existingG = gScore.get(neighbor.laneId) ?? Infinity
-
-      if (tentativeG < existingG) {
-        cameFrom.set(neighbor.laneId, { laneId: currentKey, connectorId: neighbor.connectorId })
-        gScore.set(neighbor.laneId, tentativeG)
-        const h = heuristic(neighborGeo, destNode)
-        const f = tentativeG + h
-        openSet.set(neighbor.laneId, { g: tentativeG, f })
-      }
-    }
-
-    // Safety: limit search depth
-    if (closedSet.size > 500) break
-  }
-
-  return null // No path found
-}
-
-function heuristic(laneGeo: LaneGeo, destNode: RoadNode): number {
-  // Euclidean distance from lane's end node to destination
-  const endNode = ctx.nodeMap.get(laneGeo.endNodeId)
-  if (!endNode) return 0
-  const dx = endNode.position.x - destNode.position.x
-  const dy = endNode.position.y - destNode.position.y
-  return Math.sqrt(dx * dx + dy * dy)
-}
-
-interface LaneNeighbor {
-  laneId: string
-  connectorId?: string
-}
-
-function getLaneNeighbors(laneId: string, vehicleType: VehicleType): LaneNeighbor[] {
-  const result: LaneNeighbor[] = []
-  const geo = ctx.laneGeoMap.get(laneId)
-  if (!geo) return result
-
-  const endNodeId = geo.endNodeId
-
-  // 1. Lane connectors from this lane at the end node
-  const connectors = ctx.laneConnectorsByFrom.get(laneId) ?? []
-  for (const lc of connectors) {
-    const toGeo = ctx.laneGeoMap.get(lc.toLaneId)
-    if (!toGeo || toGeo.startNodeId !== endNodeId) continue
-    if (!isLaneAllowed(lc.toLaneId, vehicleType)) continue
-    result.push({ laneId: lc.toLaneId, connectorId: lc.id })
-  }
-
-  // 2. If no connectors, fallback: all lanes starting at end node
-  if (result.length === 0) {
-    const nodeLanes = ctx.nodeToLanes.get(endNodeId) ?? []
-    for (const nlId of nodeLanes) {
-      if (nlId === laneId) continue
-      const nlGeo = ctx.laneGeoMap.get(nlId)
-      if (!nlGeo || nlGeo.startNodeId !== endNodeId) continue
-      if (!isLaneAllowed(nlId, vehicleType)) continue
-      result.push({ laneId: nlId })
-    }
-  }
-
-  // 3. Same-segment adjacent lanes (for lane change awareness, not routing)
-  // Not added as A* neighbors — MOBIL handles lane changes at runtime
-
-  return result
-}
-
-function isLaneAllowed(laneId: string, vehicleType: VehicleType): boolean {
-  const restriction = ctx.laneRestrictions.get(laneId)
-  if (!restriction) return true
-  if (restriction.allowedVehicleTypes.length === 0) return true
-  return restriction.allowedVehicleTypes.includes(vehicleType)
-}
-
-function reconstructPath(
-  cameFrom: Map<string, { laneId: string; connectorId?: string }>,
-  endKey: string,
-): RouteWaypoint[] {
-  const path: RouteWaypoint[] = []
-  let current: string | undefined = endKey
-  const visited = new Set<string>()
-
-  // Trace back from end to start
-  const stack: string[] = []
-  while (current && !visited.has(current)) {
-    visited.add(current)
-    stack.push(current)
-    const from = cameFrom.get(current)
-    current = from?.laneId
-  }
-  stack.reverse()
-
-  for (const laneId of stack) {
-    const from = cameFrom.get(laneId)
-    path.push({ laneId, connectorId: from?.connectorId })
-  }
-
-  return path
-}
-
-/** Find or compute a route from originLaneId toward toNodeId */
-function findRoute(fromLaneId: string, toNodeId: string, vehicleType: VehicleType): RouteWaypoint[] {
-  const cacheKey = `${fromLaneId}:${toNodeId}:${vehicleType}`
-  const cached = ctx.routeCache.get(cacheKey)
-  if (cached) return cached
-
-  const route = aStarFindPath(fromLaneId, toNodeId, vehicleType)
-  if (route) {
-    ctx.routeCache.set(cacheKey, route)
-    return route
-  }
-
-  // Fallback: single-lane route
-  return [{ laneId: fromLaneId }]
 }
 
 // ============================================================
@@ -875,15 +572,10 @@ function computeConnectorGuidance(veh: SimVehicle): number | null {
   const nextIdx = veh.currentRouteIndex + 1
   if (nextIdx >= veh.plannedRoute.length) return null
   const nextWaypoint = veh.plannedRoute[nextIdx]
-  if (!nextWaypoint.connectorId) return null
-
-  // Find the connector
-  const connectors = ctx.laneConnectorsByFrom.get(veh.currentLaneId) ?? []
-  const connector = connectors.find(lc => lc.id === nextWaypoint.connectorId)
-  if (!connector) return null
-
-  const geo = ctx.laneGeoMap.get(veh.currentLaneId)
-  if (!geo) return null
+  // 变道后以实际进口对应的连接器引导，不再使用原进口的锚点。
+  const geo = routes.lanes.get(veh.currentLaneId)
+  const connector = geo?.exits.get(nextWaypoint.laneId)
+  if (!geo || !connector) return null
 
   // Compute target lateral offset from connector anchors
   // fromAnchor.x is the lateral position on the source lane
@@ -936,10 +628,11 @@ function updateLaneStats(): void {
 
   // Aggregate from vehicles
   for (const veh of ctx.vehicles.values()) {
-    let stats = ctx.laneStats.get(veh.currentLaneId)
+    const lane = routes.lanes.get(veh.currentLaneId)!
+    let stats = ctx.laneStats.get(lane.physicalId)
     if (!stats) {
       stats = { vehicleCount: 0, totalSpeed: 0, maxQueueLen: 0, currentQueueLen: 0, throughput: 0, totalDelay: 0 }
-      ctx.laneStats.set(veh.currentLaneId, stats)
+      ctx.laneStats.set(lane.physicalId, stats)
     }
     stats.vehicleCount++
     stats.totalSpeed += veh.currentSpeed
@@ -947,7 +640,7 @@ function updateLaneStats(): void {
       stats.currentQueueLen++
     }
     // Delay: difference between desired travel time and actual
-    const restriction = ctx.laneRestrictions.get(veh.currentLaneId)
+    const restriction = routes.restrictions.get(veh.currentLaneId)
     const speedLimitMs = restriction?.speedLimit && restriction.speedLimit > 0
       ? restriction.speedLimit / 3.6
       : VEHICLE_SPECS[veh.type].maxSpeed / 3.6
@@ -964,59 +657,6 @@ function updateLaneStats(): void {
 }
 
 // ============================================================
-// Lane Transition
-// ============================================================
-
-function findNextLane(vehicle: SimVehicle): string | null {
-  // 1. Try planned route (A* pre-computed)
-  if (vehicle.plannedRoute.length > 0) {
-    const nextIdx = vehicle.currentRouteIndex + 1
-    // 到达最后一段后退出，不能回退选中同一道路的反向车道。
-    if (nextIdx >= vehicle.plannedRoute.length) return null
-    const nextWaypoint = vehicle.plannedRoute[nextIdx]
-    if (nextWaypoint.laneId !== vehicle.currentLaneId) return nextWaypoint.laneId
-  }
-
-  // 2. Fallback: lane connector routing
-  const geo = ctx.laneGeoMap.get(vehicle.currentLaneId)
-  if (!geo) return null
-
-  const endNodeId = geo.endNodeId
-  const connectors = ctx.laneConnectorsByFrom.get(vehicle.currentLaneId) ?? []
-  const validConnectors = connectors.filter((lc) => {
-    const toGeo = ctx.laneGeoMap.get(lc.toLaneId)
-    return toGeo?.startNodeId === endNodeId
-  })
-
-  if (validConnectors.length > 0) {
-    // Prefer connectors leading to allowed lanes
-    for (const lc of validConnectors) {
-      if (isLaneAllowed(lc.toLaneId, vehicle.type)) return lc.toLaneId
-    }
-    return validConnectors[0].toLaneId
-  }
-
-  // 3. Fallback: any lane starting at end node
-  const nodeLanes = ctx.nodeToLanes.get(endNodeId) ?? []
-  for (const laneId of nodeLanes) {
-    const nextGeo = ctx.laneGeoMap.get(laneId)
-    if (nextGeo && nextGeo.startNodeId === endNodeId && laneId !== vehicle.currentLaneId) {
-      if (isLaneAllowed(laneId, vehicle.type)) return laneId
-    }
-  }
-
-  return null
-}
-
-/** Extract destination node ID from vehicle's planned route */
-function findDestinationNode(vehicle: SimVehicle): string | null {
-  if (vehicle.plannedRoute.length === 0) return null
-  const lastWaypoint = vehicle.plannedRoute[vehicle.plannedRoute.length - 1]
-  const lastGeo = ctx.laneGeoMap.get(lastWaypoint.laneId)
-  return lastGeo?.endNodeId ?? null
-}
-
-// ============================================================
 // Vehicle Step
 // ============================================================
 
@@ -1026,7 +666,7 @@ function stepVehicles(dt: number): void {
   const laneChanges: Array<{ vehicleId: string; fromLane: string; toLane: string; targetProgress: number }> = []
 
   for (const [id, veh] of ctx.vehicles) {
-    const geo = ctx.laneGeoMap.get(veh.currentLaneId)
+    const geo = routes.lanes.get(veh.currentLaneId)
     const laneLength = Math.max(geo?.length ?? 100, 0.1)
 
     // --- IDM acceleration ---
@@ -1068,45 +708,6 @@ function stepVehicles(dt: number): void {
     const spec = VEHICLE_SPECS[veh.type]
     acc = Math.max(-spec.comfortableDeceleration * 2, Math.min(spec.acceleration, acc))
 
-    // --- Vehicle type forbidden check ---
-    if (!isLaneAllowed(veh.currentLaneId, veh.type)) {
-      // Vehicle is on a forbidden lane → brake to stop and reroute
-      acc = Math.max(-spec.comfortableDeceleration * 2, -spec.comfortableDeceleration)
-      if (veh.currentSpeed < 0.5) {
-        // Stopped on forbidden lane: try reroute via A*
-        const geo2 = ctx.laneGeoMap.get(veh.currentLaneId)
-        if (geo2) {
-          const nodeLanes = ctx.nodeToLanes.get(geo2.endNodeId) ?? []
-          for (const nlId of nodeLanes) {
-            const nlGeo = ctx.laneGeoMap.get(nlId)
-            if (nlGeo && nlGeo.startNodeId === geo2.endNodeId && isLaneAllowed(nlId, veh.type)) {
-              // Force transition to allowed lane
-              const updatedVeh: SimVehicle = {
-                ...veh,
-                currentLaneId: nlId,
-                progress: 0.001,
-                currentSpeed: 0,
-                laneChangeState: 'NONE',
-                laneChangeProgress: 0,
-                lateralOffset: 0,
-                totalDistanceTraveled: veh.totalDistanceTraveled,
-              }
-              ctx.vehicles.set(id, updatedVeh)
-              removeFromLaneIndex(veh.currentLaneId, id)
-              addToLaneIndex(nlId, id)
-              // Reroute from new lane
-              const destNodeId = findDestinationNode(veh)
-              if (destNodeId) {
-                const newRoute = findRoute(nlId, destNodeId, veh.type)
-                ctx.vehicles.set(id, { ...updatedVeh, plannedRoute: newRoute, currentRouteIndex: 0 })
-              }
-              break
-            }
-          }
-        }
-      }
-    }
-
     // --- Update speed and progress ---
     const newSpeed = Math.max(0, veh.currentSpeed + acc * dt)
     const distanceTraveled = ((veh.currentSpeed + newSpeed) / 2) * dt // Trapezoidal integration
@@ -1115,10 +716,10 @@ function stepVehicles(dt: number): void {
 
     // --- Check lane transition ---
     if (newProgress >= 1.0) {
-      const nextLaneId = findNextLane(veh)
+      const nextLaneId = veh.plannedRoute[veh.currentRouteIndex + 1]?.laneId
       if (nextLaneId) {
         // Transition to next lane
-        const nextGeo = ctx.laneGeoMap.get(nextLaneId)
+        const nextGeo = routes.lanes.get(nextLaneId)
         const nextLength = nextGeo?.length ?? 100
         const overflow = newProgress - 1.0
         const nextProgress = overflow * (laneLength / nextLength)
@@ -1140,7 +741,7 @@ function stepVehicles(dt: number): void {
         }
         ctx.vehicles.set(id, updatedVeh)
       } else {
-        // No next lane: vehicle exits simulation
+        // 仅完整路线的最后一段可计为到达。
         toRemove.push(id)
       }
       continue
@@ -1220,6 +821,7 @@ function stepVehicles(dt: number): void {
   for (const id of toRemove) {
     const veh = ctx.vehicles.get(id)
     if (veh) removeFromLaneIndex(veh.currentLaneId, id)
+    ctx.pidState.delete(id)
     ctx.vehicles.delete(id)
     ctx.completedVehicles++
   }
@@ -1239,7 +841,9 @@ function flushToBuffer(): void {
     ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.speed] = veh.currentSpeed
     ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.lateralOffset] = veh.lateralOffset
     ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.laneChangeActive] = veh.laneChangeState === 'NONE' ? 0 : 1
-    ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.laneIndex] = Math.max(0, ctx.laneIds.indexOf(veh.currentLaneId))
+    const lane = routes.lanes.get(veh.currentLaneId)!
+    ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.laneIndex] = lane.bufferIndex
+    ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.reverse] = Number(lane.reverse)
     ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.typeIndex] = Math.max(0, VEHICLE_TYPES.indexOf(veh.type))
     i++
   }
@@ -1264,15 +868,14 @@ const simApi = {
     mobilParams: MOBILParams,
     vehicleMix: VehicleMixConfig,
     sharedBuffer: SharedArrayBuffer | ArrayBuffer,
+    seed?: number,
   ): void {
+    ctx.seed = seed
     simApi.reset()
-    ctx.topology = topology
-    ctx.rules = rules
     ctx.odMatrix = odMatrix
     ctx.idmParams = idmParams
     ctx.mobilParams = mobilParams
     ctx.vehicleMix = vehicleMix
-    ctx.laneIds = topology.lanes.map((lane) => lane.id)
     ctx.vehicleBuffer = new Float32Array(sharedBuffer)
     buildIndices(topology, rules)
   },
@@ -1290,7 +893,9 @@ const simApi = {
     ctx.time = 0
     ctx.vehicles.clear()
     ctx.laneVehicleIndex.clear()
-    ctx.routeCache.clear()
+    ctx.random = demandRandom(ctx.seed)
+    ctx.totalVehicles = 0
+    ctx.unserved = {}
     ctx.pidState.clear()
     ctx.laneStats.clear()
     ctx.statsAccumulator = 0
@@ -1304,7 +909,8 @@ const simApi = {
         time: ctx.time,
         vehicleCount: ctx.vehicles.size,
         stats: {
-          totalVehicles: ctx.vehicles.size + ctx.completedVehicles,
+          totalVehicles: ctx.totalVehicles,
+          unserved: ctx.unserved,
           completedVehicles: ctx.completedVehicles,
           averageSpeed: 0,
           averageDelay: 0,
@@ -1345,7 +951,7 @@ const simApi = {
     let queueCount = 0
     for (const veh of ctx.vehicles.values()) {
       totalSpeed += veh.currentSpeed
-      const restriction = ctx.laneRestrictions.get(veh.currentLaneId)
+      const restriction = routes.restrictions.get(veh.currentLaneId)
       const speedLimitMs = restriction?.speedLimit && restriction.speedLimit > 0
         ? restriction.speedLimit / 3.6
         : VEHICLE_SPECS[veh.type].maxSpeed / 3.6
@@ -1364,8 +970,7 @@ const simApi = {
     const laneMetrics: LaneMetricSnapshot[] = []
     if (laneMetricsUpdated) {
       for (const [laneId, st] of ctx.laneStats) {
-        const laneGeo = ctx.laneGeoMap.get(laneId)
-        const laneLength = laneGeo?.length ?? 1000 // fallback 1km
+        const laneLength = routes.lengths.get(laneId)!
         const vc = Math.max(st.vehicleCount, 1)
         const densityPerKm = (st.vehicleCount / laneLength) * 1000
         const capacityPerHour = (laneLength / (laneLength > 0 ? 2.0 : 1)) * 3600 / (laneLength > 0 ? 2.0 : 1) // rough: 1800 veh/hr/lane
@@ -1390,7 +995,8 @@ const simApi = {
         ? ctx.vehicleBuffer.slice(0, count * VEHICLE_BUFFER_STRIDE)
         : undefined,
       stats: {
-        totalVehicles: count + ctx.completedVehicles,
+        totalVehicles: ctx.totalVehicles,
+        unserved: ctx.unserved,
         completedVehicles: ctx.completedVehicles,
         averageSpeed: avgSpeed,
         averageDelay: avgDelay,

@@ -75,8 +75,15 @@
         <div class="stat-value">{{ sim.vehicleCount }}</div>
       </div>
       <div class="stat">
-        <div class="stat-label"><CheckCircleIcon :size="12" /> 已完成</div>
+        <div class="stat-label"><CheckCircleIcon :size="12" /> 已到达</div>
         <div class="stat-value">{{ sim.stats.completedVehicles }}</div>
+      </div>
+      <div class="stat departures">
+        <div class="stat-label">未发车</div>
+        <div class="stat-value">{{ unservedCount }}</div>
+      </div>
+      <div v-if="unservedCount" class="reasons">
+        <span v-for="(count, reason) in sim.stats.unserved" :key="reason">{{ departureReasons[reason] }} {{ count }}</span>
       </div>
       <div class="stat">
         <div class="stat-label"><GaugeIcon :size="12" /> 平均车速 (m/s)</div>
@@ -124,6 +131,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { departureReasons } from '@/types/simulation'
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -152,6 +160,7 @@ import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { useProjectStore } from '@/stores/projectStore'
 
 const sim = useSimulationStore()
+const unservedCount = computed(() => Object.values(sim.stats.unserved).reduce((sum, n) => sum + n, 0))
 const editor = useEditorStateStore()
 const evalStore = useEvaluationStore()
 const rules = useTrafficRuleStore()
@@ -335,6 +344,11 @@ function setHiddenView(): void {
   overflow-x: auto;
 }
 .stat { min-width: 70px; }
+.departures { min-width: 44px; }
+.reasons {
+  display: grid; grid-template-rows: repeat(2, 1fr); grid-auto-flow: column; gap: 3px 14px;
+  font-size: 11px; color: #efbf7d; white-space: nowrap;
+}
 .stat-label { display: flex; align-items: center; gap: 3px; font-size: 11px; color: #8e94a0; }
 .stat-value { font-size: 16px; font-weight: 600; color: #d8dde6; margin-top: 2px; }
 .stats-empty { font-size: 12px; color: #6a7180; padding: 6px 0; }
