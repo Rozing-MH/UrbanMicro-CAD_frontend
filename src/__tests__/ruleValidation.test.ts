@@ -189,6 +189,19 @@ describe('checkCrossNodeConnectors', () => {
 // ============================================================
 
 describe('checkDeadEndLanes', () => {
+  it('T01 locates a dead end at an uncontrolled junction', () => {
+    const hub = makeNode('hub', 'NONE', ['in', 'out'])
+    const lane = makeLane('custom', 'in')
+    const result = validateRules(makeContext({
+      nodes: new Map([[hub.id, hub]]),
+      segments: new Map([['in', makeSegment('in', 'a', 'hub')], ['out', makeSegment('out', 'hub', 'b')]]),
+      lanes: new Map([[lane.id, lane]]),
+    }))
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      checkId: 'DEAD_END_INCOMING', entityId: 'custom', nodeId: 'hub',
+    }))
+  })
+
   it('detects incoming lane with no outgoing connector', () => {
     const node = makeNode('n1', 'TRAFFIC_LIGHT', ['s1', 's2'])
     const seg1 = makeSegment('s1', 'n1', 'n2') // lane0 is outgoing from n1
@@ -291,12 +304,10 @@ describe('checkSignalPhaseConflicts', () => {
 describe('checkTurnVsConnectorConflicts', () => {
   it('detects conflict between turn restriction and connector', () => {
     const node = makeNode('n1', 'TRAFFIC_LIGHT', ['s1', 's2'])
-    const seg1 = makeSegment('s1', 'n1', 'n2') // from s1 to n2 via n1
-    const seg2 = makeSegment('s2', 'n2', 'n1') // Wait, need to share node n1
-    // Actually: s1: n1→n2, s2: n1→n3 (shared node n1)
     const seg1b = makeSegment('s1', 'n1', 'n2')
     const seg2b = makeSegment('s2', 'n1', 'n3')
-    const lane1 = makeLane('s1:lane:0', 's1')
+    seg2b.centerLine = [{ x: 0, y: 0 }, { x: 0, y: 100 }]
+    const lane1 = makeLane('s1:lane:0', 's1', 'BACKWARD')
     const lane2 = makeLane('s2:lane:0', 's2')
 
     const tr = makeTurnRestriction('n1', 's1', 's2', 'NO_LEFT')

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { buildLaneMovements, connectorNode } from '@/services/laneMovements'
 import { storeEventBus } from '@/stores/storeEventBus'
 import type {
   TrafficLightController,
@@ -39,6 +40,9 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     legacyCrosswalks = new Set(sets.filter(set => set.crosswalkEnabled && !set.crosswalks?.length).map(set => set.nodeId))
   }
   const ruleVersion = ref(1)
+  const movements = computed(() => buildLaneMovements(
+    useRoadNetworkStore(), laneConnectors.value, turnRestrictions.value,
+  ))
 
   const selectedLightId = ref<string | null>(null)
 
@@ -77,6 +81,8 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
 
   function connectorNodeId(connector: LaneConnector): string | null {
     const road = useRoadNetworkStore()
+    const nodeId = connectorNode(road, connector)
+    if (nodeId) return nodeId
     const from = road.lanes.get(connector.fromLaneId)
     const to = road.lanes.get(connector.toLaneId)
     const a = from && road.segments.get(from.segmentId)
@@ -236,6 +242,19 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     }
   }
 
+  // 项目保留原始配置，仿真只接收通过进出口、禁转与箭头检查的连接器。
+  function simulationInput(od: ODMatrix, mix: VehicleMixConfig) {
+    const topology = useRoadNetworkStore().serialize()
+    const rules = serialize(od, mix)
+    const { arrows, allowed } = movements.value
+    topology.laneArrows = arrows
+    for (const set of rules.ruleSets) {
+      set.laneConnectors = set.laneConnectors.filter(c => allowed.has(c.id))
+      set.laneArrows = arrows.filter(a => a.nodeId === set.nodeId)
+    }
+    return { topology, rules }
+  }
+
   function deserialize(data: RuleData | LegacyRuleData): void {
     const road = useRoadNetworkStore()
     if (isDocumentRuleData(data)) {
@@ -254,7 +273,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
       trafficLights.value = new Map(flattenedLights.map((l) => [l.id, l]))
       turnRestrictions.value = new Map(flattenedTurnRestrictions.map((t) => [turnRestrictionKey(t), t]))
       for (const arrow of flattenedLaneArrows) {
-        road.setLaneArrow({ ...arrow, isManualOverride: true })
+        road.setLaneArrow({ ...arrow, isManualOverride: arrow.isManualOverride ?? true })
       }
       crosswalks.value = new Map(flattenedCrosswalks.map((cw) => [cw.id, cw]))
       ruleVersion.value++
@@ -332,6 +351,6 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     addTurnRestriction, removeTurnRestriction,
     addCrosswalk, removeCrosswalk,
     selectLight, getConnectorsFrom,
-    serialize, deserialize, restoreRules, captureSegmentRules, restoreSegmentRules, clear,
+    movements, simulationInput, serialize, deserialize, restoreRules, captureSegmentRules, restoreSegmentRules, clear,
   }
 })

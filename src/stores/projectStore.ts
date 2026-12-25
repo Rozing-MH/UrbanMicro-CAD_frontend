@@ -148,7 +148,7 @@ export const useProjectStore = defineStore('project', () => {
 
     // 路由 legacy 规则中的车道箭头到 roadNetworkStore
     for (const arrow of result.pendingLaneArrows) {
-      roadStore.setLaneArrow({ ...arrow, isManualOverride: true })
+      roadStore.setLaneArrow(arrow)
     }
 
     const ruleStore = useTrafficRuleStore()

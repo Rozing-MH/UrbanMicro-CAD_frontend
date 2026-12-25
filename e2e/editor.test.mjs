@@ -2347,3 +2347,168 @@ test('G04 D40: draft sidewalk width and cancel preserve G03 seams without changi
   assert.deepEqual(await sectionState(page),before)
   assert.deepEqual(errors,[])
 })
+
+async function lanePoint(page, id) {
+  return page.evaluate(id => {
+    const mesh = world.children.find(o => o.userData.laneAnchor?.laneId === id)
+    if (!mesh) throw Error('找不到车道锚点 ' + id)
+    return project(mesh.position.x, mesh.position.z, mesh.position.y)
+  }, id)
+}
+
+test('T01: directed cross, drag and click, manual arrows, ban, locate and replay', async t => {
+  const {page, click, segments, key, errors} = await drawingFixture(t)
+  await key('q')
+  await click(-80, 0)
+  await click(80, 0)
+  await segments(1)
+  await click(0, -60)
+  await click(0, 60)
+  await segments(4)
+  const [{id:hub}] = await junctions(page)
+  const [w,e,n,s] = await page.evaluate(() => {
+    const all = [...road.segments.values()]
+    return [all.find(r=>r.centerLine[0].x===-80),all.find(r=>r.centerLine.at(-1).x===80),
+      all.find(r=>r.centerLine[0].y===-60),all.find(r=>r.centerLine.at(-1).y===60)].map(r=>r.id)
+  })
+  const other = id => id + ':lane:1'
+  const first = id => id + ':lane:0'
+  const west = first(w), north = other(n), east = first(e), south = first(s)
+  const anchors = () => page.evaluate(() => world.children.flatMap(o => o.userData.laneAnchor?.laneId ?? []).sort())
+  const tap = async id => page.mouse.click(...await lanePoint(page,id))
+  const read = () => page.evaluate(hub => {
+    const junction = rules.movements.junctions.get(hub)
+    const input = rules.simulationInput(sim.odMatrix,sim.vehicleMix)
+    return {
+      rows: Object.fromEntries([...junction.incoming].map(([id,r]) => [id,[r.manual,r.directions,r.exits]])),
+      links: input.rules.ruleSets.flatMap(r=>r.laneConnectors.map(c=>c.toLaneId)),
+      overrides: [...road.laneArrows.values()], bans: [...rules.turnRestrictions.values()],
+      arrows: input.topology.laneArrows, configured: [...rules.laneConnectors.values()],
+    }
+  },hub)
+  await key('l')
+  assert.deepEqual(await anchors(), [west,other(e),first(n),other(s)].sort())
+  await page.mouse.move(...await lanePoint(page,west))
+  await page.mouse.down()
+  assert.deepEqual(await anchors(), [west,north,east,south,other(w)].sort())
+  await page.mouse.move(...await lanePoint(page,north),{steps:5})
+  await page.mouse.up()
+  await page.waitForFunction(()=>rules.laneConnectors.size===1)
+  for (const id of [east,south]) {
+    await tap(west)
+    await tap(id)
+  }
+  const auto = await read()
+  assert.deepEqual(auto.rows[west],[false,['LEFT','STRAIGHT','RIGHT'],[north,east,south]])
+  assert.deepEqual(auto.overrides,[])
+  assert.deepEqual(auto.arrows,[{nodeId:hub,laneId:west,allowedDirections:['LEFT','STRAIGHT','RIGHT'],isManualOverride:false}])
+  assert.deepEqual(await page.evaluate(()=>world.children.filter(o=>o.userData.connectorId)
+    .map(o=>o.geometry.attributes.position.count)),[25,25,25])
+  const pointer = await page.evaluate(()=>editor.historyPointer)
+  await tap(west)
+  await tap(east)
+  assert.equal(await page.evaluate(()=>editor.historyPointer),pointer)
+  await key('a')
+  const picker = page.locator('.arrow-picker')
+  const checks = () => picker.locator('input').evaluateAll(items=>items.map(i=>i.checked))
+  await tap(west)
+  assert.deepEqual(await checks(),[true,true,true,false])
+  await picker.getByText('右转').click()
+  await picker.getByText('确定').click()
+  const manual = await read()
+  assert.deepEqual(manual.rows[west],[true,['LEFT','STRAIGHT'],[north,east]])
+  assert.deepEqual(manual.links,[north,east])
+  await tap(other(e))
+  assert.deepEqual(await checks(),[false,false,false,false])
+  await picker.getByText('直行').click()
+  await picker.getByText('确定').click()
+  assert.equal((await read()).overrides.find(a=>a.laneId===other(e)).nodeId,hub)
+  await key('Control+z')
+  await tap(west)
+  assert.deepEqual(await checks(),[true,true,false,false])
+  await picker.getByText('恢复自动').click()
+  assert.deepEqual(await read(),auto)
+  await key('Control+z')
+  assert.deepEqual(await read(),manual)
+  await key('g')
+  await click(0,0)
+  const selects = page.locator('.tr-picker select')
+  await selects.nth(0).selectOption(w)
+  await selects.nth(1).selectOption(n)
+  assert.equal(await selects.nth(2).inputValue(),'NO_LEFT')
+  await page.locator('.tr-picker').getByText('确认').click()
+  const banned = await read()
+  assert.deepEqual(banned.links,[east])
+  assert.deepEqual(banned.rows,{
+    [west]:[true,['LEFT','STRAIGHT'],[east]], [other(e)]:[false,[],[]],
+    [first(n)]:[false,[],[]], [other(s)]:[false,[],[]],
+  })
+  await page.getByTitle('删除限制').click()
+  assert.deepEqual(await read(),manual)
+  await key('Control+z')
+  assert.deepEqual(await read(),banned)
+  for (const [k,expected] of [['Control+z',manual],['Control+z',auto],['Control+y',manual],['Control+y',banned]]) {
+    await key(k)
+    assert.deepEqual(await read(),expected)
+  }
+  await page.getByTitle('检查规则').click()
+  const issue = text => page.locator('.val-item').filter({hasText:text})
+  assert.equal(await issue('无允许出口').count(),3)
+  assert.equal(await issue('与手动箭头冲突').count(),1)
+  await issue('与禁转冲突').getByText('定位').click()
+  const focus = page.locator('.approach.focused')
+  assert.equal(await focus.getAttribute('data-lane'),west)
+  assert.match(await focus.innerText(),/禁转/)
+  await reopenRoads(page,4)
+  assert.deepEqual(await read(),banned)
+  await page.getByTitle('检查规则').click()
+  await issue('无允许出口').filter({hasText:other(e)}).getByText('定位').click()
+  assert.equal(await focus.getAttribute('data-lane'),other(e))
+  await page.getByTitle('检查规则').click()
+  await issue('无可达进口').filter({hasText:north}).getByText('定位').click()
+  assert.equal(await focus.getAttribute('data-lane'),north)
+  assert.deepEqual(errors,[])
+})
+
+test('T01: one-way arm only appears as destination, reverse approach survives reload', async t => {
+  const {page, click, segments, key, errors} = await drawingFixture(t)
+  await click(-80,0)
+  await click(0,0)
+  await segments(1)
+  await click(0,70)
+  await segments(2)
+  await key('v')
+  await click(-40,0)
+  const [w,s] = await page.evaluate(()=>[...road.segments.keys()])
+  await page.locator('.toggle-editor-btn').click()
+  const panel = page.locator('.cross-section-editor')
+  await panel.locator('.lane-editor select').first().selectOption('BACKWARD')
+  await panel.locator('.one-way input').check()
+  await panel.locator('.apply-btn').click()
+  await page.waitForFunction(id=>road.getLanesBySegment(id).every(l=>l.direction==='BACKWARD'),w)
+  const read = () => page.evaluate(() => {
+    const [j] = rules.movements.junctions.values()
+    return [[...j.outgoing.keys()].sort(), [...j.incoming.values()].map(r=>[r.lane.id,r.directions,r.exits])]
+  })
+  const exits = [w+':lane:0',w+':lane:1',s+':lane:0'].sort()
+  const from = s+':lane:1'
+  assert.deepEqual(await read(),[exits,[[from,[],[]]]])
+  await key('g')
+  await click(0,0)
+  const selects = page.locator('.tr-picker select')
+  assert.deepEqual(await selects.first().locator('option').evaluateAll(items=>items.map(o=>o.value)),[s])
+  await page.locator('.tr-picker').getByText('取消').click()
+  await key('l')
+  for (const to of [w+':lane:0',w+':lane:1']) {
+    await page.mouse.click(...await lanePoint(page,from))
+    await page.mouse.click(...await lanePoint(page,to))
+  }
+  const result = [exits,[[from,['LEFT'],[w+':lane:0',w+':lane:1']]]]
+  assert.deepEqual(await read(),result)
+  await key('Control+z')
+  assert.deepEqual(await read(),[exits,[[from,['LEFT'],[w+':lane:0']]]])
+  await key('Control+y')
+  await reopenRoads(page,2)
+  assert.deepEqual(await read(),result)
+  assert.deepEqual(errors,[])
+})

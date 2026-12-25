@@ -193,7 +193,7 @@ export function rebuildRules(ruleData: RuleData): {
   // LaneArrowRule → LaneArrow 转换（补充 isManualOverride）
   const pendingLaneArrows: LaneArrow[] = flatLaneArrows.map((a) => ({
     ...a,
-    isManualOverride: true,
+    isManualOverride: a.isManualOverride ?? true,
   }))
 
   return { ruleSets, odMatrix, vehicleMix, pendingLaneArrows }

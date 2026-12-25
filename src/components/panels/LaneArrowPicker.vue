@@ -5,7 +5,7 @@
       class="arrow-picker"
       :style="{ left: `${position.x}px`, top: `${position.y}px` }"
     >
-      <div class="picker-title">转向箭头</div>
+      <div class="picker-title">转向箭头 · {{ manual ? '手动' : '自动' }}</div>
       <div class="picker-lane">{{ laneLabel }}</div>
       <div class="picker-options">
         <label v-for="dir in directions" :key="dir.value" class="picker-option">
@@ -18,8 +18,9 @@
           <span class="dir-label">{{ dir.label }}</span>
         </label>
       </div>
+      <button v-if="manual" class="cancel-btn" @click="apply(true)">恢复自动</button>
       <div class="picker-actions">
-        <button class="apply-btn" @click="apply">确定</button>
+        <button class="apply-btn" :disabled="!selected.size" @click="apply()">确定</button>
         <button class="cancel-btn" @click="cancel">取消</button>
       </div>
     </div>
@@ -27,7 +28,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, watch } from 'vue'
 import type { TurnDirection } from '@/types/road-network'
 
 const props = defineProps<{
@@ -35,6 +36,8 @@ const props = defineProps<{
   position: { x: number; y: number }
   laneId: string
   nodeId: string
+  manual: boolean
+  laneLabel: string
   currentDirections: TurnDirection[]
 }>()
 
@@ -52,10 +55,7 @@ const directions: { value: TurnDirection; icon: string; label: string }[] = [
 
 const selected = ref<Set<TurnDirection>>(new Set(props.currentDirections))
 
-const laneLabel = computed(() => {
-  if (!props.laneId) return ''
-  return props.laneId.replace(/.*:lane:(\d+)/, '车道 $1')
-})
+watch(() => props.currentDirections, value => { selected.value = new Set(value) })
 
 function toggle(dir: TurnDirection): void {
   const next = new Set(selected.value)
@@ -64,11 +64,11 @@ function toggle(dir: TurnDirection): void {
   selected.value = next
 }
 
-function apply(): void {
+function apply(reset = false): void {
   emit('apply', {
     laneId: props.laneId,
     nodeId: props.nodeId,
-    allowedDirections: Array.from(selected.value),
+    allowedDirections: reset ? [] : Array.from(selected.value),
   })
   selected.value = new Set()
 }
@@ -148,6 +148,7 @@ function cancel(): void {
 .apply-btn {
   background: #2c5d99;
 }
+.apply-btn:disabled { opacity: .45; cursor: default; }
 .apply-btn:hover {
   background: #3670b8;
 }

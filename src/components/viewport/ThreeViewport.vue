@@ -46,6 +46,8 @@
       :lane-id="arrowPickerLaneId"
       :node-id="arrowPickerNodeId"
       :current-directions="arrowPickerDirections"
+      :manual="arrowPickerManual"
+      :lane-label="arrowPickerLabel"
       @apply="onArrowPickerApply"
       @cancel="onArrowPickerCancel"
     />
@@ -54,14 +56,14 @@
         <div class="tr-picker-title">转向限制</div>
         <div class="tr-picker-row">
           <label>来向路段</label>
-          <select v-model="trPickerFromSegId">
-            <option v-for="s in trPickerConnectedSegs" :key="s.id" :value="s.id">{{ s.label }}</option>
+          <select v-model="trPickerFromSegId" @change="chooseDestination">
+            <option v-for="s in trSources" :key="s.id" :value="s.id">{{ s.label }}</option>
           </select>
         </div>
         <div class="tr-picker-row">
           <label>去向路段</label>
-          <select v-model="trPickerToSegId">
-            <option v-for="s in trPickerConnectedSegs" :key="s.id" :value="s.id">{{ s.label }}</option>
+          <select v-model="trPickerToSegId" @change="chooseRestriction">
+            <option v-for="s in trTargets" :key="s.id" :value="s.id">{{ s.label }}</option>
           </select>
         </div>
         <div class="tr-picker-row">
@@ -71,7 +73,7 @@
           </select>
         </div>
         <div class="tr-picker-actions">
-          <button @click="onTurnRestrictionApply">确认</button>
+          <button :disabled="!trPickerToSegId" @click="onTurnRestrictionApply">确认</button>
           <button @click="onTurnRestrictionCancel">取消</button>
         </div>
       </div>
@@ -133,7 +135,8 @@ import {
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
 import { pointAtArc } from '@/services/polylineGeometry'
 import { buildSegmentGeometry, createSegmentFromPoints } from '@/utils/roadGeometry'
-import { getProfileById, laneAnchors, laneLayout } from '@/utils/roadProfiles'
+import { connectorNode, turnAt, turnBan, turnLabel } from '@/services/laneMovements'
+import { getProfileById, laneLayout } from '@/utils/roadProfiles'
 import { buildMarkingSpecs } from '@/utils/roadMarkings'
 import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
 import {
@@ -273,7 +276,7 @@ const hint = computed(() => {
     case 'ROAD_EDIT': return '左键选择节点拖动调整'
     case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
     case 'TRAFFIC_LIGHT': return '点击交叉口添加信号灯'
-    case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击目标车道完成连接，Esc 取消' : '点击源车道锚点开始连接'
+    case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，红线表示冲突，Esc 取消' : '点击或拖动蓝色进口锚点连接车道'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
     case 'TURN_RESTRICTION': return '点击交叉口节点设置转向限制'
     case 'MEASURE': return '依次点击起点和终点测量距离'
@@ -720,6 +723,8 @@ function continueFromNode(nodeId: string, profile: CrossSectionProfile): void {
 }
 
 interface LaneAnchor {
+  nodeId: string
+  outward: Point2D
   segmentId: string
   laneId: string
   laneIndex: number
@@ -837,6 +842,8 @@ const laneAnchorMeshes: Map<string, THREE.Mesh> = new Map()
 const laneConnectorMeshes: Map<string, THREE.Line> = new Map()
 const laneAnchorGeometry = new THREE.SphereGeometry(0.3, 8, 8)
 const laneAnchorMaterial = new THREE.MeshBasicMaterial({ color: 0x41c9ff })
+const exitMaterial = new THREE.MeshBasicMaterial({ color: 0x5de2a2 })
+const conflictMaterial = new THREE.LineBasicMaterial({ color: 0xff5757 })
 const selectedLaneAnchorMaterial = new THREE.MeshBasicMaterial({ color: 0xffd166 })
 const laneConnectorMaterial = new THREE.LineBasicMaterial({ color: 0xffb020 })
 
@@ -904,6 +911,8 @@ const arrowPickerVisible = ref(false)
 const arrowPickerPosition = ref({ x: 0, y: 0 })
 const arrowPickerLaneId = ref('')
 const arrowPickerNodeId = ref('')
+const arrowPickerManual = ref(false)
+const arrowPickerLabel = ref('')
 const arrowPickerDirections = ref<TurnDirection[]>([])
 // Lane arrow decals now managed by decalRenderer (replaced Sprite-based rendering)
 
@@ -923,16 +932,44 @@ const trPickerNodeId = ref('')
 const trPickerFromSegId = ref('')
 const trPickerToSegId = ref('')
 const trPickerRestriction = ref<TurnRestrictionType['restriction']>('NO_LEFT')
-const trPickerConnectedSegs = ref<{ id: string; label: string }[]>([])
-
-const RESTRICTION_OPTIONS: { value: TurnRestrictionType['restriction']; label: string }[] = [
-  { value: 'NO_LEFT', label: '禁止左转' },
-  { value: 'NO_RIGHT', label: '禁止右转' },
-  { value: 'NO_STRAIGHT', label: '禁止直行' },
-  { value: 'NO_UTURN', label: '禁止掉头' },
-  { value: 'NONE', label: '无限制' },
-]
-const restrictionOpts = RESTRICTION_OPTIONS
+const trJunction = computed(() => trafficRuleStore.movements.junctions.get(trPickerNodeId.value))
+function segmentOptions(ids: string[]) {
+  return [...new Set(ids)].map(id => ({ id, label: id.slice(0, 8) }))
+}
+const trSources = computed(() => segmentOptions(
+  [...(trJunction.value?.incoming.values() ?? [])].map(r => r.lane.segmentId),
+))
+const trTargets = computed(() => {
+  const sources = [...(trJunction.value?.incoming.values() ?? [])]
+    .filter(r => r.lane.segmentId === trPickerFromSegId.value)
+  const targets = [...(trJunction.value?.outgoing.values() ?? [])]
+    .filter(lane => sources.some(r => r.lane.id !== lane.id))
+  return segmentOptions(targets.map(lane => lane.segmentId))
+})
+const restrictionOpts = computed(() => {
+  const from = roadStore.segments.get(trPickerFromSegId.value)
+  const to = roadStore.segments.get(trPickerToSegId.value)
+  if (!from || !to) return []
+  const direction = turnAt(trPickerNodeId.value, from, to)
+  return [
+    { value: turnBan[direction], label: '禁止' + turnLabel[direction] },
+    { value: 'NONE' as const, label: '解除限制' },
+  ]
+})
+function chooseRestriction() {
+  trPickerRestriction.value = restrictionOpts.value[0]?.value ?? 'NONE'
+}
+function chooseDestination() {
+  trPickerToSegId.value = (trTargets.value.find(t => t.id !== trPickerFromSegId.value) ??
+    trTargets.value[0])?.id ?? ''
+  chooseRestriction()
+}
+function pickerPosition(event: MouseEvent) {
+  return {
+    x: Math.max(4, Math.min(window.innerWidth - 258, event.clientX + 12)),
+    y: Math.max(4, Math.min(window.innerHeight - 265, event.clientY - 20)),
+  }
+}
 
 function makePreviewLine(
   start: Point2D, end: Point2D,
@@ -1825,6 +1862,10 @@ function onWheel(event: WheelEvent): void {
 
 /** 鼠标离开视口 / 窗口失焦：取消未确认段，不退出工具 */
 function onPointerLeave(event: Event): void {
+  if (connectorPress) {
+    clearLaneConnectorState()
+    updateLaneAnchorMeshes()
+  }
   cancelNodeGesture()
   cancelDeleteGesture()
   cancelCurveEdit()
@@ -1922,6 +1963,19 @@ function onPointerUp(event: MouseEvent): void {
     return
   }
   if (event.button !== 0) return
+  if (connectorPress) {
+    const press = connectorPress
+    connectorPress = null
+    const session = editorStore.historySessionId
+    if (session !== null && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) {
+      if (pickLaneAnchor(event)) void handleLaneConnector(event, session)
+      else {
+        clearLaneConnectorState()
+        updateLaneAnchorMeshes()
+      }
+    }
+    return
+  }
   if (curveEdit.value) {
     void commitCurveEdit()
     return
@@ -2089,65 +2143,86 @@ async function createParallelRoad(sourceId?: string): Promise<void> {
   }
 }
 
-function getLaneAnchorPositions(segmentId: string): LaneAnchor[] {
-  const segment = roadStore.getSegment(segmentId)
-  if (!segment) return []
-  const points = laneAnchors(segment)
-  return roadStore.getLanesBySegment(segmentId).map(lane => ({
-    segmentId, laneId: lane.id, laneIndex: lane.index,
-    point: points[lane.index], elevation: (segment.elevation.startZ + segment.elevation.endZ) / 2,
-  }))
+function anchorAt(lane: Lane, nodeId: string): LaneAnchor {
+  const segment = roadStore.segments.get(lane.segmentId)!
+  const sections = roadRenderer.getSections(segment) ?? roadSections(segment.centerLine, segment.elevation)
+  const start = segment.startNodeId === nodeId
+  const s = sections[start ? 0 : sections.length - 1]
+  const offset = laneLayout(segment.profile).centers[lane.index]
+  const sign = start ? 1 : -1
+  return {
+    nodeId, segmentId: segment.id, laneId: lane.id, laneIndex: lane.index,
+    point: { x: s.x + s.nx * offset, y: s.y + s.ny * offset },
+    outward: { x: sign * s.ny, y: -sign * s.nx }, elevation: s.z,
+  }
 }
 
 function updateLaneAnchorMeshes(): void {
   const scene = sceneRef.value
   if (!scene) return
-  const isConnectorTool = editorStore.activeTool === 'LANE_CONNECTOR' || editorStore.activeTool === 'LANE_ARROW'
-  const activeSegmentId = roadStore.selectedSegmentIds.values().next().value as string | undefined
-  for (const [key, mesh] of laneAnchorMeshes) {
-    scene.remove(mesh)
-    laneAnchorMeshes.delete(key)
+  for (const mesh of laneAnchorMeshes.values()) scene.remove(mesh)
+  laneAnchorMeshes.clear()
+  if (editorStore.activeTool !== 'LANE_CONNECTOR' && editorStore.activeTool !== 'LANE_ARROW') return
+
+  const source = selectedLaneAnchor.value
+  const anchors: LaneAnchor[] = []
+  for (const [nodeId, junction] of trafficRuleStore.movements.junctions) {
+    if (!source) {
+      for (const { lane } of junction.incoming.values()) anchors.push(anchorAt(lane, nodeId))
+    } else if (nodeId === source.nodeId) {
+      for (const lane of junction.outgoing.values()) {
+        if (lane.id !== source.laneId) anchors.push(anchorAt(lane, nodeId))
+      }
+    }
   }
-  if (!isConnectorTool || !activeSegmentId) return
-  const anchors = getLaneAnchorPositions(activeSegmentId)
+  const selected = roadStore.selectedSegmentIds
+  anchors.sort((a, b) => Number(selected.has(b.segmentId)) - Number(selected.has(a.segmentId)))
+  if (source) anchors.push(source)
   for (const anchor of anchors) {
-    const isSelected = selectedLaneAnchor.value?.laneId === anchor.laneId
-    const mat = isSelected ? selectedLaneAnchorMaterial : laneAnchorMaterial
+    const mat = anchor === source ? selectedLaneAnchorMaterial : source ? exitMaterial : laneAnchorMaterial
     const mesh = new THREE.Mesh(laneAnchorGeometry, mat)
     mesh.position.set(anchor.point.x, anchor.elevation + 0.5, anchor.point.y)
     mesh.userData.laneAnchor = anchor
     scene.add(mesh)
-    laneAnchorMeshes.set(anchor.laneId, mesh)
+    laneAnchorMeshes.set(`${anchor.nodeId}:${anchor.laneId}`, mesh)
   }
 }
 
 function updateLaneConnectorMeshes(): void {
   const scene = sceneRef.value
   if (!scene) return
-  for (const [id, line] of laneConnectorMeshes) {
+  for (const line of laneConnectorMeshes.values()) {
     scene.remove(line)
     line.geometry.dispose()
-    laneConnectorMeshes.delete(id)
   }
+  laneConnectorMeshes.clear()
   if (editorStore.activeTool !== 'LANE_CONNECTOR') return
-  for (const connector of trafficRuleStore.laneConnectors.values()) {
-    const fromLane = roadStore.lanes.get(connector.fromLaneId)
-    const toLane = roadStore.lanes.get(connector.toLaneId)
-    const from = fromLane && roadStore.getSegment(fromLane.segmentId)
-    const to = toLane && roadStore.getSegment(toLane.segmentId)
-    if (!from || !to) continue
-    const geom = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(connector.fromAnchor.x, (from.elevation.startZ + from.elevation.endZ) / 2 + 0.15, connector.fromAnchor.y),
-      new THREE.Vector3(connector.toAnchor.x, (to.elevation.startZ + to.elevation.endZ) / 2 + 0.15, connector.toAnchor.y),
-    ])
-    const line = new THREE.Line(geom, laneConnectorMaterial)
-    line.userData.connectorId = connector.id
-    scene.add(line)
-    laneConnectorMeshes.set(connector.id, line)
+  for (const [nodeId, junction] of trafficRuleStore.movements.junctions) {
+    for (const row of junction.incoming.values()) {
+      if (!row.movements.length) continue
+      const from = anchorAt(row.lane, nodeId)
+      for (const { link, banned, excluded } of row.movements) {
+        const to = anchorAt(junction.outgoing.get(link.toLaneId)!, nodeId)
+        const { position, elevation } = roadStore.nodes.get(nodeId)!
+        const point = (a: LaneAnchor) => new THREE.Vector3(a.point.x, a.elevation + .18, a.point.y)
+        const handle = (a: LaneAnchor) => {
+          const d = .65 * Math.hypot(a.point.x - position.x, a.point.y - position.y)
+          return new THREE.Vector3(a.point.x - a.outward.x * d, elevation + .18, a.point.y - a.outward.y * d)
+        }
+        const curve = new THREE.CubicBezierCurve3(point(from), handle(from), handle(to), point(to))
+        const geom = new THREE.BufferGeometry().setFromPoints(curve.getPoints(24))
+        const line = new THREE.Line(geom, banned || excluded ? conflictMaterial : laneConnectorMaterial)
+        line.userData.connectorId = link.id
+        scene.add(line)
+        laneConnectorMeshes.set(link.id, line)
+      }
+    }
   }
 }
 
+let connectorPress: Point2D | null = null
 function clearLaneConnectorState(): void {
+  connectorPress = null
   selectedLaneAnchor.value = null
   const scene = sceneRef.value
   if (scene) {
@@ -2190,6 +2265,9 @@ async function handleLaneConnector(event: MouseEvent, sessionId: HistorySessionI
     return
   }
   if (!selectedLaneAnchor.value) {
+    connectorPress = { x: event.clientX, y: event.clientY }
+    roadStore.clearSelection()
+    roadStore.selectSegment(anchor.segmentId)
     selectedLaneAnchor.value = anchor
     updateLaneAnchorMeshes()
     return
@@ -2212,7 +2290,15 @@ async function handleLaneConnector(event: MouseEvent, sessionId: HistorySessionI
     fromAnchor: { x: from.point.x, y: from.point.y },
     toAnchor: { x: anchor.point.x, y: anchor.point.y },
   }
+  if (anchor.nodeId !== from.nodeId || connectorNode(roadStore, connector) !== from.nodeId) {
+    editorStore.showNotification({ type: 'warning', message: '请选择同一路口方向明确的出口' })
+    return
+  }
   await executeHistoryCommand(new SetLaneConnectorCommand(connector), sessionId)
+  if (!isCurrentHistorySession(sessionId)) return
+  if (!trafficRuleStore.movements.allowed.has(connector.id)) {
+    editorStore.showNotification({ type: 'warning', message: '连接与禁转或手动箭头冲突，请检查规则' })
+  }
   selectedLaneAnchor.value = null
   updateLaneAnchorMeshes()
   updateLaneConnectorMeshes()
@@ -2231,22 +2317,17 @@ function handleLaneArrow(event: MouseEvent, _sessionId: HistorySessionId): void 
     }
     return
   }
-  // Find the node at the clicked end of the segment
-  const segment = roadStore.getSegment(anchor.segmentId)
-  if (!segment) return
-  const startNode = roadStore.getNode(segment.startNodeId)
-  const endNode = roadStore.getNode(segment.endNodeId)
-  if (!startNode || !endNode) return
-  // Determine which node is closer to the anchor
-  const distToStart = Math.hypot(anchor.point.x - startNode.position.x, anchor.point.y - startNode.position.y)
-  const distToEnd = Math.hypot(anchor.point.x - endNode.position.x, anchor.point.y - endNode.position.y)
-  const nodeId = distToStart < distToEnd ? startNode.id : endNode.id
-  const key = `${nodeId}:${anchor.laneId}`
-  const existing = roadStore.laneArrows.get(key)
-  arrowPickerLaneId.value = anchor.laneId
+  const { nodeId, laneId } = anchor
+  const row = trafficRuleStore.movements.junctions.get(nodeId)?.incoming.get(laneId)
+  if (!row) return
+  roadStore.clearSelection()
+  roadStore.selectSegment(anchor.segmentId)
+  arrowPickerLaneId.value = laneId
   arrowPickerNodeId.value = nodeId
-  arrowPickerDirections.value = existing ? [...existing.allowedDirections] : []
-  arrowPickerPosition.value = { x: event.clientX + 12, y: event.clientY - 20 }
+  arrowPickerDirections.value = [...row.directions]
+  arrowPickerManual.value = row.manual
+  arrowPickerLabel.value = `${anchor.segmentId.slice(0, 6)} · 进口车道 #${anchor.laneIndex + 1}`
+  arrowPickerPosition.value = pickerPosition(event)
   arrowPickerVisible.value = true
 }
 
@@ -2263,11 +2344,14 @@ async function onArrowPickerApply(data: {
       laneId: data.laneId,
       nodeId: data.nodeId,
       allowedDirections: data.allowedDirections,
-      isManualOverride: true,
+      isManualOverride: data.allowedDirections.length > 0,
     }),
     sessionId,
   )
-  decalRenderer.syncAllDecals()
+  const row = trafficRuleStore.movements.junctions.get(data.nodeId)?.incoming.get(data.laneId)
+  if (row && (!row.exits.length || row.movements.some(m => m.excluded))) {
+    editorStore.showNotification({ type: 'warning', message: '有连接被排除或没有可用出口，请检查规则' })
+  }
 }
 
 function onArrowPickerCancel(): void {
@@ -2282,64 +2366,38 @@ function handleTurnRestriction(event: MouseEvent, _sessionId: HistorySessionId):
     editorStore.showNotification({ type: 'warning', message: '请选择至少连接两条路段的交叉口节点' })
     return
   }
-  const segs = node.connectedSegmentIds
-    .map((id) => { const s = roadStore.getSegment(id); return s ? { id: s.id, label: `${s.id.slice(0, 6)}…` } : null })
-    .filter(Boolean) as { id: string; label: string }[]
+  roadStore.clearSelection()
+  roadStore.selectNode(node.id)
   trPickerNodeId.value = node.id
-  trPickerFromSegId.value = segs[0]?.id ?? ''
-  trPickerToSegId.value = segs.length > 1 ? segs[1].id : segs[0]?.id ?? ''
-  trPickerRestriction.value = 'NO_LEFT'
-  trPickerConnectedSegs.value = segs
-  trPickerPosition.value = { x: event.clientX + 12, y: event.clientY - 20 }
+  trPickerFromSegId.value = trSources.value[0]?.id ?? ''
+  chooseDestination()
+  if (!trSources.value.length || !trJunction.value?.outgoing.size) {
+    editorStore.showNotification({ type: 'warning', message: '该路口缺少进口或出口' })
+    return
+  }
+  trPickerPosition.value = pickerPosition(event)
   trPickerVisible.value = true
 }
 
 async function onTurnRestrictionApply(): Promise<void> {
   trPickerVisible.value = false
   const sessionId = editorStore.historySessionId
-  if (sessionId === null) return
-
-  // Check for conflicts with existing lane connectors
-  if (trPickerRestriction.value !== 'NONE') {
-    const fromSegId = trPickerFromSegId.value
-    const toSegId = trPickerToSegId.value
-    const nodeId = trPickerNodeId.value
-    const conflictingConnectors: string[] = []
-    for (const c of trafficRuleStore.laneConnectors.values()) {
-      const cFromSegId = c.fromLaneId.includes(':lane:') ? c.fromLaneId.split(':lane:')[0] : c.fromLaneId
-      const cToSegId = c.toLaneId.includes(':lane:') ? c.toLaneId.split(':lane:')[0] : c.toLaneId
-      if (cFromSegId !== fromSegId || cToSegId !== toSegId) continue
-      const fromSeg = roadStore.getSegment(fromSegId)
-      const toSeg = roadStore.getSegment(toSegId)
-      if (!fromSeg || !toSeg) continue
-      const shared = fromSeg.startNodeId === toSeg.startNodeId || fromSeg.startNodeId === toSeg.endNodeId
-        ? fromSeg.startNodeId
-        : fromSeg.endNodeId === toSeg.startNodeId || fromSeg.endNodeId === toSeg.endNodeId
-          ? fromSeg.endNodeId
-          : null
-      if (shared === nodeId) {
-        conflictingConnectors.push(c.id)
-      }
-    }
-    if (conflictingConnectors.length > 0) {
-      const label = RESTRICTION_LABEL_MAP[trPickerRestriction.value] ?? trPickerRestriction.value
-      editorStore.showNotification({
-        type: 'warning',
-        message: `转向限制与 ${conflictingConnectors.length} 条车道连接器冲突（${fromSegId.slice(0, 6)}…→${toSegId.slice(0, 6)}… 已设为${label}），请使用"检查规则"查看详情`,
-        durationMs: 5000,
-      })
-    }
-  }
-
+  if (sessionId === null || !trPickerToSegId.value) return
+  const nodeId = trPickerNodeId.value
+  const fromSegmentId = trPickerFromSegId.value
+  const toSegmentId = trPickerToSegId.value
+  const restriction = trPickerRestriction.value
+  const existing = [...trafficRuleStore.turnRestrictions.values()].find(t =>
+    t.nodeId === nodeId && t.fromSegmentId === fromSegmentId && t.toSegmentId === toSegmentId)
+  if ((existing?.restriction ?? 'NONE') === restriction) return
   await executeHistoryCommand(
-    new SetTurnRestrictionCommand({
-      nodeId: trPickerNodeId.value,
-      fromSegmentId: trPickerFromSegId.value,
-      toSegmentId: trPickerToSegId.value,
-      restriction: trPickerRestriction.value,
-    }),
-    sessionId,
+    new SetTurnRestrictionCommand({ nodeId, fromSegmentId, toSegmentId, restriction }), sessionId,
   )
+  if (restriction !== 'NONE' && [...(trJunction.value?.incoming.values() ?? [])].some(row =>
+    row.lane.segmentId === fromSegmentId &&
+    row.movements.some(m => roadStore.lanes.get(m.link.toLaneId)?.segmentId === toSegmentId))) {
+    editorStore.showNotification({ type: 'warning', message: '禁转与已有连接器冲突，请检查规则' })
+  }
 }
 
 function onTurnRestrictionCancel(): void {
@@ -2377,6 +2435,7 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
     return
   }
   if (event.button !== 0) return
+  if (event.shiftKey && ['LANE_ARROW', 'LANE_CONNECTOR', 'TURN_RESTRICTION'].includes(editorStore.activeTool)) return
   const sessionId = editorStore.historySessionId
   if (sessionId === null) return
   const world = screenToWorld(event)
@@ -2448,6 +2507,15 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
   }
 }
 
+function focusJunction({ nodeId }: { nodeId: string }) {
+  const node = roadStore.nodes.get(nodeId)
+  if (!node) return
+  const { target, spherical } = cameraControls.state
+  target.set(node.position.x, node.elevation, node.position.y)
+  spherical.set(85, Math.PI / 8, 0)
+  cameraControls.updateCamera()
+}
+
 function fitTemplate(): void {
   const camera = cameraRef.value
   if (!camera || !roadStore.nodes.size) return cameraControls.reset()
@@ -2517,16 +2585,10 @@ function onContextMenu(event: MouseEvent): void {
   curveEnd.value = null
   clearPreview()
   clearLaneConnectorState()
+  updateLaneAnchorMeshes()
   clearMeasureState()
   clearNodeAdjustState()
   cancelDeleteGesture()
-}
-
-const RESTRICTION_LABEL_MAP: Record<string, string> = {
-  NO_LEFT: '禁左',
-  NO_RIGHT: '禁右',
-  NO_STRAIGHT: '禁直',
-  NO_UTURN: '禁掉头',
 }
 
 /** Tool-switching keyboard shortcut mapping */
@@ -2593,6 +2655,7 @@ function onKeyDown(event: KeyboardEvent): void {
     curveEnd.value = null
     clearPreview()
     clearLaneConnectorState()
+    updateLaneAnchorMeshes()
     clearMeasureState()
     arrowPickerVisible.value = false
     trPickerVisible.value = false
@@ -2756,11 +2819,12 @@ watch(
 watch(
   () => roadStore.topologyVersion,
   () => {
+    syncRendererWithStore()
+    arrowPickerVisible.value = trPickerVisible.value = false
     if (editorStore.activeTool === 'LANE_CONNECTOR' || editorStore.activeTool === 'LANE_ARROW') {
-      selectedLaneAnchor.value = null
+      clearLaneConnectorState()
       updateLaneAnchorMeshes()
     }
-    syncRendererWithStore()
     updateLaneConnectorMeshes()
     updateAngleAnnotations()
     if (editorStore.activeTool === 'NODE_ADJUST') {
@@ -2796,9 +2860,13 @@ watch(
 watch(
   () => [editorStore.activeTool, roadStore.selectedSegmentIds.size],
   () => {
+    if (editorStore.activeTool !== 'LANE_ARROW') arrowPickerVisible.value = false
+    if (editorStore.activeTool !== 'TURN_RESTRICTION') trPickerVisible.value = false
     // 切换工具时立即丢弃未确认段
     if (editorStore.activeTool !== 'ROAD_DRAW') clearDrawInteraction()
-    if (editorStore.activeTool !== 'LANE_CONNECTOR') clearLaneConnectorState()
+    if (editorStore.activeTool !== 'LANE_CONNECTOR') {
+      clearLaneConnectorState()
+    }
     updateLaneConnectorMeshes()
     if (editorStore.activeTool !== 'NODE_ADJUST') clearNodeAdjustState()
     updateLaneAnchorMeshes()
@@ -2918,6 +2986,7 @@ onMounted(() => {
   window.addEventListener('blur', onPointerLeave)
   storeEventBus.on('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
   storeEventBus.on('scene:fit-template', fitTemplate)
+  storeEventBus.on('scene:focus-junction', focusJunction)
   // 初次打开或另存重开时，工程加载完成后才挂载视口，之前发出的重建事件无法收到。
   void onMeshRebuildNeeded()
   renderer.startRenderLoop(() => {
@@ -3007,6 +3076,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', onPointerLeave)
   storeEventBus.off('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
   storeEventBus.off('scene:fit-template', fitTemplate)
+  storeEventBus.off('scene:focus-junction', focusJunction)
   // 画路交互临时资源：计时器、闪烁环、共享材质
   if (shakeTimer) { clearTimeout(shakeTimer); shakeTimer = null }
   if (flashTimer) { clearTimeout(flashTimer); flashTimer = null }
@@ -3044,6 +3114,8 @@ onBeforeUnmount(() => {
   laneAnchorGeometry.dispose()
   laneAnchorMaterial.dispose()
   selectedLaneAnchorMaterial.dispose()
+  exitMaterial.dispose()
+  conflictMaterial.dispose()
   laneConnectorMaterial.dispose()
   nodeAdjustVertexGeometry.dispose()
   nodeAdjustVertexMaterial.dispose()

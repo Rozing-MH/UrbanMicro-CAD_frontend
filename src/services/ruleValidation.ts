@@ -1,3 +1,4 @@
+import { buildLaneMovements, turnAt, turnBan, turnLabel } from './laneMovements'
 import type { RoadNode, RoadSegment, Lane, LaneArrow } from '@/types/road-network'
 import type {
   TrafficLightController,
@@ -46,26 +47,10 @@ export function createValidationContext(): ValidationContext {
 // Topology Helpers
 // ============================================================
 
-function segmentIdFromLaneId(laneId: string): string {
-  const idx = laneId.indexOf(':lane:')
-  return idx >= 0 ? laneId.slice(0, idx) : laneId
-}
-
 function sharedNodeId(segA: RoadSegment, segB: RoadSegment): string | null {
   if (segA.startNodeId === segB.startNodeId || segA.startNodeId === segB.endNodeId) return segA.startNodeId
   if (segA.endNodeId === segB.startNodeId || segA.endNodeId === segB.endNodeId) return segA.endNodeId
   return null
-}
-
-type LaneOrientation = 'incoming' | 'outgoing' | 'both' | 'none'
-
-function laneOrientationAtNode(lane: Lane, segment: RoadSegment, nodeId: string): LaneOrientation {
-  const atStart = segment.startNodeId === nodeId
-  const atEnd = segment.endNodeId === nodeId
-  if (!atStart && !atEnd) return 'none'
-  if (lane.direction === 'BOTH') return 'both'
-  if (atStart) return lane.direction === 'FORWARD' ? 'outgoing' : 'incoming'
-  return lane.direction === 'FORWARD' ? 'incoming' : 'outgoing'
 }
 
 // ============================================================
@@ -167,65 +152,64 @@ function checkDanglingReferences(ctx: ValidationContext, issues: ValidationIssue
 }
 
 // ============================================================
-// 2. Cross-Node Connectors
+// 2–3. Directed connectors, conflicts and dead ends
 // ============================================================
 
-function checkCrossNodeConnectors(ctx: ValidationContext, issues: ValidationIssue[]): void {
+function checkMovements(ctx: ValidationContext, issues: ValidationIssue[]): void {
+  const { junctions, invalid } = buildLaneMovements(ctx, ctx.laneConnectors, ctx.turnRestrictions)
   for (const c of ctx.laneConnectors.values()) {
-    const fromSegId = segmentIdFromLaneId(c.fromLaneId)
-    const toSegId = segmentIdFromLaneId(c.toLaneId)
-    if (fromSegId === toSegId) continue
-    const fromSeg = ctx.segments.get(fromSegId)
-    const toSeg = ctx.segments.get(toSegId)
-    if (!fromSeg || !toSeg) continue // caught by dangling check
-    if (sharedNodeId(fromSeg, toSeg) === null) {
-      emit(issues, 'LANE_CONNECTOR', 'CROSS_NODE_CONNECTOR', 'error', c.id,
-        `连接器 ${c.id} 跨节点连接：起始车道与目标车道所属路段无公共节点`)
+    if (!invalid.has(c.id)) continue
+    const from = ctx.lanes.get(c.fromLaneId)
+    const to = ctx.lanes.get(c.toLaneId)
+    const a = from && ctx.segments.get(from.segmentId)
+    const b = to && ctx.segments.get(to.segmentId)
+    if (!a || !b) continue
+    const nodeId = sharedNodeId(a, b)
+    emit(issues, 'LANE_CONNECTOR', nodeId ? 'INVALID_CONNECTOR_DIRECTION' : 'CROSS_NODE_CONNECTOR',
+      'error', c.id, `连接器 ${c.fromLaneId} → ${c.toLaneId} ${nodeId ? '无法确定唯一的进口与出口' : '跨节点'}`,
+      nodeId ?? (from?.direction === 'BACKWARD' ? a.startNodeId : a.endNodeId))
+  }
+  for (const a of ctx.laneArrows.values()) {
+    if (ctx.lanes.has(a.laneId) && !junctions.get(a.nodeId)?.incoming.has(a.laneId)) {
+      emit(issues, 'LANE_ARROW', 'INVALID_ARROW', 'error', a.laneId,
+        `车道 ${a.laneId} 在节点 ${a.nodeId} 不是进口，箭头无效`, a.nodeId)
     }
   }
-}
-
-// ============================================================
-// 3. Dead-End Lanes at Nodes
-// ============================================================
-
-function checkDeadEndLanes(ctx: ValidationContext, issues: ValidationIssue[]): void {
-  for (const node of ctx.nodes.values()) {
-    if (node.controlMode !== 'TRAFFIC_LIGHT') continue
-
-    const incomingLanes = new Set<string>()
-    const outgoingLanes = new Set<string>()
-
-    for (const segId of node.connectedSegmentIds) {
-      const seg = ctx.segments.get(segId)
-      if (!seg) continue
-      for (const lane of ctx.lanes.values()) {
-        if (lane.segmentId !== segId) continue
-        const orient = laneOrientationAtNode(lane, seg, node.id)
-        if (orient === 'incoming' || orient === 'both') incomingLanes.add(lane.id)
-        if (orient === 'outgoing' || orient === 'both') outgoingLanes.add(lane.id)
-      }
+  for (const ban of ctx.turnRestrictions.values()) {
+    if (ban.restriction === 'NONE') continue
+    const j = junctions.get(ban.nodeId)
+    const a = ctx.segments.get(ban.fromSegmentId)
+    const b = ctx.segments.get(ban.toSegmentId)
+    if (!a || !b) continue
+    if (!j || ![...j.incoming.values()].some(r => r.lane.segmentId === a.id) ||
+        ![...j.outgoing.values()].some(l => l.segmentId === b.id) ||
+        turnBan[turnAt(ban.nodeId, a, b)] !== ban.restriction) {
+      emit(issues, 'TURN_RESTRICTION', 'INVALID_TURN', 'warning', a.id,
+        `节点 ${ban.nodeId} 的禁转与实际方向不符，请核对 ${a.id} → ${b.id}`, ban.nodeId)
     }
-
-    const lanesWithOutgoing = new Set<string>()
-    const lanesWithIncoming = new Set<string>()
-
-    for (const c of ctx.laneConnectors.values()) {
-      if (incomingLanes.has(c.fromLaneId)) lanesWithOutgoing.add(c.fromLaneId)
-      if (outgoingLanes.has(c.toLaneId)) lanesWithIncoming.add(c.toLaneId)
-    }
-
-    for (const laneId of incomingLanes) {
-      if (!lanesWithOutgoing.has(laneId)) {
-        emit(issues, 'LANE_CONNECTOR', 'DEAD_END_INCOMING', 'warning', laneId,
-          `节点 ${node.id} 的入向车道 ${laneId} 无出向连接器（车辆将滞留）`, node.id)
+  }
+  for (const [nodeId, junction] of junctions) {
+    const reached = new Set<string>()
+    for (const { lane, movements, exits, manual, directions } of junction.incoming.values()) {
+      for (const id of exits) reached.add(id)
+      for (const { link, direction, banned, excluded } of movements) {
+        const label = `节点 ${nodeId} 的 ${lane.id} → ${link.toLaneId}（${turnLabel[direction]}）`
+        if (banned) emit(issues, 'LANE_CONNECTOR', 'TURN_VS_CONNECTOR_CONFLICT', 'warning', link.id,
+          label + '与禁转冲突', nodeId)
+        if (excluded) emit(issues, 'LANE_CONNECTOR', 'ARROW_VS_CONNECTOR_CONFLICT', 'warning', link.id,
+          label + '与手动箭头冲突', nodeId)
       }
-    }
-    for (const laneId of outgoingLanes) {
-      if (!lanesWithIncoming.has(laneId)) {
-        emit(issues, 'LANE_CONNECTOR', 'DEAD_END_OUTGOING', 'warning', laneId,
-          `节点 ${node.id} 的出向车道 ${laneId} 无入向连接器（无车辆可达）`, node.id)
+      if (manual) {
+        const missing = directions.filter(d => !movements.some(m => m.direction === d && !m.banned))
+        if (missing.length) emit(issues, 'LANE_ARROW', 'INVALID_ARROW', 'warning', lane.id,
+          `节点 ${nodeId} 的 ${lane.id} 没有可用的${missing.map(d => turnLabel[d]).join('、')}连接`, nodeId)
       }
+      if (!exits.length) emit(issues, 'LANE_CONNECTOR', 'DEAD_END_INCOMING', 'warning', lane.id,
+        `节点 ${nodeId} 的进口车道 ${lane.id} 无允许出口`, nodeId)
+    }
+    for (const id of junction.outgoing.keys()) {
+      if (!reached.has(id)) emit(issues, 'LANE_CONNECTOR', 'DEAD_END_OUTGOING', 'warning', id,
+        `节点 ${nodeId} 的出口车道 ${id} 无可达进口`, nodeId)
     }
   }
 }
@@ -271,47 +255,13 @@ function checkSignalPhaseConflicts(ctx: ValidationContext, issues: ValidationIss
 }
 
 // ============================================================
-// 5. Turn Restriction vs Connector Conflicts
-// ============================================================
-
-const RESTRICTION_LABEL: Record<string, string> = {
-  NO_LEFT: '禁左',
-  NO_RIGHT: '禁右',
-  NO_STRAIGHT: '禁直',
-  NO_UTURN: '禁掉头',
-}
-
-function checkTurnVsConnectorConflicts(ctx: ValidationContext, issues: ValidationIssue[]): void {
-  for (const tr of ctx.turnRestrictions.values()) {
-    if (tr.restriction === 'NONE') continue
-
-    for (const c of ctx.laneConnectors.values()) {
-      const fromSegId = segmentIdFromLaneId(c.fromLaneId)
-      const toSegId = segmentIdFromLaneId(c.toLaneId)
-      if (fromSegId !== tr.fromSegmentId || toSegId !== tr.toSegmentId) continue
-
-      const fromSeg = ctx.segments.get(fromSegId)
-      const toSeg = ctx.segments.get(toSegId)
-      if (!fromSeg || !toSeg) continue
-      if (sharedNodeId(fromSeg, toSeg) !== tr.nodeId) continue
-
-      emit(issues, 'LANE_CONNECTOR', 'TURN_VS_CONNECTOR_CONFLICT', 'warning', c.id,
-        `连接器 ${c.id} 与转向限制冲突：${tr.fromSegmentId}→${tr.toSegmentId} 已设为${RESTRICTION_LABEL[tr.restriction] ?? tr.restriction}`,
-        tr.nodeId)
-    }
-  }
-}
-
-// ============================================================
 // Main Entry Point
 // ============================================================
 
 export function validateRules(ctx: ValidationContext): ValidationResult {
   const issues: ValidationIssue[] = []
   checkDanglingReferences(ctx, issues)
-  checkCrossNodeConnectors(ctx, issues)
-  checkDeadEndLanes(ctx, issues)
+  checkMovements(ctx, issues)
   checkSignalPhaseConflicts(ctx, issues)
-  checkTurnVsConnectorConflicts(ctx, issues)
   return { issues, timestamp: Date.now() }
 }

@@ -18,7 +18,32 @@
     </div>
 
     <div class="panel-body">
-      <div v-if="!selectedSegment && !selectedNode && !selectedLight" class="placeholder">
+      <section v-if="editor.panelState.propertiesTab === 'validation'" class="prop-group">
+        <h3 class="prop-title">规则校验</h3>
+        <div class="val-header">
+          <button class="primary-btn val-run-btn" @click="onRunValidation">运行验证</button>
+          <span v-if="valResult" class="val-summary">
+            {{ valErrorCount }} 错误 / {{ valWarningCount }} 警告
+          </span>
+        </div>
+        <div v-if="valResult && valResult.issues.length === 0" class="val-ok">所有规则验证通过</div>
+        <ul v-else class="val-list">
+          <li
+            v-for="(issue, index) in valSortedIssues"
+            :key="index"
+            class="val-item"
+            :class="issue.severity"
+          >
+            <span class="val-severity">
+              <CircleXIcon v-if="issue.severity === 'error'" :size="12" />
+              <TriangleAlertIcon v-else :size="12" />
+            </span>
+            <span class="val-msg">{{ issue.message }}</span>
+            <button v-if="issue.nodeId && road.nodes.has(issue.nodeId)" class="locate" @click="locate(issue)">定位</button>
+          </li>
+        </ul>
+      </section>
+      <div v-else-if="!selectedSegment && !selectedNode && !selectedLight" class="placeholder">
         <MousePointerClickIcon :size="24" />
         <span>请在视口中选择一个对象</span>
       </div>
@@ -115,15 +140,12 @@
         </ul>
         <p v-else class="no-connectors">暂无连接器</p>
 
-        <h4 class="sub-title">车道箭头</h4>
-        <ul v-if="segmentArrows.length" class="arrow-list">
-          <li v-for="arrow in segmentArrows" :key="`${arrow.nodeId}:${arrow.laneId}`" class="arrow-row">
-            <span class="mono">{{ laneLabel(arrow.laneId) }}</span>
-            <span class="arrow-dirs">{{ arrow.allowedDirections.map(arrowDirectionLabel).join('、') }}</span>
+        <ul v-if="orphanArrows.length" class="arrow-list">
+          <li v-for="arrow in orphanArrows" :key="arrow.nodeId + arrow.laneId" class="arrow-row">
+            {{ laneLabel(arrow.laneId) }} · 无效箭头
             <button class="conn-delete" title="删除箭头" @click="removeArrow(arrow.nodeId, arrow.laneId)"><XIcon :size="12" /></button>
           </li>
         </ul>
-        <p v-else class="no-connectors">暂无箭头</p>
 
         <div class="prop-actions">
           <button class="primary-btn" @click="applyActiveProfile"><ArrowUpIcon :size="14" /> 应用当前断面</button>
@@ -201,29 +223,27 @@
         <TrafficLightEditor :light="selectedLight" />
       </section>
 
-      <section v-if="editor.panelState.propertiesTab === 'validation'" class="prop-group">
-        <h3 class="prop-title">规则校验</h3>
-        <div class="val-header">
-          <button class="primary-btn val-run-btn" @click="onRunValidation">运行验证</button>
-          <span v-if="valResult" class="val-summary">
-            {{ valErrorCount }} 错误 / {{ valWarningCount }} 警告
-          </span>
+      <section v-if="approaches.length && editor.panelState.propertiesTab !== 'validation'" class="prop-group">
+        <h3 class="prop-title">进口车道与允许出口</h3>
+        <div v-for="row in approaches" :key="row.nodeId + row.lane.id" class="approach"
+             :data-lane="row.lane.id" :data-node="row.nodeId"
+             :class="{ focused: focusLane === row.lane.id && focusNode === row.nodeId && !focusExit }">
+          <strong :title="row.lane.id">{{ laneLabel(row.lane.id) }} · {{ row.manual ? '手动' : '自动' }}</strong>
+          <button v-if="row.manual" class="reset-arrow" @click="removeArrow(row.nodeId, row.lane.id)">恢复自动</button>
+          <div>路口 {{ row.nodeId.slice(0, 6) }} · {{ row.directions.map(d => turnLabel[d]).join('、') || '无箭头' }}</div>
+          <div v-if="!row.exits.length" class="blocked">无允许出口</div>
+          <div v-for="m in row.movements" :key="m.link.id" :title="m.link.toLaneId"
+               :class="{ blocked: m.banned || m.excluded }">
+            → {{ laneLabel(m.link.toLaneId) }} · {{ turnLabel[m.direction] }}
+            {{ m.banned ? '禁转' : m.excluded ? '箭头排除' : '' }}
+          </div>
         </div>
-        <div v-if="valResult && valResult.issues.length === 0" class="val-ok">所有规则验证通过</div>
-        <ul v-else class="val-list">
-          <li
-            v-for="issue in valSortedIssues"
-            :key="`${issue.checkId}:${issue.entityId}`"
-            class="val-item"
-            :class="issue.severity"
-          >
-            <span class="val-severity">
-              <CircleXIcon v-if="issue.severity === 'error'" :size="12" />
-              <TriangleAlertIcon v-else :size="12" />
-            </span>
-            <span class="val-msg">{{ issue.message }}</span>
-          </li>
-        </ul>
+      </section>
+      <section v-if="focusExit && editor.panelState.propertiesTab !== 'validation' &&
+                    road.lanes.get(focusLane)?.segmentId === selectedSegment?.id" class="prop-group">
+        <div class="approach focused blocked" :data-lane="focusLane">
+          出口 {{ laneLabel(focusLane) }} · 路口 {{ focusNode.slice(0, 6) }} 无可达进口
+        </div>
       </section>
 
       <section v-if="editor.panelState.propertiesTab === 'evaluation'" class="prop-group">
@@ -305,7 +325,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, type Component } from 'vue'
+import { computed, nextTick, ref, watch, type Component } from 'vue'
+import { turnLabel } from '@/services/laneMovements'
+import type { ValidationIssue } from '@/types/validation'
+import { storeEventBus } from '@/stores/storeEventBus'
 import {
   ChevronRightIcon,
   MousePointerClickIcon,
@@ -344,7 +367,7 @@ import { getProfileById } from '@/utils/roadProfiles'
 import TrafficLightEditor from '@/components/panels/TrafficLightEditor.vue'
 import { useRuleValidation } from '@/composables/useRuleValidation'
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
-import type { ElevationMode, Lane, LaneArrow, LaneDirection, Point2D, RoadSegment, TurnDirection } from '@/types/road-network'
+import type { ElevationMode, Lane, LaneDirection, Point2D, RoadSegment } from '@/types/road-network'
 import type { Crosswalk, LaneRestriction, MarkingType, TurnRestriction } from '@/types/traffic-rule'
 
 const emit = defineEmits<{ 'request-delete': [targets: DeleteTargets] }>()
@@ -427,29 +450,52 @@ const segmentConnectors = computed(() => {
 
 function laneLabel(laneId: string): string {
   const lane = road.lanes.get(laneId)
-  return lane ? `车道${lane.index + 1}` : laneId.slice(0, 6)
+  return lane ? `${segShort(lane.segmentId)} #${lane.index + 1}` : laneId.slice(0, 6)
 }
 
-const segmentArrows = computed<LaneArrow[]>(() => {
-  if (!selectedSegment.value) return []
-  const segId = selectedSegment.value.id
-  const laneIds = new Set(road.getSegmentLaneIds(segId))
-  return Array.from(road.laneArrows.values()).filter(
-    (a) => laneIds.has(a.laneId),
-  )
+const approaches = computed(() => {
+  const { junctions } = rules.movements
+  const segment = selectedSegment.value
+  if (!segment) return [...(junctions.get(selectedNode.value?.id ?? '')?.incoming.values() ?? [])]
+  return [segment.startNodeId, segment.endNodeId].flatMap(id =>
+    [...(junctions.get(id)?.incoming.values() ?? [])].filter(r => r.lane.segmentId === segment.id))
 })
 
-function arrowDirectionLabel(d: TurnDirection): string {
-  const labels: Record<TurnDirection, string> = { LEFT: '左转', STRAIGHT: '直行', RIGHT: '右转', U_TURN: '掉头' }
-  return labels[d]
+const orphanArrows = computed(() => [...road.laneArrows.values()].filter(a =>
+  road.lanes.get(a.laneId)?.segmentId === selectedSegment.value?.id &&
+  !rules.movements.junctions.get(a.nodeId)?.incoming.has(a.laneId)))
+
+const focusNode = ref('')
+const focusLane = ref('')
+const focusExit = ref(false)
+function locate(issue: ValidationIssue) {
+  if (!issue.nodeId) return
+  focusNode.value = issue.nodeId
+  focusExit.value = issue.checkId === 'DEAD_END_OUTGOING'
+  const link = rules.laneConnectors.get(issue.entityId)
+  const lane = road.lanes.get(link?.fromLaneId ?? issue.entityId)
+  focusLane.value = lane?.id ?? ''
+  road.clearSelection()
+  if (lane) road.selectSegment(lane.segmentId)
+  else road.selectNode(issue.nodeId)
+  editor.setPanelState({ propertiesTab: 'rules' })
+  storeEventBus.emit('scene:focus-junction', { nodeId: issue.nodeId })
+  nextTick(() => document.querySelector('.approach.focused')?.scrollIntoView({ block: 'nearest' }))
 }
+
+watch([() => road.topologyVersion, () => rules.ruleVersion], () => {
+  focusLane.value = ''
+  focusExit.value = false
+  if (editor.panelState.propertiesTab === 'validation') runValidation()
+  else valResult.value = null
+})
 
 function removeArrow(nodeId: string, laneId: string): void {
   void executePanelCommand(new SetLaneArrowCommand({
     laneId,
     nodeId,
     allowedDirections: [],
-    isManualOverride: true,
+    isManualOverride: false,
   }))
 }
 
@@ -457,7 +503,7 @@ const nodeTurnRestrictions = computed<TurnRestriction[]>(() => {
   if (!selectedNode.value) return []
   const nodeId = selectedNode.value.id
   return Array.from(rules.turnRestrictions.values()).filter(
-    (tr) => tr.nodeId === nodeId,
+    (tr) => tr.nodeId === nodeId && tr.restriction !== 'NONE',
   )
 })
 
@@ -830,7 +876,11 @@ function onRunValidation(): void {
 .no-connectors { font-size: 11px; color: #6a7180; margin: 4px 0; }
 .arrow-list { list-style: none; padding: 0; margin: 0; }
 .arrow-row { display: flex; align-items: center; justify-content: space-between; padding: 3px 0; font-size: 11px; border-bottom: 1px dashed #2a2f3a; gap: 6px; }
-.arrow-dirs { flex: 1; color: #d8dde6; }
+.approach { padding: 7px; border-bottom: 1px solid #323948; font-size: 12px; line-height: 1.7; }
+.approach.focused { background: #203856; }
+.blocked { color: #ffba72; }
+.locate, .reset-arrow { color: #82c6ff; background: transparent; cursor: pointer; border: 0; white-space: nowrap; }
+.reset-arrow { float: right; font-size: 11px; }
 .crosswalk-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .crosswalk-item { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #aab2bf; cursor: pointer; }
 .val-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
@@ -845,7 +895,7 @@ function onRunValidation(): void {
 .val-item.error .val-severity { color: #a13c3c; }
 .val-item.warning .val-severity { color: #e3a857; }
 .val-severity { flex-shrink: 0; display: flex; align-items: center; justify-content: center; width: 14px; }
-.val-msg { color: #d8dde6; line-height: 1.4; }
+.val-msg { overflow-wrap: anywhere; flex: 1; color: #d8dde6; line-height: 1.4; }
 .los-grade-inline {
   font-family: ui-monospace, Menlo, Consolas, monospace;
   font-weight: 700; font-size: 14px;

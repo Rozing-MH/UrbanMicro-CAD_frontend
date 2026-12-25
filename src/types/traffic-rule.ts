@@ -104,6 +104,7 @@ export interface Crosswalk {
 // ============================================================
 
 export interface LaneArrowRule {
+  isManualOverride?: boolean
   laneId: string
   nodeId: string
   allowedDirections: TurnDirection[]

@@ -41,6 +41,7 @@ export interface StoreEventMap {
   // --- scene ---
   'scene:mesh-rebuild-needed': {}
   'scene:fit-template': {}
+  'scene:focus-junction': { nodeId: string }
 }
 
 type EventKey = keyof StoreEventMap

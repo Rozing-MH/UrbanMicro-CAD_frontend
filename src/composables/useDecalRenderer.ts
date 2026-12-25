@@ -271,14 +271,13 @@ export function useDecalRenderer(
   // ─── syncAllDecals ───────────────────────────────────
 
   function syncAllDecals(): void {
-    const roadStore = useRoadNetworkStore()
     const ruleStore = useTrafficRuleStore()
 
     // 清空全部旧贴花
     clearAllDecals()
 
     // 渲染所有车道箭头
-    for (const arrow of roadStore.laneArrows.values()) {
+    for (const arrow of ruleStore.movements.arrows) {
       if (arrow.allowedDirections.length > 0) {
         renderArrow(arrow.laneId, arrow.nodeId, arrow.allowedDirections)
       }

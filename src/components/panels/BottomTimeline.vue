@@ -148,14 +148,12 @@ import {
 import { useSimulationStore } from '@/stores/simulationStore'
 import { useEditorStateStore } from '@/stores/editorStateStore'
 import { useEvaluationStore } from '@/stores/evaluationStore'
-import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { useProjectStore } from '@/stores/projectStore'
 
 const sim = useSimulationStore()
 const editor = useEditorStateStore()
 const evalStore = useEvaluationStore()
-const road = useRoadNetworkStore()
 const rules = useTrafficRuleStore()
 const project = useProjectStore()
 
@@ -203,7 +201,8 @@ function toggleCollapse(): void {
 
 async function onPlay(): Promise<void> {
   try {
-    await sim.start(road.serialize(), rules.serialize(sim.odMatrix, sim.vehicleMix))
+    const input = rules.simulationInput(sim.odMatrix, sim.vehicleMix)
+    await sim.start(input.topology, input.rules)
     if (sim.isRunning && editor.viewMode === 'EDIT') editor.setViewMode('SIMULATION')
   } catch (error) {
     editor.setError(error instanceof Error ? '仿真启动失败：' + error.message : '仿真启动失败')

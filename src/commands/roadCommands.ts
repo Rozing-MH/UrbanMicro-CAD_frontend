@@ -539,7 +539,11 @@ export class SetLaneArrowCommand implements ICommand {
       const existing = road.laneArrows.get(key)
       this.beforeArrow = existing ? cloneLaneArrow(existing) : null
     }
-    road.setLaneArrow(cloneLaneArrow(this.arrow))
+    if (this.arrow.isManualOverride && this.arrow.allowedDirections.length) {
+      road.setLaneArrow(cloneLaneArrow(this.arrow))
+    } else {
+      road.removeLaneArrow(this.arrow.nodeId, this.arrow.laneId)
+    }
   }
 
   undo(): void {
@@ -643,7 +647,7 @@ export class RemoveSignalStepCommand implements ICommand {
 export class SetTurnRestrictionCommand implements ICommand {
   readonly timestamp = Date.now()
   private key: string
-  private beforeRestriction: TurnRestriction | null = null
+  private before?: TurnRestriction[]
 
   constructor(private restriction: TurnRestriction) {
     this.key = turnRestrictionKey(restriction)
@@ -651,20 +655,18 @@ export class SetTurnRestrictionCommand implements ICommand {
 
   execute(): void {
     const rules = useTrafficRuleStore()
-    if (!this.beforeRestriction) {
-      const existing = rules.turnRestrictions.get(this.key)
-      this.beforeRestriction = existing ? { ...existing } : null
-    }
-    rules.addTurnRestriction({ ...this.restriction })
+    const { nodeId, fromSegmentId, toSegmentId, restriction } = this.restriction
+    this.before ??= [...rules.turnRestrictions.values()].filter(t =>
+      t.nodeId === nodeId && t.fromSegmentId === fromSegmentId && t.toSegmentId === toSegmentId,
+    ).map(t => ({ ...t }))
+    for (const t of this.before) rules.removeTurnRestriction(turnRestrictionKey(t))
+    if (restriction !== 'NONE') rules.addTurnRestriction({ ...this.restriction })
   }
 
   undo(): void {
     const rules = useTrafficRuleStore()
-    if (this.beforeRestriction) {
-      rules.addTurnRestriction({ ...this.beforeRestriction })
-      return
-    }
     rules.removeTurnRestriction(this.key)
+    for (const t of this.before ?? []) rules.addTurnRestriction({ ...t })
   }
 
   getDescription(): string {

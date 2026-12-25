@@ -13,6 +13,7 @@ import {
   SetCrossSectionCommand,
   SetElevationCommand,
   UpdateNodeCommand,
+  SetTurnRestrictionCommand,
   SetLaneArrowCommand,
   SetLaneConnectorCommand,
   SetLaneRestrictionCommand,
@@ -643,6 +644,75 @@ describe('road commands', () => {
       command.undo()
       expect(rules.laneRestrictions.get('s1:lane:0')?.speedLimit).toBe(30)
     })
+  })
+
+  it('T01 groups opposite U-turns at their directed ends and only bans the specified end', () => {
+    const { road, rules } = seedNetwork()
+    road.addNode(makeNode('n0', -100))
+    road.addNode(makeNode('n3', 200))
+    road.addSegment(makeSegment('west', 'n0', 'n1'))
+    road.addSegment(makeSegment('east', 'n2', 'n3'))
+    const forward = 's1:lane:0', reverse = 's1:lane:1'
+    rules.addLaneConnector(makeConnector('end', forward, reverse))
+    rules.addLaneConnector(makeConnector('start', reverse, forward))
+    rules.addTurnRestriction({ nodeId: 'n2', fromSegmentId: 's1', toSegmentId: 's1', restriction: 'NO_UTURN' })
+    const sets = rules.serialize().ruleSets
+    expect(sets.find(s => s.nodeId === 'n2')?.laneConnectors.map(c => c.id)).toEqual(['end'])
+    expect(sets.find(s => s.nodeId === 'n1')?.laneConnectors.map(c => c.id)).toEqual(['start'])
+    expect([...rules.movements.allowed]).toEqual(['start'])
+    expect(rules.movements.arrows).toEqual([{
+      laneId: reverse, nodeId: 'n1', isManualOverride: false, allowedDirections: ['U_TURN'],
+    }])
+    rules.removeLaneConnector('start')
+    expect(rules.movements.arrows).toEqual([])
+  })
+
+  it('T01 rejects reversed and ambiguous legacy links and ignores stale automatic arrows', () => {
+    const profile = makeProfile(2)
+    for (const l of profile.lanes) l.direction = 'BOTH'
+    const { road, rules } = seedNetwork(profile)
+    road.addNode(makeNode('n3', 200))
+    road.addSegment(makeSegment('east', 'n2', 'n3'))
+    const source = 's1:lane:0'
+    rules.addLaneConnector(makeConnector('ambiguous', source, 's1:lane:1'))
+    rules.addLaneConnector(makeConnector('reversed', source, 'east:lane:1'))
+    rules.addLaneConnector(makeConnector('valid', source, 'east:lane:0'))
+    expect([...rules.movements.invalid]).toEqual(['ambiguous', 'reversed'])
+    for (const arrow of [
+      { ...makeArrow(source, 'n2'), allowedDirections: ['LEFT' as const], isManualOverride: false },
+      { ...makeArrow(source, 'n2'), allowedDirections: [] },
+    ]) {
+      road.setLaneArrow(arrow)
+      expect(rules.movements.junctions.get('n2')?.incoming.get(source)).toMatchObject({
+        manual: false, directions: ['STRAIGHT'], exits: ['east:lane:0'],
+      })
+    }
+  })
+
+  it('T01 classifies a curve by its junction tangent even with duplicate endpoint samples', () => {
+    const { road, rules } = seedNetwork()
+    road.addNode(makeNode('end', 200))
+    const curve = makeSegment('curve', 'n2', 'end')
+    curve.centerLine = [{x:100,y:0}, {x:100,y:0}, {x:100,y:-20}, {x:200,y:0}]
+    road.addSegment(curve)
+    rules.addLaneConnector(makeConnector('left', 's1:lane:0', 'curve:lane:0'))
+    expect(rules.movements.arrows[0].allowedDirections).toEqual(['LEFT'])
+    rules.addTurnRestriction({ nodeId: 'n2', fromSegmentId: 's1', toSegmentId: 'curve', restriction: 'NO_LEFT' })
+    expect(rules.movements.arrows).toEqual([])
+    expect(rules.movements.junctions.get('n2')?.incoming.get('s1:lane:0')?.exits).toEqual([])
+  })
+
+  it('T01 clears a turn ban and restores it on undo', () => {
+    const rules = useTrafficRuleStore()
+    const pair = { nodeId: 'j', fromSegmentId: 'a', toSegmentId: 'b' }
+    rules.addTurnRestriction({ ...pair, restriction: 'NO_LEFT' })
+    const clear = new SetTurnRestrictionCommand({ ...pair, restriction: 'NONE' })
+    clear.execute()
+    expect(rules.turnRestrictions.size).toBe(0)
+    clear.undo()
+    expect([...rules.turnRestrictions.values()]).toEqual([{ ...pair, restriction: 'NO_LEFT' }])
+    clear.execute()
+    expect(rules.turnRestrictions.size).toBe(0)
   })
 
   describe('SetLaneArrowCommand', () => {

@@ -238,6 +238,7 @@ async function onRedo(): Promise<void> {
 
 
 function onValidateRules(): void {
+  editor.setPanelState({ rightPanelOpen: true, propertiesTab: 'validation' })
   const result = runValidation()
   if (result.issues.length === 0) {
     editor.showNotification({ type: 'success', message: '所有规则验证通过', durationMs: 3000 })
