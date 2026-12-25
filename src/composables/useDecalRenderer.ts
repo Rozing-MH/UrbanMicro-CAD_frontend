@@ -1,13 +1,13 @@
 /**
  * @file DecalRenderer 组合式函数 — 对齐设计文档 §4.3 DecalRenderer 类
- * 使用 Three.js DecalGeometry 将箭头/斑马线/标线投影到路面 mesh 表面
+ * 沿切口后的路面断面布置箭头、人行横道及标线
  */
 import * as THREE from 'three'
 import { roadSections, type RoadSection } from '@/services/roadElevation'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { interval } from '@/utils/junctionMarkings'
 import { laneLayout } from '@/utils/roadProfiles'
-import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js'
+import { crosswalkDepth } from '@/services/crosswalks'
 import type { Ref } from 'vue'
 import type { TurnDirection, RoadSegment } from '@/types/road-network'
 import type { LaneMarkingType } from '@/types/traffic-rule'
@@ -23,22 +23,10 @@ import {
 
 /** 贴花投影器 Y 偏移量（防止 Z-fighting） */
 const DECAL_Y_OFFSET = 0.05
-/** 贴花投影器深度（薄盒体，仅贴表面） */
-const DECAL_DEPTH = 0.3
-/** 斑马线贴花尺寸 */
-const CROSSWALK_SIZE = new THREE.Vector3(6, 3, DECAL_DEPTH)
 /** 标线贴花单段最大长度 */
 const MARKING_SEGMENT_LEN = 10
 /** 标线贴花宽度 */
 const MARKING_WIDTH = 0.2
-
-/** 斑马线位置偏移方向 */
-const CROSSWALK_DIR: Record<string, { dx: number; dy: number; rot: number }> = {
-  NORTH: { dx: 0, dy: -1, rot: 0 },
-  SOUTH: { dx: 0, dy: 1, rot: Math.PI },
-  EAST: { dx: 1, dy: 0, rot: Math.PI / 2 },
-  WEST: { dx: -1, dy: 0, rot: -Math.PI / 2 },
-}
 
 /** 计算车道横向偏移量（从路中心到车道中心） */
 function computeLaneOffset(
@@ -49,17 +37,6 @@ function computeLaneOffset(
   const segment = roadStore.getSegment(segmentId)
   if (!segment) return null
   return laneLayout(segment.profile).centers[laneIndex] ?? null
-}
-
-/** 安全获取目标 mesh 并更新矩阵 */
-function getTargetMesh(
-  meshMap: Map<string, THREE.Mesh>,
-  id: string,
-): THREE.Mesh | null {
-  const mesh = meshMap.get(id)
-  if (!mesh) return null
-  mesh.updateMatrixWorld(true)
-  return mesh
 }
 
 /** 创建贴花材质（共享参数） */
@@ -81,7 +58,6 @@ function createDecalMaterial(
 export function useDecalRenderer(
   scene: Ref<THREE.Scene | null>,
   segmentMeshes: Map<string, THREE.Mesh>,
-  intersectionMeshes: Map<string, THREE.Mesh>,
   getSections: (segment: RoadSegment) => RoadSection[] | undefined,
 ) {
   const decalMeshes: Map<string, THREE.Mesh> = new Map()
@@ -143,9 +119,10 @@ export function useDecalRenderer(
     // 路口中心已被切掉，按剩余路段里程在停止线前贴箭头。短段为另一端预留一半长度。
     const sections = getSections(segment) ?? roadSections(segment.centerLine,segment.elevation)
     const total = sections[sections.length-1].arc
-    const length = Math.min(2.5,total/2-1.4)
+    const inset = 1.4 + (useTrafficRuleStore().crossings.get(nodeId)?.has(segment.id) ? crosswalkDepth(total) : 0)
+    const length = Math.min(2.5,total/2-inset)
     if (length < .4) return
-    const from = atEnd ? total-1.4-length : 1.4
+    const from = atEnd ? total-inset-length : inset
     const samples = interval(sections,from,from+length)
     const ribbon = triangulateRibbon(samples,Math.min(1.25,lane.width*.42),offset,DECAL_Y_OFFSET)
     samples.forEach(({arc},i) => {
@@ -169,54 +146,29 @@ export function useDecalRenderer(
   function renderCrosswalk(nodeId: string): void {
     const roadStore = useRoadNetworkStore()
     const ruleStore = useTrafficRuleStore()
-    const node = roadStore.getNode(nodeId)
-    if (!node) return
-
-    const targetMesh = getTargetMesh(intersectionMeshes, nodeId)
-    if (!targetMesh) return
-
-    // 计算路口包围半径（从 polygonVertices 推断）
-    const poly = node.polygonVertices
-    let maxDist = 5 // 默认 fallback
-    if (poly.length > 0) {
-      for (const v of poly) {
-        const d = Math.hypot(v.x - node.position.x, v.y - node.position.y)
-        if (d > maxDist) maxDist = d
-      }
-    }
-    const offset = maxDist * 0.6
-
-    // 获取该节点的活跃人行横道
-    const activeCrosswalks: string[] = []
-    for (const cw of ruleStore.crosswalks.values()) {
-      if (cw.nodeId === nodeId && cw.isActive) {
-        activeCrosswalks.push(cw.position)
-      }
-    }
-
-    // 先清除旧斑马线
-    clearDecals(`crosswalk:${nodeId}`)
-
-    if (activeCrosswalks.length === 0) return
-
-    const texture = getCrosswalkTexture(textureCache)
-    const material = getOrCreateMaterial('crosswalk', texture)
-
-    for (const pos of activeCrosswalks) {
-      const dir = CROSSWALK_DIR[pos]
-      if (!dir) continue
-
-      const position = new THREE.Vector3(
-        node.position.x + dir.dx * offset,
-        node.elevation + DECAL_Y_OFFSET,
-        node.position.y + dir.dy * offset,
-      )
-
-      const euler = new THREE.Euler(-Math.PI / 2, 0, dir.rot)
-      const geometry = new DecalGeometry(targetMesh, position, euler, CROSSWALK_SIZE)
-
-      const key = `crosswalk:${nodeId}:${pos}`
-      addDecal(key, geometry, material)
+    clearDecals(`crosswalk:${nodeId}:`)
+    const arms = ruleStore.crossings.get(nodeId)
+    if (!arms) return
+    const material = getOrCreateMaterial('crosswalk', getCrosswalkTexture(textureCache))
+    for (const [id, cw] of arms) {
+      const seg = roadStore.getSegment(id)
+      if (!seg || !segmentMeshes.has(id)) continue
+      const sections = getSections(seg) ?? roadSections(seg.centerLine, seg.elevation)
+      const total = sections[sections.length - 1].arc
+      const depth = crosswalkDepth(total)
+      const from = seg.startNodeId === nodeId ? 0 : total - depth
+      const samples = interval(sections, from, from + depth)
+      const { start, end } = laneLayout(seg.profile)
+      const ribbon = triangulateRibbon(samples, (end - start) / 2, (start + end) / 2, DECAL_Y_OFFSET)
+      samples.forEach(({ arc }, i) => {
+        const v = (arc - from) / depth
+        ribbon.uvs.set([1, v, 0, v], i * 4)
+      })
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3))
+      geometry.setAttribute('uv', new THREE.BufferAttribute(ribbon.uvs, 2))
+      geometry.setIndex(new THREE.BufferAttribute(ribbon.indices, 1))
+      addDecal(`crosswalk:${nodeId}:${cw.position}`, geometry, material)
     }
   }
 
@@ -235,7 +187,7 @@ export function useDecalRenderer(
     if (laneOffset === null) return
 
     const key = `marking:${segment.id}:${laneId}`
-    clearDecals(key)
+    removeDecal(key)
     const texture = getMarkingTexture(textureCache, markingType)
     texture.wrapS = THREE.RepeatWrapping
     const material = getOrCreateMaterial(`marking:${markingType}`, texture)
@@ -284,11 +236,7 @@ export function useDecalRenderer(
     }
 
     // 渲染所有人行横道（按节点分组）
-    const crosswalkNodes = new Set<string>()
-    for (const cw of ruleStore.crosswalks.values()) {
-      if (cw.isActive) crosswalkNodes.add(cw.nodeId)
-    }
-    for (const nodeId of crosswalkNodes) {
+    for (const nodeId of ruleStore.crossings.keys()) {
       renderCrosswalk(nodeId)
     }
 

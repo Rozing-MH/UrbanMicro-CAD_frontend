@@ -2040,7 +2040,9 @@ test('G03: real gizmo translation, rotation and scale preserve shared seams', as
   const states = [await hub()]
   for (const [shortcut,mode,dx,dy] of [['w','translate',6,0],['e','rotate',0,3],['r','scale',4,0]]) {
     await key(shortcut)
-    await page.waitForFunction(m => world.children.some(o => o.isTransformControls && o.mode === m),mode)
+    // 模式先变，手柄的位置和可见性在下一次 Three 场景更新时才刷新。
+    await page.waitForFunction(m => world.children.some(o =>
+      o.isTransformControls && o.mode === m && o.children[0].gizmo[m].visible),mode)
     const p = await page.evaluate(mode => {
       const controls = world.children.find(o => o.isTransformControls)
       const axis = mode === 'rotate' ? 'Y' : 'X'
@@ -2510,5 +2512,187 @@ test('T01: one-way arm only appears as destination, reverse approach survives re
   await key('Control+y')
   await reopenRoads(page,2)
   assert.deepEqual(await read(),result)
+  assert.deepEqual(errors,[])
+})
+
+test('T02 D44: invalid speed rolls back, vehicle filter, bus preset, marking and split', async t => {
+  const {page, click, segments, errors} = await openEditor(t)
+  const key = k => page.keyboard.press(k)
+  await key('v')
+  await click(.4,.5)
+  const row = page.locator('.rule-row').first()
+  const speed = row.locator('input[type=number]')
+  const change = async value => { await speed.fill(value); await speed.blur() }
+  const pointer = () => page.evaluate(()=>editor.historyPointer)
+  const start = await pointer()
+  for (const value of ['121','','4']) {
+    await change(value)
+    assert.equal(await speed.inputValue(),'50')
+    assert.equal(await pointer(),start)
+  }
+  const vehicle = type => row.locator('input[value='+type+']')
+  const allowed = () => row.locator('.vehicles input:checked').evaluateAll(xs=>xs.map(x=>x.value))
+  const bus = row.getByLabel('公交专用')
+  const select = row.locator('select')
+  const read = () => page.evaluate(()=>[...rules.laneRestrictions.values()])
+  const states = [await read()]
+  const step = async action => {
+    await action()
+    await page.evaluate(()=>document.activeElement.blur())
+    states.push(await read())
+    assert.equal(await pointer(),start+states.length-1)
+  }
+  await step(()=>change('35'))
+  await step(()=>vehicle('TRUCK').uncheck())
+  assert.deepEqual(await allowed(),['CAR','BUS','BIKE','TRAM'])
+  await step(()=>bus.check())
+  assert.deepEqual(await allowed(),['BUS'])
+  await vehicle('BUS').click()
+  assert.deepEqual(await allowed(),['BUS'])
+  await step(()=>bus.uncheck())
+  assert.deepEqual(await allowed(),['CAR','BUS','TRUCK','BIKE','TRAM'])
+  await step(()=>bus.check())
+  await step(()=>vehicle('CAR').check())
+  assert.equal(await bus.isChecked(),false)
+  for (const marking of ['SOLID_WHITE','DASHED_YELLOW','SOLID_YELLOW','NONE','DASHED_WHITE','DOUBLE_SOLID_YELLOW']) {
+    await step(()=>select.selectOption(marking))
+    const [r] = await read()
+    assert.equal(r.markingType,marking)
+    assert.equal(r.allowLeftChange,!marking.includes('SOLID'))
+    assert.equal(r.allowRightChange,r.allowLeftChange)
+    const [decal, baseVertices] = await page.evaluate(()=>[
+      world.children.filter(o=>o.name.startsWith('marking:')).length,
+      world.children.filter(o=>o.userData.isRoadMarking).map(o=>o.geometry.attributes.position.count),
+    ])
+    assert.equal(decal,Number(marking!=='NONE'))
+    assert.equal(baseVertices.length,1,'only outer white lines remain underneath')
+  }
+  for (const state of states.slice(0,-1).reverse()) {
+    await key('Control+z')
+    assert.deepEqual(await read(),state)
+  }
+  for (const state of states.slice(1)) {
+    await key('Control+y')
+    assert.deepEqual(await read(),state)
+  }
+  await row.getByText('恢复断面默认').click()
+  assert.deepEqual(await read(),[])
+  assert.equal(await speed.inputValue(),'50')
+  assert.equal(await page.evaluate(()=>world.children.filter(o=>o.userData.isRoadMarking).length),2)
+  await key('Control+z')
+  assert.deepEqual(await read(),states.at(-1))
+  await page.getByText('四车道公交干道').click()
+  await key('u')
+  await click(.4,.5)
+  await page.waitForFunction(()=>road.lanes.size===4)
+  const upgraded = await read()
+  assert.ok(upgraded[0].laneId.endsWith(':lane:1'))
+  await key('d')
+  await click(.5,.25)
+  await click(.5,.75)
+  await segments(4)
+  await key('Escape')
+  await key('v')
+  const verify = async () => {
+    const split = await read()
+    assert.equal(split.length,2)
+    for (const r of split) {
+      assert.ok(r.laneId.endsWith(':lane:1'))
+      assert.deepEqual(r,{...states.at(-1)[0],laneId:r.laneId})
+    }
+    const input = await page.evaluate(()=>rules.simulationInput(sim.odMatrix,sim.vehicleMix).rules.ruleSets
+      .flatMap(s=>s.laneRestrictions.map(x=>x.restriction)))
+    assert.equal(input.filter(r=>r.speedLimit===35).length,2)
+    assert.ok(input.filter(r=>r.speedLimit===35).every(r=>r.markingType==='SOLID_DOUBLE_YELLOW'))
+  }
+  await verify()
+  await key('Control+z')
+  await segments(1)
+  assert.deepEqual(await read(),upgraded)
+  await key('Control+z')
+  assert.deepEqual(await read(),states.at(-1))
+  await key('Control+y')
+  await key('Control+y')
+  await segments(4)
+  await verify()
+  await reopenRoads(page,4)
+  await verify()
+  assert.deepEqual(errors,[])
+})
+
+test('T02 D44: dedicated lanes have matching defaults in the panel and simulation', async t => {
+  const {page,click,errors} = await openEditor(t)
+  await page.getByText('四车道公交干道').click()
+  await page.keyboard.press('u')
+  await click(.4,.5)
+  await page.waitForFunction(()=>road.lanes.size===4)
+  await page.keyboard.press('v')
+  await click(.4,.5)
+  const input = await page.evaluate(()=>rules.simulationInput(sim.odMatrix,sim.vehicleMix).rules.ruleSets
+    .flatMap(s=>s.laneRestrictions.map(x=>x.restriction.allowedVehicleTypes)))
+  const all = ['CAR','BUS','TRUCK','BIKE','TRAM']
+  assert.deepEqual(input,[['BUS'],all,all,['BUS']])
+  assert.deepEqual(await page.locator('.rule-row').evaluateAll(rows=>rows.map(row=>
+    [...row.querySelectorAll('.vehicles input:checked')].map(x=>x.value))),input)
+  assert.equal(await page.evaluate(()=>rules.laneRestrictions.size),0)
+  assert.deepEqual(errors,[])
+})
+
+test('T02 D44: crosswalk by arm, legacy ID, yield, roundabout and stable signal history', async t => {
+  const {page,click,key,segments,errors} = await drawingFixture(t)
+  await key('q')
+  await click(-80,0)
+  await click(80,0)
+  await segments(1)
+  await click(0,-60)
+  await click(0,60)
+  await segments(4)
+  const [{id:hub}] = await junctions(page)
+  await page.evaluate(nodeId=>rules.addCrosswalk({id:'old-east',nodeId,position:'EAST',isActive:true}),hub)
+  await key('v')
+  await click(0,0)
+  const east = page.getByLabel('东',{exact:true})
+  const north = page.getByLabel('北',{exact:true})
+  const mode = page.getByLabel('控制方式')
+  const read = () => page.evaluate(id=>{
+    const set = rules.simulationInput(sim.odMatrix,sim.vehicleMix).rules.ruleSets.find(s=>s.nodeId===id)
+    const decals = world.children.filter(o=>o.name.startsWith('crosswalk:'+id+':')).map(o=>{
+      const p = o.geometry.attributes.position
+      return [o.name.split(':').at(-1), (p.getX(0)+p.getX(1))/2, (p.getZ(0)+p.getZ(1))/2]
+    })
+    return {control:road.nodes.get(id).controlMode,mode:set.nodeControlMode,light:set.trafficLight?.id,
+      enabled:set.crosswalkEnabled,ids:set.crosswalks.map(c=>c.id),decals}
+  },hub)
+  assert.equal(await east.isChecked(),true)
+  const states = [await read()]
+  const step = async action=>{
+    await action()
+    await page.evaluate(()=>document.activeElement.blur())
+    const state = await read()
+    assert.equal(state.control,state.mode)
+    assert.equal(state.enabled,state.ids.length>0)
+    assert.equal(state.decals.length,state.ids.length)
+    states.push(state)
+  }
+  assert.ok(states[0].decals[0][1]>0)
+  await step(()=>east.uncheck())
+  assert.deepEqual(states.at(-1).ids,[])
+  await step(()=>north.check())
+  assert.ok(states.at(-1).decals[0][2]<0)
+  for (const value of ['YIELD','TRAFFIC_LIGHT','ROUNDABOUT','NONE','YIELD']) {
+    await step(()=>mode.selectOption(value))
+    assert.equal(states.at(-1).mode,value)
+    assert.equal(Boolean(states.at(-1).light),value==='TRAFFIC_LIGHT')
+  }
+  for (const state of states.slice(0,-1).reverse()) {
+    await key('Control+z')
+    assert.deepEqual(await read(),state)
+  }
+  for (const state of states.slice(1)) {
+    await key('Control+y')
+    assert.deepEqual(await read(),state)
+  }
+  await reopenRoads(page,4)
+  assert.deepEqual(await read(),states.at(-1))
   assert.deepEqual(errors,[])
 })

@@ -104,20 +104,22 @@
           </li>
         </ul>
 
-        <h4 class="sub-title">车道规则</h4>
-        <div v-for="lane in selectedSegmentLanes" :key="lane.id" class="rule-row">
+        <h4 class="sub-title">车道规则 · 限速 km/h</h4>
+        <div v-for="{ lane, rule } in selectedLaneRules" :key="lane.id" class="rule-row">
           <span class="mono">{{ lane.index + 1 }}</span>
           <input
             type="number"
             min="5"
             max="120"
-            step="5"
-            :value="laneRestriction(lane.id).speedLimit"
+            step="1"
+            aria-label="限速 km/h"
+            :value="rule.speedLimit"
             @change="onLaneSpeedChange(lane.id, $event)"
           />
-          <select :value="laneRestriction(lane.id).markingType" @change="onLaneMarkingChange(lane.id, $event)">
+          <select aria-label="车道标线" :value="rule.markingType" @change="onLaneMarkingChange(lane.id, $event)">
             <option value="DASHED_WHITE">白虚线</option>
             <option value="SOLID_WHITE">白实线</option>
+            <option value="SOLID_YELLOW">黄实线</option>
             <option value="DASHED_YELLOW">黄虚线</option>
             <option value="DOUBLE_SOLID_YELLOW">双黄线</option>
             <option value="NONE">无</option>
@@ -125,11 +127,21 @@
           <label class="mini-check">
             <input
               type="checkbox"
-              :checked="laneRestriction(lane.id).isBusOnly"
+              :checked="rule.isBusOnly"
               @change="onLaneBusOnlyChange(lane.id, $event)"
             />
-            公交
+            公交专用
           </label>
+          <div class="vehicles">
+            <span>准入</span>
+            <label v-for="type in vehicleTypes" :key="type" class="mini-check">
+              <input type="checkbox" :value="type" :checked="rule.allowedVehicleTypes.includes(type)"
+                @change="onVehicleChange(rule, type, $event)" />
+              {{ vehicleLabels[type] }}
+            </label>
+            <button v-if="rules.laneRestrictions.has(lane.id)" class="locate"
+              @click="executePanelCommand(new SetLaneRestrictionCommand({ laneId: lane.id, reset: true }))">恢复断面默认</button>
+          </div>
         </div>
 
         <h4 class="sub-title">车道连接</h4>
@@ -174,7 +186,7 @@
         </div>
         <div class="prop-row">
           <label>控制方式</label>
-          <select :value="selectedNode.controlMode" @change="onControlModeChange">
+          <select aria-label="控制方式" :value="selectedNode.controlMode" @change="onControlModeChange">
             <option value="NONE">无控</option>
             <option value="YIELD">让行</option>
             <option value="TRAFFIC_LIGHT">信号灯</option>
@@ -206,14 +218,20 @@
         <p v-else class="no-connectors">暂无转向限制</p>
 
         <h4 class="sub-title">人行横道</h4>
+        <p v-if="rules.legacyCrosswalks.has(selectedNode.id)" class="no-connectors">
+          旧工程已开启，未指定方位。请选择下方路臂或
+          <button class="locate" @click="executePanelCommand(new ClearLegacyCrosswalkCommand(selectedNode.id))">关闭横道</button>
+        </p>
         <div class="crosswalk-grid">
           <label v-for="pos in crosswalkPositions" :key="pos" class="crosswalk-item">
             <input
               type="checkbox"
-              :checked="isCrosswalkActive(pos)"
+              :disabled="!arms.get(pos) && !crosswalkAt(pos)?.isActive"
+              :checked="crosswalkAt(pos)?.isActive ?? false"
               @change="onCrosswalkToggle(pos, $event)"
             />
             {{ crosswalkPositionLabel(pos) }}
+            <span v-if="!arms.get(pos)" class="blocked">{{ arms.has(pos) ? '多路臂' : '无路臂' }}</span>
           </label>
         </div>
       </section>
@@ -367,7 +385,11 @@ import { getProfileById } from '@/utils/roadProfiles'
 import TrafficLightEditor from '@/components/panels/TrafficLightEditor.vue'
 import { useRuleValidation } from '@/composables/useRuleValidation'
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
-import type { ElevationMode, Lane, LaneDirection, Point2D, RoadSegment } from '@/types/road-network'
+import type { ElevationMode, LaneDirection, Point2D, RoadSegment } from '@/types/road-network'
+import { ClearLegacyCrosswalkCommand } from '@/commands'
+import { crosswalkArms } from '@/services/crosswalks'
+import { defaultRestriction, markingRule, vehicleLabels, vehicleRule, vehicleTypes } from '@/services/laneRestrictions'
+import type { VehicleType } from '@/types/simulation'
 import type { Crosswalk, LaneRestriction, MarkingType, TurnRestriction } from '@/types/traffic-rule'
 
 const emit = defineEmits<{ 'request-delete': [targets: DeleteTargets] }>()
@@ -434,9 +456,12 @@ const evalSelectedLanes = computed(() => {
     .filter(Boolean) as Array<{ laneId: string; index: number; avgSpeed: number; throughput: number; currentQueueLen: number }>
 })
 
-const selectedSegmentLanes = computed<Lane[]>(() => {
-  if (!selectedSegment.value) return []
-  return road.getLanesBySegment(selectedSegment.value.id)
+const selectedLaneRules = computed(() => {
+  const segment = selectedSegment.value
+  if (!segment) return []
+  return road.getLanesBySegment(segment.id).map(lane => ({
+    lane, rule: rules.laneRestrictions.get(lane.id) ?? defaultRestriction(lane, segment.profile),
+  }))
 })
 
 const segmentConnectors = computed(() => {
@@ -607,25 +632,10 @@ async function onSegmentCurvedChange(ev: Event): Promise<void> {
   }), session)
 }
 
-function defaultRestriction(laneId: string): LaneRestriction {
-  return {
-    laneId,
-    speedLimit: 50,
-    allowedVehicleTypes: ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM'],
-    allowLeftChange: true,
-    allowRightChange: true,
-    markingType: 'DASHED_WHITE',
-    isBusOnly: false,
-  }
-}
-
-function laneRestriction(laneId: string): LaneRestriction {
-  return rules.laneRestrictions.get(laneId) ?? defaultRestriction(laneId)
-}
-
 function setLaneRestriction(laneId: string, patch: Partial<LaneRestriction>): void {
-  const restriction = { ...laneRestriction(laneId), ...patch, laneId }
-  void executePanelCommand(new SetLaneRestrictionCommand(restriction))
+  const row = selectedLaneRules.value.find(r => r.lane.id === laneId)
+  if (!row) return
+  void executePanelCommand(new SetLaneRestrictionCommand({ ...row.rule, ...patch, laneId }))
 }
 
 function readFiniteNumber(ev: Event): number | null {
@@ -642,7 +652,11 @@ function readFiniteNumber(ev: Event): number | null {
 
 function onLaneSpeedChange(laneId: string, ev: Event): void {
   const speedLimit = readFiniteNumber(ev)
-  if (speedLimit === null) return
+  const current = selectedLaneRules.value.find(r => r.lane.id === laneId)?.rule.speedLimit
+  if (current === undefined) return
+  const input = ev.target as HTMLInputElement
+  input.value = String(current)
+  if (speedLimit === null || current === speedLimit) return
   if (speedLimit < 5 || speedLimit > 120) {
     editor.showNotification({ type: 'warning', message: '限速需在 5 到 120 km/h 之间' })
     return
@@ -652,19 +666,23 @@ function onLaneSpeedChange(laneId: string, ev: Event): void {
 
 function onLaneMarkingChange(laneId: string, ev: Event): void {
   const markingType = (ev.target as HTMLSelectElement).value as MarkingType
-  setLaneRestriction(laneId, {
-    markingType,
-    allowLeftChange: !markingType.includes('SOLID'),
-    allowRightChange: !markingType.includes('SOLID'),
-  })
+  setLaneRestriction(laneId, markingRule(markingType))
+}
+
+function onVehicleChange(rule: LaneRestriction, type: VehicleType, ev: Event): void {
+  const input = ev.target as HTMLInputElement
+  const allowed = vehicleTypes.filter(t => t === type ? input.checked : rule.allowedVehicleTypes.includes(t))
+  if (!allowed.length) {
+    input.checked = true
+    editor.showNotification({ type: 'warning', message: '请至少保留一种可通行车型' })
+    return
+  }
+  setLaneRestriction(rule.laneId, vehicleRule(allowed))
 }
 
 function onLaneBusOnlyChange(laneId: string, ev: Event): void {
   const isBusOnly = (ev.target as HTMLInputElement).checked
-  setLaneRestriction(laneId, {
-    isBusOnly,
-    allowedVehicleTypes: isBusOnly ? ['BUS'] : ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM'],
-  })
+  setLaneRestriction(laneId, vehicleRule(isBusOnly ? ['BUS'] : [...vehicleTypes]))
 }
 
 function onElevationModeChange(ev: Event): void {
@@ -740,6 +758,7 @@ function onControlModeChange(ev: Event): void {
   void executePanelCommand(new SetNodeControlModeCommand(selectedNode.value.id, controlMode))
 }
 
+const arms = computed(() => selectedNode.value ? crosswalkArms(selectedNode.value, road.segments) : new Map())
 const crosswalkPositions: Crosswalk['position'][] = ['NORTH', 'SOUTH', 'EAST', 'WEST']
 
 function crosswalkPositionLabel(pos: Crosswalk['position']): string {
@@ -747,17 +766,14 @@ function crosswalkPositionLabel(pos: Crosswalk['position']): string {
   return labels[pos]
 }
 
-function isCrosswalkActive(pos: Crosswalk['position']): boolean {
-  if (!selectedNode.value) return false
-  const cwId = `${selectedNode.value.id}:cw:${pos}`
-  const cw = rules.crosswalks.get(cwId)
-  return cw?.isActive ?? false
+function crosswalkAt(pos: Crosswalk['position']) {
+  return [...rules.crosswalks.values()].find(c => c.nodeId === selectedNode.value?.id && c.position === pos)
 }
 
 function onCrosswalkToggle(pos: Crosswalk['position'], ev: Event): void {
   if (!selectedNode.value) return
   const isActive = (ev.target as HTMLInputElement).checked
-  const cwId = `${selectedNode.value.id}:cw:${pos}`
+  const cwId = crosswalkAt(pos)?.id ?? `${selectedNode.value.id}:cw:${pos}`
   void executePanelCommand(new SetCrosswalkCommand({
     id: cwId,
     nodeId: selectedNode.value.id,
@@ -839,7 +855,7 @@ function onRunValidation(): void {
 .lane-w { text-align: right; color: #aab2bf; }
 .rule-row {
   display: grid;
-  grid-template-columns: 24px 58px 1fr 54px;
+  grid-template-columns: 16px 50px minmax(0, 1fr) auto;
   gap: 6px;
   align-items: center;
   margin-bottom: 5px;
@@ -851,6 +867,12 @@ function onRunValidation(): void {
   background: #14171c; border: 1px solid #2a2f3a;
   color: #d8dde6; border-radius: 3px; font-size: 11px;
 }
+.vehicles {
+  grid-column: 1 / -1;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px;
+  padding-bottom: 8px; border-bottom: 1px solid #323948; color: #8594ad;
+}
+.mini-check input { margin: 0; accent-color: #5496ed; }
 .mini-check { display: flex; align-items: center; gap: 3px; color: #aab2bf; }
 .prop-actions { margin-top: 16px; display: grid; gap: 8px; }
 .primary-btn,

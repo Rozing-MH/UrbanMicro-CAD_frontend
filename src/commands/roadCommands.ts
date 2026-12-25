@@ -434,7 +434,7 @@ export class SetLaneRestrictionCommand implements ICommand {
   readonly timestamp = Date.now()
   private beforeRestriction: LaneRestriction | null | undefined
 
-  constructor(private restriction: LaneRestriction) {}
+  constructor(private restriction: LaneRestriction | { laneId: string; reset: true }) {}
 
   execute(): void {
     const rules = useTrafficRuleStore()
@@ -442,7 +442,8 @@ export class SetLaneRestrictionCommand implements ICommand {
       const existing = rules.laneRestrictions.get(this.restriction.laneId)
       this.beforeRestriction = existing ? cloneLaneRestriction(existing) : null
     }
-    rules.setLaneRestriction(cloneLaneRestriction(this.restriction))
+    if ('reset' in this.restriction) rules.removeLaneRestriction(this.restriction.laneId)
+    else rules.setLaneRestriction(cloneLaneRestriction(this.restriction))
   }
 
   undo(): void {
@@ -749,7 +750,7 @@ export class SetNodeControlModeCommand implements ICommand {
     road.updateNode(this.nodeId, { controlMode: this.newMode })
 
     if (this.newMode === 'TRAFFIC_LIGHT' && !this.beforeLight) {
-      const lightId = `light:${this.nodeId}:${Date.now()}`
+      const lightId = this.createdLightId ?? `light:${this.nodeId}:${Date.now()}`
       const defaultLight: TrafficLightController = {
         id: lightId,
         nodeId: this.nodeId,
@@ -806,6 +807,7 @@ export class SetNodeControlModeCommand implements ICommand {
 
 export class SetCrosswalkCommand implements ICommand {
   readonly timestamp = Date.now()
+  private wasLegacy = false
   private beforeCrosswalk: Crosswalk | null | undefined
 
   constructor(private crosswalk: Crosswalk) {}
@@ -813,9 +815,11 @@ export class SetCrosswalkCommand implements ICommand {
   execute(): void {
     const rules = useTrafficRuleStore()
     if (this.beforeCrosswalk === undefined) {
+      this.wasLegacy = rules.legacyCrosswalks.has(this.crosswalk.nodeId)
       const existing = rules.crosswalks.get(this.crosswalk.id)
       this.beforeCrosswalk = existing ? { ...existing } : null
     }
+    if (this.wasLegacy) rules.setLegacyCrosswalk(this.crosswalk.nodeId, false)
     if (this.crosswalk.isActive) {
       rules.addCrosswalk({ ...this.crosswalk })
     } else {
@@ -825,6 +829,7 @@ export class SetCrosswalkCommand implements ICommand {
 
   undo(): void {
     const rules = useTrafficRuleStore()
+    if (this.wasLegacy) rules.setLegacyCrosswalk(this.crosswalk.nodeId, true)
     if (this.beforeCrosswalk) {
       rules.addCrosswalk({ ...this.beforeCrosswalk })
       return

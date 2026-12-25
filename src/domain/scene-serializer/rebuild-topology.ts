@@ -1,3 +1,4 @@
+import { vehicleRule, vehicleTypes } from '@/services/laneRestrictions'
 import type {
   RoadNetwork,
   TopologyData,
@@ -40,6 +41,9 @@ function normalizeMarkingType(type: LaneRestriction['markingType']): LaneRestric
 export function normalizeLaneRestriction(restriction: LaneRestriction): LaneRestriction {
   return {
     ...restriction,
+    // 旧工程空数组表示不限车型，公交专用标志优先。
+    ...vehicleRule(restriction.isBusOnly ? ['BUS'] :
+      restriction.allowedVehicleTypes.length ? restriction.allowedVehicleTypes : [...vehicleTypes]),
     markingType: normalizeMarkingType(restriction.markingType),
   }
 }

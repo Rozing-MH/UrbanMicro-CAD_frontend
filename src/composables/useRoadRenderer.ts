@@ -17,7 +17,11 @@ const MARKING_Y_OFFSET = 0.03
 /** 路口铺面相对路面抬升高度（米）：略高于路面、低于标线，避免 z-fighting */
 const JUNCTION_Y_OFFSET = 0.04
 
-export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
+export function useRoadRenderer(
+  scene: Ref<THREE.Scene | null>,
+  overrides: (segmentId: string) => ReadonlySet<number> | undefined,
+  hasCrosswalk: (nodeId: string, segmentId: string) => boolean,
+) {
   const furniture = useRoadFurniture()
   const layouts = new Map<string, JunctionLayout>()
   const getSections = (seg: RoadSegment) => clippedSections(seg, layouts)
@@ -145,7 +149,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
   function addMarkings(seg: RoadSegment, sections?: RoadSection[]): void {
     if (!scene.value || !seg.centerLine || seg.centerLine.length < 2) return
     const meshes: THREE.Mesh[] = []
-    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation, MARKING_Y_OFFSET, sections)) {
+    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation, MARKING_Y_OFFSET, sections, overrides(seg.id))) {
       const mesh = new THREE.Mesh(geometry, getMarkingMaterial(kind))
       mesh.renderOrder = 2
       mesh.userData.segmentId = seg.id
@@ -154,6 +158,12 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
       meshes.push(mesh)
     }
     if (meshes.length > 0) segmentMarkings.set(seg.id, meshes)
+  }
+
+  function refreshMarkings(seg: RoadSegment) {
+    if (!segmentMeshes.has(seg.id)) return
+    removeMarkings(seg.id)
+    addMarkings(seg, getSections(seg))
   }
 
   function addSegment(seg: RoadSegment, roads: Map<string,RoadSegment>): void {
@@ -329,7 +339,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     if (node.controlMode !== 'TRAFFIC_LIGHT') return
     for (const arm of layout.arms) {
       const seg = segments.get(arm.id)!
-      add('stop',stopLine(seg,getSections(seg)!,arm.start))
+      add('stop',stopLine(seg, getSections(seg)!, arm.start, hasCrosswalk(node.id, seg.id)))
     }
   }
 
@@ -472,7 +482,7 @@ export function useRoadRenderer(scene: Ref<THREE.Scene | null>) {
     segmentMeshes,
     nodeMarkers,
     intersectionMeshes,
-    segmentMarkings,
+    segmentMarkings, refreshMarkings,
     intersectionMaterial,
     trafficLightGroups,
   }

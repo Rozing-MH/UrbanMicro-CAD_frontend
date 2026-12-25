@@ -127,6 +127,56 @@ describe('road commands', () => {
     setActivePinia(createPinia())
   })
 
+  it('T02 derives dedicated access and boundary markings without persisting defaults', () => {
+    const profile = structuredClone(BUILT_IN_PROFILES[1])
+    profile.lanes[2].type = 'TRAM'
+    profile.lanes[3].type = 'BIKE'
+    const { rules } = seedNetwork(profile)
+    const sim = useSimulationStore()
+    const input = () => rules.simulationInput(sim.odMatrix, sim.vehicleMix).rules.ruleSets[0].laneRestrictions
+    const defaults = input().map(x => x.restriction)
+    expect(defaults.map(r => r.allowedVehicleTypes)).toEqual([
+      ['BUS'], ['CAR','BUS','TRUCK','BIKE','TRAM'], ['TRAM'], ['BIKE'],
+    ])
+    expect(defaults.map(r => [r.markingType, r.allowLeftChange, r.allowRightChange])).toEqual([
+      ['DASHED_WHITE',true,true], ['SOLID_YELLOW',false,false],
+      ['DASHED_WHITE',true,true], ['SOLID_WHITE',false,false],
+    ])
+    expect(rules.serialize().ruleSets).toEqual([])
+    rules.setLaneRestriction({ ...defaults[0], isBusOnly:false, allowedVehicleTypes:['CAR'], speedLimit:25 })
+    expect(input()[0].restriction).toMatchObject({ allowedVehicleTypes:['CAR'], speedLimit:25, isBusOnly:false })
+    expect(rules.serialize().ruleSets[0].laneRestrictions).toHaveLength(1)
+  })
+
+  it('T02 normalizes legacy bus flags and unrestricted lists, then resets and replays the override', () => {
+    const { rules } = seedNetwork()
+    const laneId = 's1:lane:1'
+    rules.setLaneRestriction({ ...makeRestriction(laneId), allowedVehicleTypes:[] })
+    expect(rules.laneRestrictions.get(laneId)?.allowedVehicleTypes).toHaveLength(5)
+    rules.setLaneRestriction({ ...makeRestriction(laneId), isBusOnly:true })
+    const reset = new SetLaneRestrictionCommand({ laneId, reset:true })
+    reset.execute()
+    expect(rules.laneRestrictions.size).toBe(0)
+    reset.undo()
+    expect(rules.laneRestrictions.get(laneId)).toMatchObject({ allowedVehicleTypes:['BUS'], isBusOnly:true })
+    reset.execute()
+    expect(rules.laneRestrictions.size).toBe(0)
+  })
+
+  it('T02 preserves ambiguous or missing crossing positions without assigning them to another arm', () => {
+    const { road, rules } = seedNetwork()
+    const sim = useSimulationStore()
+    const east: Crosswalk = { nodeId:'n1', id:'old', position:'EAST', isActive:true }
+    rules.addCrosswalk(east)
+    rules.addCrosswalk({ ...east, id:'missing', position:'NORTH' })
+    const input = () => rules.simulationInput(sim.odMatrix, sim.vehicleMix).rules.ruleSets.find(s => s.nodeId === 'n1')
+    expect(input()?.crosswalks).toEqual([east])
+    road.addNode(makeNode('n3',100,20))
+    road.addSegment({ ...makeSegment('s2','n1','n3'), centerLine:[{x:0,y:0},{x:100,y:20}] })
+    expect(input()).toMatchObject({ crosswalkEnabled:false, crosswalks:[] })
+    expect(rules.serialize().ruleSets[0].crosswalks).toHaveLength(2)
+  })
+
   it('G02 updates a shared summit atomically, validates both slopes and restores mesh and rules', async () => {
     const { road, rules } = seedNetwork()
     road.addNode(makeNode('n3', 150))

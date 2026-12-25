@@ -13,6 +13,8 @@ export interface MarkingSpec {
   /** 相对中心线的横向偏移，正值为左侧法向 */
   offset: number
   kind: MarkingKind
+  /** 正偏移侧边界由哪条车道覆盖。负侧外缘、隔离带另一侧独立保留。 */
+  laneIndex?: number
 }
 
 /** 标线宽度（米） */
@@ -36,23 +38,23 @@ export function buildMarkingSpecs(profile: CrossSectionProfile): MarkingSpec[] {
   const { start, end, medianIndex, medianWidth, centers } = laneLayout(profile)
   const specs: MarkingSpec[] = [
     { offset: start, kind: 'WHITE_SOLID' },
-    { offset: end, kind: 'WHITE_SOLID' },
+    { offset: end, kind: 'WHITE_SOLID', laneIndex: lanes.length - 1 },
   ]
 
   for (let i = 0; i < lanes.length - 1; i++) {
     const cursor = centers[i] + lanes[i].width / 2
     const directionChanges = lanes[i].direction !== lanes[i + 1].direction
     if (!directionChanges && i + 1 !== medianIndex) {
-      specs.push({ offset: cursor, kind: 'WHITE_DASHED' })
+      specs.push({ offset: cursor, kind: 'WHITE_DASHED', laneIndex: i })
       continue
     }
     if (i + 1 === medianIndex) {
-      specs.push({ offset: cursor, kind: 'YELLOW_SOLID' })
+      specs.push({ offset: cursor, kind: 'YELLOW_SOLID', laneIndex: i })
       specs.push({ offset: cursor + medianWidth, kind: 'YELLOW_SOLID' })
       continue
     }
-    specs.push({ offset: cursor - DOUBLE_LINE_GAP / 2, kind: 'YELLOW_SOLID' })
-    specs.push({ offset: cursor + DOUBLE_LINE_GAP / 2, kind: 'YELLOW_SOLID' })
+    specs.push({ offset: cursor - DOUBLE_LINE_GAP / 2, kind: 'YELLOW_SOLID', laneIndex: i })
+    specs.push({ offset: cursor + DOUBLE_LINE_GAP / 2, kind: 'YELLOW_SOLID', laneIndex: i })
   }
   return specs
 }
@@ -101,6 +103,7 @@ export function buildMarkingGeometries(
   elevation: RoadPath['elevation'] | number = 0,
   lift = 0,
   clipped?: RoadSection[],
+  overrides?: ReadonlySet<number>,
 ): { kind: MarkingKind; geometry: THREE.BufferGeometry }[] {
   if (centerLine.length < 2) return []
 
@@ -110,6 +113,7 @@ export function buildMarkingGeometries(
   let dashes: RoadSection[][] | undefined
   const buffersByKind = new Map<MarkingKind, RibbonBuffers>()
   for (const spec of buildMarkingSpecs(profile)) {
+    if (spec.laneIndex !== undefined && overrides?.has(spec.laneIndex)) continue
     const buffers = buffersByKind.get(spec.kind) ?? { positions: [], indices: [] }
     if (spec.kind === 'WHITE_DASHED') {
       dashes ??= splitDashes(sections)

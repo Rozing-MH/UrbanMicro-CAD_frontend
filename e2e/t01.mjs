@@ -1,35 +1,8 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { runProjectTest } from './project-browser.mjs'
-import { projectChecks, scene } from './project-checks.mjs'
+import { scene } from './project-checks.mjs'
+import { runRuleTest } from './rule-browser.mjs'
 
-const design = readFileSync(new URL('../../Backend/docs/开发设计文档/数据库设计文档.md',import.meta.url),'utf8')
-const seed = design.match(/-- 6\. 初始化数据([\s\S]*?)-- 建库脚本结束/)?.[1]
-assert.ok(seed && !/INSERT\s+INTO\s+sys_user/i.test(seed))
-
-async function register(page,base,name) {
-  await page.goto(base+'login')
-  await page.locator('.tab').last().click()
-  await page.locator('input[type=text]').fill(name)
-  await page.locator('input[type=email]').fill(name+'@example.invalid')
-  await page.locator('input[type=password]').fill(randomUUID())
-  await page.locator('.submit-btn').click()
-  await page.getByText('+ 新建项目').waitFor()
-}
-
-await runProjectTest(async (page, base, sql) => {
-  sql(seed)
-  const errors = []
-  page.on('pageerror', err => errors.push(err.message))
-  page.on('dialog', dialog => dialog.accept())
-  const {key, click, ready, save, current, history} = projectChecks(page)
-  page.setDefaultTimeout(9000)
-  await register(page,base,'t01_demo')
-  await page.getByText('+ 新建项目').click()
-  await page.getByPlaceholder('例：东城区改造方案').fill('T01 允许出口')
-  await page.getByRole('button', {name: '创建', exact: true}).click()
-  await ready(0)
+await runRuleTest('T01 允许出口', async (page, {key,click,ready,save,current,history}, errors) => {
   const read = () => page.evaluate(() => {
     const j = rules.movements.junctions.get('n1')
     return {

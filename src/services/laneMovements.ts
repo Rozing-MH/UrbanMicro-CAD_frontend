@@ -31,7 +31,7 @@ export function connectorNode(road: Pick<Network, 'lanes' | 'segments'>, link: L
   if (nodes.length === 1) return nodes[0]
 }
 
-function outward(segment: RoadSegment, nodeId: string) {
+export function outward(segment: RoadSegment, nodeId: string) {
   const points = segment.centerLine
   const start = segment.startNodeId === nodeId
   const p = points[start ? 0 : points.length - 1]

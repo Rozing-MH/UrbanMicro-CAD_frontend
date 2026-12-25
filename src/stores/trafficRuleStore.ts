@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { crosswalkArms } from '@/services/crosswalks'
+import { defaultRestriction } from '@/services/laneRestrictions'
 import { buildLaneMovements, connectorNode } from '@/services/laneMovements'
 import { storeEventBus } from '@/stores/storeEventBus'
 import type {
@@ -34,10 +36,31 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   const turnRestrictions = ref<Map<string, TurnRestriction>>(new Map())
   const crosswalks = ref<Map<string, Crosswalk>>(new Map())
   // 早期样例仅记录节点级开关，没有每个方位的人行横道。不要虚构方位或丢失该标记。
-  let legacyCrosswalks = new Set<string>()
+  const legacyCrosswalks = ref(new Set<string>())
+  const crossings = computed(() => {
+    const road = useRoadNetworkStore()
+    const byNode = new Map<string, Map<string, Crosswalk>>()
+    for (const cw of crosswalks.value.values()) {
+      const node = road.nodes.get(cw.nodeId)
+      if (!node || !cw.isActive) continue
+      const arm = crosswalkArms(node, road.segments).get(cw.position)
+      if (!arm) continue
+      const group = byNode.get(node.id) ?? new Map<string, Crosswalk>()
+      group.set(arm.id, cw)
+      byNode.set(node.id, group)
+    }
+    return byNode
+  })
+
+  function setLegacyCrosswalk(nodeId: string, enabled: boolean) {
+    if (enabled) legacyCrosswalks.value.add(nodeId)
+    else legacyCrosswalks.value.delete(nodeId)
+    ruleVersion.value++
+    emitRuleChanged('crosswalk', nodeId)
+  }
 
   function rememberCrosswalkFlags(sets: TrafficRuleSetData[]) {
-    legacyCrosswalks = new Set(sets.filter(set => set.crosswalkEnabled && !set.crosswalks?.length).map(set => set.nodeId))
+    legacyCrosswalks.value = new Set(sets.filter(set => set.crosswalkEnabled && !set.crosswalks?.length).map(set => set.nodeId))
   }
   const ruleVersion = ref(1)
   const movements = computed(() => buildLaneMovements(
@@ -71,14 +94,6 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     return _serializeLaneRestriction(restriction)
   }
 
-  function resolveLaneRuleNodeId(laneId: string): string | null {
-    const road = useRoadNetworkStore()
-    const lane = road.lanes.get(laneId)
-    if (!lane) return null
-    const segment = road.segments.get(lane.segmentId)
-    return segment?.startNodeId ?? null
-  }
-
   function connectorNodeId(connector: LaneConnector): string | null {
     const road = useRoadNetworkStore()
     const nodeId = connectorNode(road, connector)
@@ -98,7 +113,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     const road = useRoadNetworkStore()
     const nodeIds = new Set<string>()
     for (const node of road.nodes.values()) {
-      if (legacyCrosswalks.has(node.id) || node.controlMode === 'YIELD' || node.controlMode === 'ROUNDABOUT') {
+      if (legacyCrosswalks.value.has(node.id) || node.controlMode === 'YIELD' || node.controlMode === 'ROUNDABOUT') {
         nodeIds.add(node.id)
       }
     }
@@ -106,10 +121,6 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     for (const tr of turnRestrictions.value.values()) nodeIds.add(tr.nodeId)
     for (const crosswalk of crosswalks.value.values()) nodeIds.add(crosswalk.nodeId)
     for (const arrow of road.laneArrows.values()) nodeIds.add(arrow.nodeId)
-    for (const restriction of laneRestrictions.value.values()) {
-      const nodeId = resolveLaneRuleNodeId(restriction.laneId)
-      if (nodeId) nodeIds.add(nodeId)
-    }
     for (const connector of laneConnectors.value.values()) {
       const nodeId = connectorNodeId(connector)
       if (nodeId) nodeIds.add(nodeId)
@@ -204,23 +215,36 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   function serialize(
     odMatrix: ODMatrix = { pairs: [] },
     vehicleMix: VehicleMixConfig = DEFAULT_VEHICLE_MIX,
+    includeDefaults = false,
   ): RuleData {
     const road = useRoadNetworkStore()
     const nodeIds = collectNodeIds()
+    const byNode = new Map<string, LaneRestriction[]>()
+    const source = includeDefaults ? road.lanes.keys() : laneRestrictions.value.keys()
+    for (const laneId of source) {
+      const lane = road.lanes.get(laneId)
+      if (!lane) continue
+      const segment = road.getSegment(lane.segmentId)
+      if (!segment) continue
+      const rule = laneRestrictions.value.get(lane.id)
+      const id = segment.startNodeId
+      nodeIds.add(id)
+      const list = byNode.get(id) ?? []
+      list.push(rule ?? defaultRestriction(lane, segment.profile))
+      byNode.set(id, list)
+    }
 
     const ruleSets: TrafficRuleSetData[] = Array.from(nodeIds).map((nodeId) => {
       const nodeTrafficLights = Array.from(trafficLights.value.values()).filter((light) => light.nodeId === nodeId)
       const nodeCrosswalks = Array.from(crosswalks.value.values()).filter((crosswalk) => crosswalk.nodeId === nodeId)
-      const nodeLaneRestrictions = Array.from(laneRestrictions.value.values()).filter(
-        (restriction) => resolveLaneRuleNodeId(restriction.laneId) === nodeId,
-      )
+      const nodeLaneRestrictions = byNode.get(nodeId) ?? []
       const nodeConnectors = Array.from(laneConnectors.value.values()).filter(
         (connector) => connectorNodeId(connector) === nodeId,
       )
       return {
         nodeId,
         nodeControlMode: nodeTrafficLights.length > 0 ? 'TRAFFIC_LIGHT' : road.getNode(nodeId)?.controlMode ?? 'NONE',
-        crosswalkEnabled: nodeCrosswalks.length ? nodeCrosswalks.some(c => c.isActive) : legacyCrosswalks.has(nodeId),
+        crosswalkEnabled: nodeCrosswalks.length ? nodeCrosswalks.some(c => c.isActive) : legacyCrosswalks.value.has(nodeId),
         turnRestrictions: Array.from(turnRestrictions.value.values()).filter((tr) => tr.nodeId === nodeId),
         laneArrows: Array.from(road.laneArrows.values()).filter((arrow) => arrow.nodeId === nodeId),
         laneConnectors: nodeConnectors,
@@ -245,10 +269,15 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   // 项目保留原始配置，仿真只接收通过进出口、禁转与箭头检查的连接器。
   function simulationInput(od: ODMatrix, mix: VehicleMixConfig) {
     const topology = useRoadNetworkStore().serialize()
-    const rules = serialize(od, mix)
+    const rules = serialize(od, mix, true)
     const { arrows, allowed } = movements.value
     topology.laneArrows = arrows
     for (const set of rules.ruleSets) {
+      // 删除或移动路臂后保留工程中的方位记录，未能唯一定位的横道不参与仿真。
+      if (set.crosswalks?.length) {
+        set.crosswalks = [...(crossings.value.get(set.nodeId)?.values() ?? [])]
+        set.crosswalkEnabled = set.crosswalks.length > 0
+      }
       set.laneConnectors = set.laneConnectors.filter(c => allowed.has(c.id))
       set.laneArrows = arrows.filter(a => a.nodeId === set.nodeId)
     }
@@ -280,7 +309,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
       return
     }
 
-    legacyCrosswalks.clear()
+    legacyCrosswalks.value.clear()
     laneRestrictions.value = new Map(data.laneRestrictions.map((r) => [r.laneId, normalizeLaneRestriction(r)]))
     laneConnectors.value = new Map(data.laneConnectors.map((c) => [c.id, c]))
     trafficLights.value = new Map(data.trafficLights.map((l) => [l.id, normalizeTrafficLight(l)]))
@@ -332,7 +361,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   }
 
   function clear(): void {
-    legacyCrosswalks.clear()
+    legacyCrosswalks.value.clear()
     trafficLights.value.clear()
     laneRestrictions.value.clear()
     laneConnectors.value.clear()
@@ -349,7 +378,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     setLaneRestriction, removeLaneRestriction,
     addLaneConnector, removeLaneConnector,
     addTurnRestriction, removeTurnRestriction,
-    addCrosswalk, removeCrosswalk,
+    addCrosswalk, removeCrosswalk, crossings, legacyCrosswalks, setLegacyCrosswalk,
     selectLight, getConnectorsFrom,
     movements, simulationInput, serialize, deserialize, restoreRules, captureSegmentRules, restoreSegmentRules, clear,
   }

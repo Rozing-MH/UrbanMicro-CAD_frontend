@@ -1,3 +1,4 @@
+export { ClearLegacyCrosswalkCommand } from './ClearLegacyCrosswalkCommand'
 export { MoveNodeCommand, AdjustNodeCommand } from './adjustNodeCommand'
 export { HistoryStack, historyStack } from './HistoryStack'
 export {

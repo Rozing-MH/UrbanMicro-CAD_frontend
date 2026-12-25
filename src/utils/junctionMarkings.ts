@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { crosswalkDepth } from '@/services/crosswalks'
 import { laneLayout } from './roadProfiles'
 import type { JunctionLayout } from '@/services/junctionGeometry'
 import { cutAt, type RoadSection } from '@/services/roadElevation'
@@ -9,10 +10,12 @@ export function interval(sections: RoadSection[], from: number, to: number) {
 }
 
 /** 只给信控入口画停止线。以切口为零点，短段两端各自最多占用半段。 */
-export function stopLine(seg: RoadSegment, sections: RoadSection[], start: boolean) {
+export function stopLine(seg: RoadSegment, sections: RoadSection[], start: boolean, crossing = false) {
   const length = sections[sections.length-1].arc
-  if (length < 2) return
-  const slice = start ? interval(sections,.5,.9) : interval(sections,length-.9,length-.5)
+  const inset = crossing ? crosswalkDepth(length) : 0
+  if (length / 2 - inset < 1) return
+  const slice = start ? interval(sections, inset + .5, inset + .9)
+    : interval(sections, length - inset - .9, length - inset - .5)
   const { centers } = laneLayout(seg.profile)
   const positions: number[] = [], indices: number[] = []
   seg.profile.lanes.forEach((lane,i) => {

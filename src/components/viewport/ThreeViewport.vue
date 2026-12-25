@@ -194,8 +194,34 @@ const sceneRef = computed(() => renderer.state.value?.scene ?? null) as Ref<THRE
 const cameraRef = computed(() => renderer.state.value?.camera ?? null) as Ref<THREE.PerspectiveCamera | null>
 
 // Pass scene/camera refs to all dependant composables
-const roadRenderer = useRoadRenderer(sceneRef)
-const decalRenderer = useDecalRenderer(sceneRef, roadRenderer.segmentMeshes, roadRenderer.intersectionMeshes, roadRenderer.getSections)
+const markingOverrides = computed(() => {
+  const bySegment = new Map<string, Set<number>>()
+  for (const id of trafficRuleStore.laneRestrictions.keys()) {
+    const lane = roadStore.lanes.get(id)
+    if (!lane) continue
+    const indices = bySegment.get(lane.segmentId) ?? new Set<number>()
+    indices.add(lane.index)
+    bySegment.set(lane.segmentId, indices)
+  }
+  return bySegment
+})
+const roadRenderer = useRoadRenderer(sceneRef, id => markingOverrides.value.get(id),
+  (node, segment) => trafficRuleStore.crossings.get(node)?.has(segment) ?? false)
+watch(() => trafficRuleStore.crossings, (current, previous) => {
+  for (const id of new Set([...current.keys(), ...previous.keys()])) {
+    const node = roadStore.nodes.get(id)
+    if (node?.controlMode === 'TRAFFIC_LIGHT') roadRenderer.updateJunctionDetails(node, roadStore.segments)
+  }
+})
+watch(markingOverrides, (current, previous) => {
+  for (const id of new Set([...current.keys(), ...previous.keys()])) {
+    const before = previous.get(id), after = current.get(id)
+    if (before && after && before.size === after.size && [...before].every(i => after.has(i))) continue
+    const seg = roadStore.getSegment(id)
+    if (seg) roadRenderer.refreshMarkings(seg)
+  }
+})
+const decalRenderer = useDecalRenderer(sceneRef, roadRenderer.segmentMeshes, roadRenderer.getSections)
 const vehicleRenderer = useVehicleRenderer(sceneRef)
 // 仅在路网改变时重建断面和车道索引，仿真帧复用。
 const vehiclePaths = computed(() => {
