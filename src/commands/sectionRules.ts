@@ -35,11 +35,15 @@ export function planSectionRules(
     return replacements.get(id)?.id ?? id
   }
   const anchors = laneAnchors(target)
+  // 历史快照按不可变约定复用未涉及本段的规则，避免每刷一段都复制全网控制器和连接器。
+  const affected = (id: string) => replacements.has(id) || removed.has(id)
   const nextArrows = arrows.map(a => ({ ...a, laneId: migrate(a.laneId, '箭头') }))
   const nextRules: SegmentRules = {
     turnRestrictions: rules.turnRestrictions,
-    laneRestrictions: rules.laneRestrictions.map(r => ({ ...r, laneId: migrate(r.laneId, '车道限制') })),
+    laneRestrictions: rules.laneRestrictions.map(r =>
+      affected(r.laneId) ? { ...r, laneId: migrate(r.laneId, '车道限制') } : r),
     laneConnectors: rules.laneConnectors.map(c => {
+      if (!affected(c.fromLaneId) && !affected(c.toLaneId)) return c
       const from = replacements.get(c.fromLaneId)
       const to = replacements.get(c.toLaneId)
       return {
@@ -50,13 +54,17 @@ export function planSectionRules(
         toAnchor: to ? anchors[to.index] : c.toAnchor,
       }
     }),
-    trafficLights: rules.trafficLights.map(light => ({
-      ...light,
-      steps: light.steps.map(step => ({
-        ...step, greenLanes: step.greenLanes.map(id => migrate(id, '绿灯相位')),
-      })),
-      sensors: (light.sensors ?? []).map(s => ({ ...s, laneId: migrate(s.laneId, '传感器') })),
-    })),
+    trafficLights: rules.trafficLights.map(light => {
+      if (!light.steps.some(step => step.greenLanes.some(affected)) &&
+          !light.sensors?.some(s => affected(s.laneId))) return light
+      return {
+        ...light,
+        steps: light.steps.map(step => ({
+          ...step, greenLanes: step.greenLanes.map(id => migrate(id, '绿灯相位')),
+        })),
+        sensors: (light.sensors ?? []).map(s => ({ ...s, laneId: migrate(s.laneId, '传感器') })),
+      }
+    }),
   }
   if (conflicts.size) {
     const detail = [...conflicts].map(([lane, kinds]) =>

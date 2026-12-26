@@ -2151,7 +2151,6 @@ async function handleRoadUpgrade(event: MouseEvent, sessionId: HistorySessionId)
   }
 
   roadStore.selectSegment(segment.id)
-  syncRendererWithStore()
   editorStore.clearError()
 }
 
@@ -2508,9 +2507,9 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
   else if (editorStore.activeTool === 'MEASURE') await handleMeasure(event, sessionId)
 }
 
-function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadSegment>, preview = false): void {
+function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadSegment>, partial = false) {
   const layouts = roadRenderer.layouts
-  if (!preview) {
+  if (!partial) {
     layouts.clear()
     for (const id of roadRenderer.segmentMeshes.keys()) if (!segments.has(id)) roadRenderer.removeSegment(id)
     for (const id of roadRenderer.nodeMarkers.keys()) if (!nodes.has(id)) roadRenderer.removeNode(id)
@@ -2520,7 +2519,7 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
   }
   const adjacent = new Set<string>()
   for (const node of nodes.values()) {
-    if (preview) for (const id of node.connectedSegmentIds) adjacent.add(id)
+    if (partial) for (const id of node.connectedSegmentIds) adjacent.add(id)
     roadRenderer.addNode(node)
     layouts.delete(node.id)
     const layout = junctionLayout(node, segments)
@@ -2541,11 +2540,11 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
     }
   }
   for (const node of nodes.values()) roadRenderer.updateJunctionDetails(node,segments)
-  if (preview) {
+  if (partial) {
     for (const id of adjacent) roadRenderer.addSegment(segments.get(id)!,segments)
-  } else {
-    for (const seg of segments.values()) roadRenderer.addSegment(seg,segments)
+    return adjacent
   }
+  for (const seg of segments.values()) roadRenderer.addSegment(seg,segments)
 }
 
 function focusJunction({ nodeId }: { nodeId: string }) {
@@ -2574,11 +2573,37 @@ function fitTemplate(): void {
   cameraControls.updateCamera()
 }
 
-function syncRendererWithStore(): void {
-  renderNetwork(roadStore.nodes, roadStore.segments)
+// 同一轮有其他拓扑修改时仍走全网重建。桥墩避让依赖其他道路宽度，也保留全网路径。
+let pendingSection: { segmentId: string; version: number } | undefined
+function onSectionChanged({ segmentId }: { segmentId: string }): void {
+  pendingSection = { segmentId, version: roadStore.topologyVersion }
+}
+
+function syncRendererWithStore(sectionId?: string): void {
+  const { nodes, segments } = roadStore
+  const section = sectionId && segments.get(sectionId)
+  const start = section && nodes.get(section.startNodeId)
+  const end = section && nodes.get(section.endNodeId)
+  let changed: Set<string> | undefined
+  if (start && end && !Array.from(segments.values()).some(s => s.elevation?.mode === 'BRIDGE')) {
+    // 两端切口会改变相邻路面长度，包括其另一端的停止线位置。
+    const ends = new Map([[start.id, start], [end.id, end]])
+    changed = renderNetwork(ends, segments, true)
+    const neighbors = new Set<string>()
+    for (const node of ends.values()) for (const id of node.connectedSegmentIds) {
+      const seg = segments.get(id)!
+      neighbors.add(seg.startNodeId === node.id ? seg.endNodeId : seg.startNodeId)
+    }
+    for (const id of neighbors) {
+      const node = nodes.get(id)
+      if (!ends.has(id) && node?.controlMode === 'TRAFFIC_LIGHT') roadRenderer.updateJunctionDetails(node, segments)
+    }
+  } else {
+    renderNetwork(nodes, segments)
+  }
   syncEvaluation()
   updateTrafficLightRender()
-  decalRenderer.syncAllDecals()
+  decalRenderer.syncAllDecals(changed)
 }
 
 /**
@@ -2885,9 +2910,18 @@ function syncEvaluation() {
 watch([() => evaluationStore.evalMode, () => evaluationStore.segmentMetrics, () => evaluationStore.results], syncEvaluation)
 
 watch(
-  () => roadStore.topologyVersion,
-  () => {
-    syncRendererWithStore()
+  [() => roadStore.topologyVersion, () => trafficRuleStore.ruleVersion],
+  ([version, rules], [previous, previousRules]) => {
+    if (version === previous) {
+      decalRenderer.syncAllDecals()
+      updateLaneConnectorMeshes()
+      updateTrafficLightRender()
+      return
+    }
+    const section = pendingSection
+    pendingSection = undefined
+    const singleUpgrade = version === previous + 1 && rules === previousRules + 1 && section?.version === version
+    syncRendererWithStore(singleUpgrade ? section.segmentId : undefined)
     arrowPickerVisible.value = trPickerVisible.value = false
     if (editorStore.activeTool === 'LANE_CONNECTOR' || editorStore.activeTool === 'LANE_ARROW') {
       clearLaneConnectorState()
@@ -2938,17 +2972,7 @@ watch(
     updateLaneConnectorMeshes()
     if (editorStore.activeTool !== 'NODE_ADJUST') clearNodeAdjustState()
     updateLaneAnchorMeshes()
-    decalRenderer.syncAllDecals()
     updateNodeAdjustVisuals()
-  },
-)
-
-watch(
-  () => trafficRuleStore.ruleVersion,
-  () => {
-    decalRenderer.syncAllDecals()
-    updateLaneConnectorMeshes()
-    updateTrafficLightRender()
   },
 )
 
@@ -3054,6 +3078,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('blur', onPointerLeave)
+  storeEventBus.on('road-network:segment-upgraded', onSectionChanged)
   storeEventBus.on('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
   storeEventBus.on('scene:fit-template', fitTemplate)
   storeEventBus.on('scene:focus-junction', focusJunction)
@@ -3092,6 +3117,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
   window.removeEventListener('blur', onPointerLeave)
+  storeEventBus.off('road-network:segment-upgraded', onSectionChanged)
   storeEventBus.off('scene:mesh-rebuild-needed', onMeshRebuildNeeded)
   storeEventBus.off('scene:fit-template', fitTemplate)
   storeEventBus.off('scene:focus-junction', focusJunction)

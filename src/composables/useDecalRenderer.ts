@@ -79,7 +79,7 @@ export function useDecalRenderer(
 
   // ─── 工具：添加贴花 mesh ──────────────────────────────
 
-  function addDecal(key: string, geometry: THREE.BufferGeometry, material: THREE.MeshBasicMaterial): void {
+  function addDecal(key: string, segmentId: string, geometry: THREE.BufferGeometry, material: THREE.MeshBasicMaterial): void {
     const s = scene.value
     if (!s) return
 
@@ -88,6 +88,7 @@ export function useDecalRenderer(
 
     const mesh = new THREE.Mesh(geometry, material)
     mesh.name = key
+    mesh.userData.decalSegmentId = segmentId
     mesh.renderOrder = 1
     s.add(mesh)
     decalMeshes.set(key, mesh)
@@ -138,7 +139,7 @@ export function useDecalRenderer(
     const material = getOrCreateMaterial(matKey, texture)
 
     const key = `arrow:${nodeId}:${laneId}`
-    addDecal(key, geometry, material)
+    addDecal(key, segment.id, geometry, material)
   }
 
   // ─── renderCrosswalk ─────────────────────────────────
@@ -168,7 +169,7 @@ export function useDecalRenderer(
       geometry.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3))
       geometry.setAttribute('uv', new THREE.BufferAttribute(ribbon.uvs, 2))
       geometry.setIndex(new THREE.BufferAttribute(ribbon.indices, 1))
-      addDecal(`crosswalk:${nodeId}:${cw.position}`, geometry, material)
+      addDecal(`crosswalk:${nodeId}:${cw.position}`, id, geometry, material)
     }
   }
 
@@ -203,7 +204,7 @@ export function useDecalRenderer(
     geometry.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3))
     geometry.setAttribute('uv', new THREE.BufferAttribute(ribbon.uvs, 2))
     geometry.setIndex(new THREE.BufferAttribute(ribbon.indices, 1))
-    addDecal(key, geometry, material)
+    addDecal(key, segment.id, geometry, material)
   }
 
   // ─── clearDecals ─────────────────────────────────────
@@ -222,27 +223,32 @@ export function useDecalRenderer(
 
   // ─── syncAllDecals ───────────────────────────────────
 
-  function syncAllDecals(): void {
+  function syncAllDecals(changed?: ReadonlySet<string>): void {
     const ruleStore = useTrafficRuleStore()
+    const road = useRoadNetworkStore()
+    const needsLane = (id: string) => !changed || changed.has(road.lanes.get(id)?.segmentId ?? '')
 
-    // 清空全部旧贴花
-    clearAllDecals()
+    // 断面替换后旧车道可能不再存在，按绘制时的路段归属清理。
+    for (const [key, mesh] of decalMeshes) {
+      if (!changed || changed.has(mesh.userData.decalSegmentId)) removeDecal(key)
+    }
 
     // 渲染所有车道箭头
     for (const arrow of ruleStore.movements.arrows) {
-      if (arrow.allowedDirections.length > 0) {
+      if (arrow.allowedDirections.length > 0 && needsLane(arrow.laneId)) {
         renderArrow(arrow.laneId, arrow.nodeId, arrow.allowedDirections)
       }
     }
 
     // 渲染所有人行横道（按节点分组）
-    for (const nodeId of ruleStore.crossings.keys()) {
+    for (const [nodeId, arms] of ruleStore.crossings) {
+      if (changed && ![...arms.keys()].some(id => changed.has(id))) continue
       renderCrosswalk(nodeId)
     }
 
     // 渲染所有车道标线
     for (const restriction of ruleStore.laneRestrictions.values()) {
-      if (restriction.markingType !== 'NONE') {
+      if (restriction.markingType !== 'NONE' && needsLane(restriction.laneId)) {
         renderMarking(restriction.laneId, restriction.markingType)
       }
     }

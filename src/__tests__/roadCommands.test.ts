@@ -323,6 +323,30 @@ describe('road commands', () => {
   })
 
   describe('UpgradeSegmentCommand', () => {
+    it('Q01 shares unrelated rules across upgrades and undo without changing the old snapshot', async () => {
+      const { road, rules } = seedNetwork(DEFAULT_PROFILE)
+      road.addNode(makeNode('n3', 200))
+      road.addSegment({ ...makeSegment('s2', 'n2', 'n3'), centerLine: [{x:100,y:0}, {x:200,y:0}] })
+      const lane = 's2:lane:1'
+      rules.setLaneRestriction(makeRestriction(lane, 35))
+      rules.addLaneConnector(makeConnector('turn', lane, 's2:lane:0'))
+      rules.addTrafficLight({
+        id: 'signal', nodeId: 'n2', strategy: 'FIXED', currentStepIndex: 0, timeInCurrentStep: 0,
+        sensors: [], steps: [{ id: 'go', greenLanes: [lane], minGreenTime: 10, maxGreenTime: 10,
+          yellowTime: 2, allRedTime: 1, sensorBindings: [] }],
+      })
+      const before = rules.captureSegmentRules()
+      const snapshot = JSON.stringify(before)
+      const stack = new HistoryStack()
+      const session = stack.startSession()
+      await stack.execute(new UpgradeSegmentCommand('s1', BUILT_IN_PROFILES[1]), session)
+      expect(rules.laneRestrictions.get(lane)).toBe(before.laneRestrictions[0])
+      expect(rules.laneConnectors.get('turn')).toBe(before.laneConnectors[0])
+      expect(rules.trafficLights.get('signal')).toBe(before.trafficLights[0])
+      await stack.undo(session)
+      expect(JSON.stringify(rules.captureSegmentRules())).toBe(snapshot)
+    })
+
     it('D33 restores lane and arrow order across upgrade, downgrade and replay', async () => {
       const { road } = seedNetwork(DEFAULT_PROFILE)
       road.addNode(makeNode('n3', 200))
