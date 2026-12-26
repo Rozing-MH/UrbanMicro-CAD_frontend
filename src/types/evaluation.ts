@@ -23,13 +23,11 @@ export function delayToLOS(delay: number): LOSGrade {
   return 'F'
 }
 
-export type HeatmapMode = 'OFF' | 'VOLUME' | 'SPEED' | 'CONGESTION' | 'LOS'
+export type HeatmapMode = 'NONE' | 'VOLUME' | 'SPEED' | 'CONGESTION' | 'DELAY' | 'LOS'
 
-export interface HeatmapConfig {
-  mode: HeatmapMode
-  minValue: number
-  maxValue: number
-  colorStops: { value: number; color: [number, number, number] }[]
+export const LOS_COLORS: Record<LOSGrade, string> = {
+  A: '#2ecc71', B: '#58c177', C: '#f1c40f',
+  D: '#e67e22', E: '#e74c3c', F: '#c0392b',
 }
 
 export interface SegmentMetric {
@@ -37,6 +35,8 @@ export interface SegmentMetric {
   avgSpeed: number | null
   density: number
   volume: number
+  volumeCapacity: number
+  peakLaneRatio: number
   delay: number | null
   los: LOSGrade | null
   updatedAt: number
@@ -51,27 +51,6 @@ export interface EvaluationResult {
   queueLength: number
   approachDelays: { fromSegmentId: string; delay: number }[]
   updatedAt: number
-}
-
-export const DEFAULT_HEATMAP_STOPS = [
-  { value: 0.0, color: [0.0, 0.8, 0.0] as [number, number, number] },
-  { value: 0.5, color: [1.0, 1.0, 0.0] as [number, number, number] },
-  { value: 1.0, color: [1.0, 0.0, 0.0] as [number, number, number] },
-]
-
-export interface FlightLine {
-  vehicleId: string
-  vehicleType: string
-  polyline: { x: number; y: number; z: number }[]
-  color: [number, number, number]
-  alpha: number
-}
-
-export interface FlightLineFilter {
-  selectedSegmentId: string | null
-  selectedNodeId: string | null
-  vehicleTypeFilter: string[]
-  enabled: boolean
 }
 
 export interface ReportExportRequest {

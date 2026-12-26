@@ -27,6 +27,7 @@ import {
   emptyWindow,
 } from '@/types/simulation'
 
+import { flightSampler, guidance } from '@/services/flightLineService'
 import { SignalClock } from '@/services/simulationSignals'
 import { trackHeading, type GuideTracker } from '@/services/connectorGuide'
 import { buildRoutes } from '@/services/simulationRoutes'
@@ -34,6 +35,8 @@ import { SimulationMetrics } from '@/services/simulationMetrics'
 import { TrafficStep } from '@/services/simulationMotion'
 
 let routes: ReturnType<typeof buildRoutes>
+let flights: ReturnType<typeof flightSampler>
+let lastFlights: SimulationFrame['flights'] = []
 
 // ============================================================
 // Simulation Context
@@ -93,6 +96,7 @@ const VEHICLE_TYPES: VehicleType[] = ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM']
 
 function buildIndices(topology: TopologyData, rules: RuleData): void {
   routes = buildRoutes(topology, rules)
+  flights = flightSampler(topology, routes)
   ctx.signalStates.clear()
   for (const set of rules.ruleSets) {
     const light = set.trafficLight
@@ -144,6 +148,8 @@ function addVehicle(traffic: TrafficStep, type: VehicleType, plannedRoute: Route
     targetLaneId: null, laneChangeState: 'NONE', laneChangeProgress: 0,
     currentRouteIndex: 0, totalDistanceTraveled: 0, spawnTime: ctx.time,
   }
+  const lane = routes.lanes.get(currentLaneId)!
+  flights.record(car, guidance(routes, lane, progress*lane.length, undefined, plannedRoute[1]?.laneId)?.pose)
   ctx.vehicles.set(id, car)
   traffic.add(car)
 }
@@ -199,20 +205,13 @@ function guidePose(car: SimVehicle, dt: number) {
   const lane = routes.lanes.get(car.currentLaneId)!
   const arc = car.progress*lane.length
   const next = car.plannedRoute[car.currentRouteIndex+1]?.laneId
-  let id: string | undefined, fraction = 0
-  if (arc<lane.startCut && car.enteringConnector) {
-    id = car.enteringConnector
-    fraction = .5 + .5*arc/lane.startCut
-  } else if (next && lane.endCut>0 && arc>=lane.length-lane.endCut) {
-    id = lane.exits.get(next)?.id
-    fraction = .5*(1-(lane.length-arc)/lane.endCut)
-  }
-  const guide = id && routes.guides.get(id)
-  if (!id || !guide) {
+  const guide = guidance(routes,lane,arc,car.enteringConnector,next)
+  flights.record(car, guide?.pose)
+  if (!guide) {
     ctx.trackers.delete(car.id)
     return
   }
-  const pose = guide.sample(fraction)
+  const { id, pose } = guide
   const tracker = trackHeading(ctx.trackers.get(car.id),id,pose.heading,dt)
   ctx.trackers.set(car.id,tracker)
   return {...pose,heading:tracker.heading}
@@ -232,6 +231,7 @@ function stepVehicles(traffic: TrafficStep, dt: number): void {
       ctx.vehicles.set(id, moved)
     } else {
       ctx.vehicles.delete(id)
+      flights.remove(id)
       ctx.trackers.delete(id)
       ctx.completedVehicles++
     }
@@ -353,6 +353,8 @@ const simApi = {
     ctx.running = false
     ctx.time = 0
     ctx.vehicles.clear()
+    flights?.reset()
+    lastFlights = []
     ctx.random = demandRandom(ctx.seed)
     ctx.totalVehicles = 0
     ctx.unserved = {}
@@ -378,10 +380,12 @@ const simApi = {
           for (const vehicle of ctx.vehicles.values()) guidePose(vehicle, dt)
         }
       }
+      lastFlights = Array.from(ctx.vehicles.values(), flights.publish)
     }
 
     const count = ctx.vehicles.size
     return {
+      flights: lastFlights,
       signals: Array.from(ctx.signalStates.values(),clock => clock.snapshot()),
       time: ctx.time,
       vehicleCount: count,

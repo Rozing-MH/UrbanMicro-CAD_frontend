@@ -1,8 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { LOSGrade, EvaluationResult, HeatmapConfig, SegmentMetric, FlightLine, FlightLineFilter } from '@/types/evaluation'
-import { DEFAULT_HEATMAP_STOPS, delayToLOS } from '@/types/evaluation'
-import type { LaneMetricSnapshot } from '@/types/simulation'
+import { delayToLOS, type LOSGrade, type EvaluationResult, type HeatmapMode, type SegmentMetric } from '@/types/evaluation'
+import type { LaneMetricSnapshot, VehicleType } from '@/types/simulation'
 import { computeEvaluation, type BridgeContext } from '@/services/evaluationBridge'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { exportAllCsv } from '@/services/csvExport'
@@ -11,31 +10,18 @@ import { exportAllCsv } from '@/services/csvExport'
 // they only create the store instance when invoked.
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 
-export type EvalMode = 'NONE' | 'LOS' | 'SPEED' | 'DENSITY' | 'DELAY'
-
 export const useEvaluationStore = defineStore('evaluation', () => {
-  const evalMode = ref<EvalMode>('NONE')
+  const evalMode = ref<HeatmapMode>('NONE')
   const results = ref<Map<string, EvaluationResult>>(new Map())
   const segmentMetrics = ref<Map<string, SegmentMetric>>(new Map())
   /** Raw per-lane metrics from simulation (laneId → LaneMetricSnapshot) */
   const laneMetricsMap = ref<Map<string, LaneMetricSnapshot>>(new Map())
-  const heatmapConfig = ref<HeatmapConfig>({
-    mode: 'OFF',
-    colorStops: DEFAULT_HEATMAP_STOPS,
-    minValue: 0,
-    maxValue: 80,
-  })
   const reportId = ref<string | null>(null)
   const isComputing = ref(false)
 
   // ---- Flight line state ----
   const flightLineVisible = ref(false)
-  const flightLineFilter = ref<FlightLineFilter>({
-    selectedSegmentId: null,
-    selectedNodeId: null,
-    vehicleTypeFilter: [],
-    enabled: false,
-  })
+  const flightType = ref<VehicleType | ''>('')
 
   const networkLOS = computed<LOSGrade | null>(() => {
     if (results.value.size === 0) return null
@@ -60,7 +46,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     return worst
   })
 
-  function setEvalMode(mode: EvalMode): void {
+  function setEvalMode(mode: HeatmapMode): void {
     evalMode.value = mode
   }
 
@@ -76,10 +62,6 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     for (const { id, metric } of metrics) {
       segmentMetrics.value.set(id, metric)
     }
-  }
-
-  function setHeatmapConfig(config: Partial<HeatmapConfig>): void {
-    heatmapConfig.value = { ...heatmapConfig.value, ...config }
   }
 
   function setReportId(id: string | null): void {
@@ -106,6 +88,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     laneMetricsMap.value = new Map()
     evalMode.value = 'NONE'
     flightLineVisible.value = false
+    flightType.value = ''
     reportId.value = null
     isComputing.value = false
   }
@@ -114,8 +97,13 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     flightLineVisible.value = !flightLineVisible.value
   }
 
-  function setFlightLineFilter(patch: Partial<FlightLineFilter>): void {
-    flightLineFilter.value = { ...flightLineFilter.value, ...patch }
+  function setFlightType(type: VehicleType | ''): void {
+    flightType.value = type
+  }
+
+  // 视口专用流容比不改变现有报表请求。
+  function reportMetrics() {
+    return Object.fromEntries(Array.from(segmentMetrics.value, ([id, { volumeCapacity, peakLaneRatio, ...metric }]) => [id, metric]))
   }
 
   /**
@@ -149,7 +137,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     try {
       const { reportApi } = await import('@/api/reportApi')
       const summary = await reportApi.generate(projectId, {
-        segmentMetrics: Object.fromEntries(segmentMetrics.value),
+        segmentMetrics: reportMetrics(),
         intersectionResults: Object.fromEntries(results.value),
       })
       reportId.value = summary.id
@@ -170,7 +158,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     try {
       const { reportApi } = await import('@/api/reportApi')
       return await reportApi.exportReport(projectId, 'PDF', {
-        segmentMetrics: Object.fromEntries(segmentMetrics.value),
+        segmentMetrics: reportMetrics(),
         intersectionResults: Object.fromEntries(results.value),
       })
     } catch {
@@ -179,12 +167,12 @@ export const useEvaluationStore = defineStore('evaluation', () => {
   }
 
   return {
-    evalMode, results, segmentMetrics, laneMetricsMap, heatmapConfig, reportId, isComputing,
-    flightLineVisible, flightLineFilter,
+    evalMode, results, segmentMetrics, laneMetricsMap, reportId, isComputing,
+    flightLineVisible, flightType,
     networkLOS, worstIntersectionId,
     setEvalMode, setResult, setSegmentMetric, bulkSetMetrics,
-    setHeatmapConfig, setReportId, setComputing, clear,
-    toggleFlightLines, setFlightLineFilter,
+    setReportId, setComputing, clear,
+    toggleFlightLines, setFlightType,
     updateFromSimulation, exportCSV, generateReport, exportPDF,
   }
 })

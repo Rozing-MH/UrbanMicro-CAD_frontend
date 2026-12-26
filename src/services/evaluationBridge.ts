@@ -23,6 +23,7 @@ export function aggregateLaneToSegment(
 ): EvaluationBridgeResult['segmentMetrics'] {
   const segments = indexLanes(lanes)
   const groups = new Map<string, {
+    lanes: number; ratioSum: number; peak: number
     seconds: number; distance: number; density: number; volume: number; loss: number; count: number
   }>()
   for (const lane of laneMetrics) {
@@ -30,9 +31,13 @@ export function aggregateLaneToSegment(
     if (!id) continue
     let group = groups.get(id)
     if (!group) {
-      group = { seconds: 0, distance: 0, density: 0, volume: 0, loss: 0, count: 0 }
+      group = { lanes: 0, ratioSum: 0, peak: 0, seconds: 0, distance: 0, density: 0, volume: 0, loss: 0, count: 0 }
       groups.set(id, group)
     }
+    // 每条物理车道容量相同，BOTH 只有一行。保留零流量车道和超饱和值。
+    group.lanes++
+    group.ratioSum += lane.congestionRatio
+    group.peak = Math.max(group.peak, lane.congestionRatio)
     group.seconds += lane.vehicleSeconds
     group.distance += (lane.avgSpeed ?? 0) * lane.vehicleSeconds
     group.density += lane.density
@@ -50,6 +55,8 @@ export function aggregateLaneToSegment(
       avgSpeed: g.seconds ? g.distance/g.seconds : null,
       density: g.density,
       volume: g.volume,
+      volumeCapacity: g.ratioSum/g.lanes,
+      peakLaneRatio: g.peak,
       delay,
       los: delay === null ? null : delayToLOS(delay),
       updatedAt: Date.now(),

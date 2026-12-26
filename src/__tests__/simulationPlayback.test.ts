@@ -21,7 +21,7 @@ beforeEach(() => {
   let ticks = 0
   worker.tick.mockImplementation(async (dt, steps) => {
     ticks += steps
-    return { time: ticks * dt, vehicleCount: 0, stats: useSimulationStore().stats, laneMetrics: [], signals: [] }
+    return { time: ticks * dt, vehicleCount: 0, stats: useSimulationStore().stats, laneMetrics: [], signals: [], flights: [] }
   })
 })
 afterEach(() => vi.restoreAllMocks())

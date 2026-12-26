@@ -32,22 +32,25 @@
       </div>
 
       <div class="view-switch">
-        <button class="view-btn" :class="{ active: evalStore.evalMode === 'DENSITY' }" title="流量热力图" @click="setEvalDensity">
-          <BarChart3Icon :size="13" /> 流量
+        <button class="view-btn" :class="{ active: evalStore.evalMode === 'VOLUME' }" title="流量热力图" @click="showHeatmap('VOLUME')">
+          <BarChart3Icon :size="13" /> 流量/容量
         </button>
-        <button class="view-btn" :class="{ active: evalStore.evalMode === 'SPEED' }" title="速度热力图" @click="setEvalSpeed">
+        <button class="view-btn" :class="{ active: evalStore.evalMode === 'SPEED' }" title="速度热力图" @click="showHeatmap('SPEED')">
           <GaugeIcon :size="13" /> 速度
         </button>
-        <button class="view-btn" :class="{ active: evalStore.evalMode === 'DELAY' }" title="延误热力图" @click="setEvalDelay">
+        <button class="view-btn" :class="{ active: evalStore.evalMode === 'CONGESTION' }" title="拥堵热力图" @click="showHeatmap('CONGESTION')">
+          <UsersIcon :size="13" /> 拥堵
+        </button>
+        <button class="view-btn" :class="{ active: evalStore.evalMode === 'DELAY' }" title="延误热力图" @click="showHeatmap('DELAY')">
           <ClockIcon :size="13" /> 延误
         </button>
-        <button class="view-btn" :class="{ active: evalStore.evalMode === 'LOS' }" title="服务水平评级" @click="setEvalLOS">
+        <button class="view-btn" :class="{ active: evalStore.evalMode === 'LOS' }" title="服务水平评级" @click="showHeatmap('LOS')">
           <SignalIcon :size="13" /> LOS
         </button>
-        <button class="view-btn" :class="{ active: evalStore.flightLineVisible }" title="OD 轨迹飞线" @click="evalStore.toggleFlightLines()">
+        <button class="view-btn" :class="{ active: evalStore.flightLineVisible }" title="OD 轨迹飞线" @click="toggleFlights">
           <NavigationIcon :size="13" /> OD 轨迹
         </button>
-        <button class="view-btn" :class="{ active: evalStore.evalMode === 'NONE' }" title="隐藏评估视图" @click="setHiddenView">
+        <button class="view-btn" :class="{ active: evalStore.evalMode === 'NONE' && !evalStore.flightLineVisible }" title="隐藏评估视图" @click="setHiddenView">
           <EyeOffIcon :size="13" /> 隐藏
         </button>
       </div>
@@ -138,6 +141,7 @@
 </template>
 
 <script setup lang="ts">
+import type { HeatmapMode } from '@/types/evaluation'
 import { computed } from 'vue'
 import { departureReasons, METRIC_WINDOW_SECONDS } from '@/types/simulation'
 import {
@@ -239,34 +243,20 @@ function onSpeedChange(ev: Event): void {
   sim.setTimeScale(v)
 }
 
-function setEvalDensity(): void {
+function showHeatmap(mode: HeatmapMode): void {
   editor.setViewMode('TRAFFIC_VOLUME')
-  evalStore.setEvalMode('DENSITY')
-  evalStore.setHeatmapConfig({ mode: 'VOLUME' })
+  evalStore.setEvalMode(mode)
 }
 
-function setEvalSpeed(): void {
-  editor.setViewMode('TRAFFIC_VOLUME')
-  evalStore.setEvalMode('SPEED')
-  evalStore.setHeatmapConfig({ mode: 'SPEED' })
-}
-
-function setEvalDelay(): void {
-  editor.setViewMode('TRAFFIC_VOLUME')
-  evalStore.setEvalMode('DELAY')
-  evalStore.setHeatmapConfig({ mode: 'CONGESTION' })
-}
-
-function setEvalLOS(): void {
-  editor.setViewMode('TRAFFIC_VOLUME')
-  evalStore.setEvalMode('LOS')
-  evalStore.setHeatmapConfig({ mode: 'LOS' })
+function toggleFlights(): void {
+  evalStore.toggleFlightLines()
+  if (evalStore.flightLineVisible && editor.activeTool !== 'SELECT') editor.setActiveTool('SELECT')
 }
 
 function setHiddenView(): void {
   editor.setViewMode('EDIT')
   evalStore.setEvalMode('NONE')
-  evalStore.setHeatmapConfig({ mode: 'OFF' })
+  if (evalStore.flightLineVisible) evalStore.toggleFlightLines()
 }
 </script>
 
@@ -281,7 +271,7 @@ function setHiddenView(): void {
 .bottom-timeline.collapsed .timeline-track { display: none; }
 .timeline-header {
   display: flex; align-items: center; gap: 14px;
-  padding: 6px 14px; height: 36px;
+  padding: 6px 14px; height: 36px; white-space: nowrap; overflow-x: auto;
   background: #181b21; border-bottom: 1px solid #14171c;
 }
 .collapse-btn {

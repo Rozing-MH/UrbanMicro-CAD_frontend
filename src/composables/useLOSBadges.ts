@@ -9,13 +9,7 @@
  */
 import * as THREE from 'three'
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import type { LOSGrade } from '@/types/evaluation'
-
-/** LOS 等级对应的背景色 */
-const LOS_COLORS: Record<LOSGrade, string> = {
-  A: '#2ecc71', B: '#58c177', C: '#f1c40f',
-  D: '#e67e22', E: '#e74c3c', F: '#c0392b',
-}
+import { LOS_COLORS, type LOSGrade } from '@/types/evaluation'
 
 /** LOS 等级对应的文字色 */
 const LOS_TEXT_COLORS: Record<LOSGrade, string> = {
@@ -31,7 +25,7 @@ export function useLOSBadges(scene: THREE.Scene) {
     el.textContent = grade
     el.style.cssText = `
       width:28px;height:28px;border-radius:50%;
-      display:flex;align-items:center;justify-content:center;
+      box-sizing:border-box;text-align:center;line-height:24px;
       font-family:ui-monospace,Menlo,Consolas,monospace;
       font-size:14px;font-weight:700;
       background:${LOS_COLORS[grade]};color:${LOS_TEXT_COLORS[grade]};

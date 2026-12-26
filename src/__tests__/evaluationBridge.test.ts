@@ -71,6 +71,16 @@ describe('aggregateLaneToSegment', () => {
     expect(result[0].metric.delay).toBeCloseTo(4.67, 1)
   })
 
+  it('counts each physical lane once and retains a saturated lane alongside an idle lane', () => {
+    const lanes = [makeLane('a','road','BOTH'), makeLane('b','road')]
+    const samples = [
+      { ...makeLaneMetric('a',0,10,0,1440), pcuPerHour:2160, congestionRatio:1.2 },
+      { ...makeLaneMetric('b',0,0,0,0), congestionRatio:0 },
+    ]
+    const [{ metric }] = aggregateLaneToSegment(samples, lanes)
+    expect(metric).toMatchObject({ volume:1440, volumeCapacity:.6, peakLaneRatio:1.2 })
+  })
+
   it('sums volume across lanes', () => {
     const lane0 = makeLane('seg1:lane:0', 'seg1')
     const lane1 = makeLane('seg1:lane:1', 'seg1')

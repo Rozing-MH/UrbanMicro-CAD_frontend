@@ -43,6 +43,11 @@ async function sample(page,{topology,rules},x,speed,steps,shared=false) {
       const f = await worker.tick(.1)
       const data = f.vehicleData ?? view
       const get = key => data[slot[key]]
+      if (get('guided')) {
+        const head = f.flights[0].samples.at(-1)
+        if (Math.hypot(head.x-get('headX'),head.y-get('headY'),head.z-get('headZ'))>1e-5)
+          throw Error('E02 flight deviates from connector pose at '+f.time)
+      }
       frames.push({lane:get('laneIndex'),x:get('progress')*100,v:get('speed'),offset:get('lateralOffset'),
         pose:get('guided') ? ['headX','headY','headZ','heading','pitch'].map(get) : null,
         signal:f.signals?.[0],count:f.vehicleCount,blocked:f.stats.unserved.NO_ROUTE})

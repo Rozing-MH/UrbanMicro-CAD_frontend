@@ -7,7 +7,7 @@ import { MAX_VEHICLES, VEHICLE_BUFFER_OFFSETS, VEHICLE_BUFFER_STRIDE, VEHICLE_SP
 
 const VEHICLE_TYPES = ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM'] as const
 
-const VEHICLE_COLORS: Record<string, number> = {
+export const VEHICLE_COLORS: Record<string, number> = {
   CAR: 0x4fc3f7,
   BUS: 0xffd54f,
   TRUCK: 0xa5d6a7,

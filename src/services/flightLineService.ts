@@ -1,144 +1,129 @@
-/**
- * 飞线数据服务 — 对齐设计文档 §4.6 FlightLineData。
- * 从 SimulationStore 的车辆数据 + RoadNetworkStore 的几何数据
- * 生成 FlightLine[] 供 FlightLineRenderer 渲染。
- */
-import type { FlightLine } from '@/types/evaluation'
-import type { SimVehicle } from '@/types/simulation'
+import type { TopologyData } from '@/types/road-network'
+import type { FlightPlan, FlightPoint, FlightUpdate, SimVehicle, VehicleType } from '@/types/simulation'
+import { laneLayout } from '@/utils/roadProfiles'
+import { cutAt, roadSections } from './roadElevation'
+import type { buildRoutes, DirectedLane } from './simulationRoutes'
 
-interface LaneGeo {
-  id: string
-  segmentId: string
-  startNodeId: string
-  endNodeId: string
+type Routes = ReturnType<typeof buildRoutes>
+
+/** Worker 和导航预览共用同一个连接器分段，前后半段在节点处衔接。 */
+export function guidance(routes: Routes, lane: DirectedLane, arc: number, entry?: string, next?: string) {
+  let id: string | undefined, fraction = 0
+  if (arc < lane.startCut && entry) {
+    id = entry
+    fraction = .5 + .5*arc/lane.startCut
+  } else if (next && lane.endCut > 0 && arc >= lane.length-lane.endCut) {
+    id = lane.exits.get(next)?.id
+    fraction = .5*(1-(lane.length-arc)/lane.endCut)
+  }
+  const guide = id && routes.guides.get(id)
+  if (id && guide) return { id, pose: guide.sample(fraction) }
 }
 
-interface SegmentGeo {
-  id: string
-  startNodeId: string
-  endNodeId: string
-  centerLine: { x: number; y: number }[]
-  startElevation: number
-  endElevation: number
-}
+export function flightSampler(topology: TopologyData, routes: Routes) {
+  const roads = new Map(topology.segments.map(s => [s.id, {
+    sections: roadSections(s.centerLine, s.elevation ?? { startZ: 0, endZ: 0 }),
+    offsets: laneLayout(s.profile).centers,
+  }]))
+  const pending = new Map<string, FlightUpdate['samples']>()
+  const published = new Map<string, { lane: string; route: SimVehicle['plannedRoute']; index: number }>()
 
-interface NodeGeo {
-  id: string
-  position: { x: number; y: number }
-  elevation: number
-}
-
-/**
- * 计算车道上 progress 对应的 3D 世界坐标。
- * 使用路段中心线线性插值 + 高程插值。
- */
-function interpolateOnSegment(
-  segment: SegmentGeo,
-  progress: number,
-): { x: number; y: number; z: number } {
-  const pts = segment.centerLine
-  if (pts.length === 0) return { x: 0, y: 0, z: 0 }
-  if (pts.length === 1) {
-    const z = segment.startElevation + progress * (segment.endElevation - segment.startElevation)
-    return { x: pts[0].x, y: z, z: pts[0].y }
+  function roadPoint(lane: DirectedLane, progress: number, lateral: number) {
+    const physical = topology.lanes[lane.bufferIndex]
+    const { sections, offsets } = roads.get(physical.segmentId)!
+    const s = cutAt(sections, (lane.reverse ? 1-progress : progress)*sections[sections.length-1].arc)
+    const d = (offsets[physical.index] ?? 0) + (lane.reverse ? -lateral : lateral)
+    return { x: s.x + d*s.nx, y: s.y + d*s.ny, z: s.z }
   }
 
-  const totalSegs = pts.length - 1
-  const t = Math.max(0, Math.min(1, progress))
-  const segFloat = t * totalSegs
-  const idx = Math.min(Math.floor(segFloat), totalSegs - 1)
-  const frac = segFloat - idx
-
-  const p0 = pts[idx]
-  const p1 = pts[idx + 1]
-  const z = segment.startElevation + t * (segment.endElevation - segment.startElevation)
-
-  return {
-    x: p0.x + frac * (p1.x - p0.x),
-    y: z,
-    z: p0.y + frac * (p1.y - p0.y),
+  function record(car: SimVehicle, pose?: FlightPoint) {
+    const lane = routes.lanes.get(car.currentLaneId)!
+    const { x, y, z } = pose ?? roadPoint(lane,car.progress,car.lateralOffset)
+    const samples = pending.get(car.id) ?? []
+    samples.push({ x, y, z, segmentId: topology.lanes[lane.bufferIndex].segmentId })
+    pending.set(car.id, samples)
   }
-}
 
-/**
- * 构建飞线数据：从仿真车辆数据生成 FlightLine[]。
- * 每辆车生成一条飞线，包含当前位置 + 计划路径。
- *
- * @param vehicles 当前所有仿真车辆
- * @param lanes 车道几何索引
- * @param segments 路段几何索引
- * @param selectedSegmentId 选中的路段（null=不过滤）
- * @param selectedNodeId 选中的节点（null=不过滤）
- */
-export function buildFlightLines(
-  vehicles: Map<string, SimVehicle>,
-  lanes: Map<string, LaneGeo>,
-  segments: Map<string, SegmentGeo>,
-  selectedSegmentId: string | null,
-  selectedNodeId: string | null,
-): FlightLine[] {
-  const lines: FlightLine[] = []
-  const hasFilter = selectedSegmentId !== null || selectedNodeId !== null
-
-  for (const veh of vehicles.values()) {
-    // If a segment/node filter is active, only include vehicles on related lanes
-    if (hasFilter) {
-      const lane = lanes.get(veh.currentLaneId)
-      if (!lane) continue
-      const seg = segments.get(lane.segmentId)
-      if (!seg) continue
-
-      const matchesSegment = selectedSegmentId !== null && lane.segmentId === selectedSegmentId
-      const matchesNode = selectedNodeId !== null &&
-        (seg.startNodeId === selectedNodeId || seg.endNodeId === selectedNodeId)
-
-      if (!matchesSegment && !matchesNode) continue
+  function plan(car: SimVehicle): FlightPlan {
+    const segments: string[] = [], points: FlightPlan['points'] = []
+    let entry = car.enteringConnector
+    for (let i = car.currentRouteIndex; i < car.plannedRoute.length; i++) {
+      const current = i === car.currentRouteIndex
+      const id = current ? car.targetLaneId ?? car.currentLaneId : car.plannedRoute[i].laneId
+      const lane = routes.lanes.get(id)!
+      const next = car.plannedRoute[i+1]?.laneId
+      const segment = topology.lanes[lane.bufferIndex].segmentId
+      segments.push(segment)
+      // 保留折线断面，切口内改采样连接器。相邻两段的公共端点只输出一次。
+      const arcs = new Set<number>([lane.length])
+      for (const s of roads.get(segment)!.sections) {
+        const arc = lane.reverse ? lane.length-s.arc : s.arc
+        if (arc > 0 && arc < lane.length && (!entry || arc > lane.startCut) &&
+            (!next || arc < lane.length-lane.endCut)) arcs.add(arc)
+      }
+      for (let k = 1; k <= 8; k++) {
+        if (entry && lane.startCut) arcs.add(lane.startCut*k/8)
+        if (next && lane.endCut) arcs.add(lane.length-lane.endCut*k/8)
+      }
+      for (const arc of [...arcs].sort((a,b) => a-b)) {
+        const t = arc/lane.length
+        const { x, y, z } = guidance(routes,lane,arc,entry,next)?.pose ?? roadPoint(lane,t,0)
+        points.push({ x, y, z, progress: i-car.currentRouteIndex+t })
+      }
+      entry = next && lane.exits.get(next)?.id
+      if (!entry) break // 错过出口且尚无合法绕行，不画穿越路口的直线
     }
-
-    const polyline = buildVehiclePolyline(veh, lanes, segments)
-    if (polyline.length < 2) continue
-
-    lines.push({
-      vehicleId: veh.id,
-      vehicleType: veh.type,
-      polyline,
-      color: [0.6, 0.8, 1.0],
-      alpha: 0.7,
-    })
+    return { segments, points }
   }
 
-  return lines
+  function publish(car: SimVehicle): FlightUpdate {
+    const previous = published.get(car.id)
+    const lane = car.targetLaneId ?? car.currentLaneId
+    const changed = previous?.lane !== lane || previous.route !== car.plannedRoute || previous.index !== car.currentRouteIndex
+    const samples = pending.get(car.id) ?? []
+    pending.delete(car.id)
+    if (changed) published.set(car.id, { lane, route: car.plannedRoute, index: car.currentRouteIndex })
+    return { id: car.id, type: car.type, progress: car.progress, samples, plan: changed ? plan(car) : undefined }
+  }
+
+  function remove(id: string) {
+    pending.delete(id)
+    published.delete(id)
+  }
+
+  return { record, publish, remove, reset() { pending.clear(); published.clear() } }
 }
 
-/**
- * 构建单辆车的飞线轨迹点。
- * 包含：当前位置点 + plannedRoute 剩余路径点。
- */
-function buildVehiclePolyline(
-  veh: SimVehicle,
-  lanes: Map<string, LaneGeo>,
-  segments: Map<string, SegmentGeo>,
-): { x: number; y: number; z: number }[] {
-  const points: { x: number; y: number; z: number }[] = []
+export interface FlightTrack {
+  id: string
+  type: VehicleType
+  visited: Set<string>
+  history: FlightPoint[]
+  progress: number
+  plan: FlightPlan
+}
 
-  // Current position
-  const curLane = lanes.get(veh.currentLaneId)
-  if (!curLane) return points
-  const curSeg = segments.get(curLane.segmentId)
-  if (!curSeg) return points
-
-  points.push(interpolateOnSegment(curSeg, veh.progress))
-
-  // Planned route points (from remaining route waypoints)
-  const remainingRoute = veh.plannedRoute.slice(veh.currentRouteIndex)
-  for (const waypoint of remainingRoute) {
-    const wLane = lanes.get(waypoint.laneId)
-    if (!wLane) continue
-    const wSeg = segments.get(wLane.segmentId)
-    if (!wSeg) continue
-    // Use midpoint of lane as a representative point
-    points.push(interpolateOnSegment(wSeg, 0.5))
+/** 保留实际车头轨迹，不用后来的规划覆盖历史。整批在途 ID 也用于淘汰到达车辆。 */
+export function mergeFlights(previous: Map<string, FlightTrack>, updates: FlightUpdate[]) {
+  const tracks = new Map<string, FlightTrack>()
+  for (const { id, type, progress, samples, plan } of updates) {
+    const old = previous.get(id)
+    const history = old?.history ?? []
+    const visited = old?.visited ?? new Set<string>()
+    for (const { x, y, z, segmentId } of samples) {
+      visited.add(segmentId)
+      const last = history[history.length-1]
+      if (!last || x !== last.x || y !== last.y || z !== last.z) history.push({ x, y, z })
+    }
+    const route = plan ?? old?.plan
+    if (route && history.length) tracks.set(id, { id, type, progress, visited, history, plan: route })
   }
+  return tracks
+}
 
-  return points
+export function filterFlights(tracks: Map<string, FlightTrack>, type: VehicleType | '', selected: Set<string>) {
+  const selection = [...selected]
+  return Array.from(tracks.values()).filter(track =>
+    (!type || type === track.type) && (!selected.size ||
+      track.plan.segments.some(id => selected.has(id)) || selection.some(id => track.visited.has(id))))
 }

@@ -17,7 +17,7 @@
       </button>
     </div>
 
-    <div class="panel-body">
+    <div v-if="editor.panelState.propertiesTab !== 'evaluation'" class="panel-body">
       <section v-if="editor.panelState.propertiesTab === 'validation'" class="prop-group">
         <h3 class="prop-title">规则校验</h3>
         <div class="val-header">
@@ -261,7 +261,10 @@
         </div>
       </section>
 
-      <section v-if="editor.panelState.propertiesTab === 'evaluation'" class="prop-group">
+    </div>
+
+    <div v-else class="panel-body">
+      <section class="prop-group">
         <h3 class="prop-title">评估指标</h3>
         <template v-if="simState === 'RUNNING' && evalStore.segmentMetrics.size === 0 && evalStore.results.size === 0">
           <div class="eval-loading"><LoaderIcon :size="16" class="spin" /> 仿真运行中，正在采集数据…</div>
@@ -273,10 +276,12 @@
           <p class="corner-tip">统计时段 {{ simStore.stats.windowEnd - METRIC_WINDOW_SECONDS }}–{{ simStore.stats.windowEnd }} s · 每 {{ METRIC_WINDOW_SECONDS }} 秒更新</p>
           <p class="corner-tip">按本窗通过信控口的车辆估计延误，含跨窗等待。无样本显示 —，不评级。</p>
           <template v-if="evalSelectedSegmentMetric">
-            <h4 class="sub-title">选中路段指标</h4>
+            <h4 class="sub-title">选中路段 · {{ evalSelectedSegmentMetric.segmentId.slice(-6) }}</h4>
             <div class="prop-row"><label>平均速度</label><span>{{ evalSelectedSegmentMetric.avgSpeed?.toFixed(1) ?? '—' }} m/s</span></div>
             <div class="prop-row"><label>密度</label><span>{{ evalSelectedSegmentMetric.density.toFixed(1) }} veh/km</span></div>
             <div class="prop-row"><label>流量</label><span>{{ evalSelectedSegmentMetric.volume.toFixed(0) }} veh/hr</span></div>
+            <div class="prop-row"><label>路段流容比</label><span>{{ evalSelectedSegmentMetric.volumeCapacity.toFixed(2) }}</span></div>
+            <div class="prop-row"><label>单道最高流容比</label><span>{{ evalSelectedSegmentMetric.peakLaneRatio.toFixed(2) }}</span></div>
             <div class="prop-row"><label>信控延误估计</label><span>{{ evalSelectedSegmentMetric.delay?.toFixed(1) ?? '—' }} 秒/车</span></div>
             <div class="prop-row">
               <label>进口 LOS 参考</label>
@@ -285,21 +290,26 @@
             <!-- Per-lane metrics table -->
             <template v-if="evalSelectedLanes.length > 0">
               <h4 class="sub-title">车道级指标</h4>
-              <p class="corner-tip">排队为窗末 / 峰值（辆），车速低于 0.5 m/s 计入。流量按车型折算。</p>
-              <table class="lane-metric-table">
-                <thead>
-                  <tr><th>#</th><th>速度<br>m/s</th><th>流量<br>pcu/h</th><th>密度<br>辆/km</th><th>排队<br>末/峰</th></tr>
-                </thead>
-                <tbody>
-                  <tr v-for="item in evalSelectedLanes" :key="item.laneId">
-                    <td>{{ item.index + 1 }}</td>
-                    <td>{{ item.avgSpeed?.toFixed(1) ?? '—' }}</td>
-                    <td>{{ item.pcuPerHour.toFixed(0) }}</td>
-                    <td>{{ item.density.toFixed(1) }}</td>
-                    <td>{{ item.currentQueueLen }}/{{ item.maxQueueLen }}</td>
-                  </tr>
-                </tbody>
-              </table>
+              <p class="corner-tip">排队为窗末 / 峰值（辆），车速低于 0.5 m/s 计入。流量按车型折算，每道容量按 1800 pcu/h 估算。</p>
+              <div class="lane-scroll">
+                <table class="lane-metric-table">
+                  <thead>
+                    <tr><th>#</th><th>速度<br>m/s</th><th>流量<br>pcu/h</th><th>密度<br>辆/km</th><th>排队<br>末/峰</th><th>流容<br>比</th><th>延误<br>秒/车</th><th>LOS</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="item in evalSelectedLanes" :key="item.laneId">
+                      <td>{{ item.index + 1 }}</td>
+                      <td>{{ item.avgSpeed?.toFixed(1) ?? '—' }}</td>
+                      <td>{{ item.pcuPerHour.toFixed(0) }}</td>
+                      <td>{{ item.density.toFixed(1) }}</td>
+                      <td>{{ item.currentQueueLen }}/{{ item.maxQueueLen }}</td>
+                      <td>{{ item.congestionRatio.toFixed(2) }}</td>
+                      <td>{{ item.avgDelay?.toFixed(1) ?? '—' }}</td>
+                      <td>{{ item.avgDelay === null ? '—' : delayToLOS(item.avgDelay) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </template>
           </template>
           <!-- Selected intersection LOS -->
@@ -365,6 +375,7 @@ import {
 import { useEditorStateStore } from '@/stores/editorStateStore'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
+import { delayToLOS } from '@/types/evaluation'
 import { useEvaluationStore } from '@/stores/evaluationStore'
 import { useSimulationStore } from '@/stores/simulationStore'
 import { METRIC_WINDOW_SECONDS } from '@/types/simulation'
@@ -933,6 +944,8 @@ function onRunValidation(): void {
 .los-grade-inline[data-grade='D'] { background: #e67e22; color: #fff; }
 .los-grade-inline[data-grade='E'] { background: #e74c3c; color: #fff; }
 .los-grade-inline[data-grade='F'] { background: #c0392b; color: #fff; }
+.lane-scroll { overflow-x: auto; white-space: nowrap; }
+.lane-scroll .lane-metric-table th { padding: 3px; }
 .lane-metric-table {
   width: 100%;
   border-collapse: collapse;
@@ -947,7 +960,7 @@ function onRunValidation(): void {
   font-weight: 600;
 }
 .lane-metric-table td {
-  padding: 3px 6px;
+  padding: 3px;
   border-bottom: 1px solid #2a2f3a;
   color: #d8dde6;
   font-family: ui-monospace, Menlo, Consolas, monospace;

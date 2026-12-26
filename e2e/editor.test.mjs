@@ -1,3 +1,4 @@
+import { checkCorridorViews, checkReverseFlight, checkSignalViews } from './e02-checks.mjs'
 import { checkMetrics } from './e01-checks.mjs'
 import { checkReplay, checkWorkerReset } from './s04-checks.mjs'
 import { checkStopLine, checkGuidance, checkActuation, checkYellow } from './s03-checks.mjs'
@@ -159,6 +160,12 @@ async function drawingFixture(t) {
 }
 
 for (const isolated of [true,false]) {
+  test('E02: corridor traffic and selected routes, shared memory = '+isolated,async t => {
+    const {page,errors} = await openEditor(t,isolated,true)
+    await checkCorridorViews(page)
+    assert.deepEqual(errors,[])
+  })
+
   test('E01: five-second samples, free flow and twelve seconds stopped, shared memory = '+isolated, async t => {
     const {page,errors} = await openEditor(t,isolated,true)
     await checkMetrics(page,isolated)
@@ -172,7 +179,7 @@ for (const isolated of [true,false]) {
   })
 }
 
-test('E01: timeline, lane table and signal badge use the same finished window', async t => {
+async function signalFixture(t) {
   const {page,click,key,segments,errors} = await drawingFixture(t)
   await click(-30,0)
   await click(0,0)
@@ -204,6 +211,23 @@ test('E01: timeline, lane table and signal badge use the same finished window', 
     await page.evaluate(time=>{window.nowMs=time*1000},time)
     await page.waitForFunction(time=>sim.currentTime===time,time)
   }
+  return {page,click,advance,errors}
+}
+
+test('E02: reverse bus follows graded BOTH lane at each batched step',async t=>{
+  const {page,errors} = await openEditor(t,false,true)
+  await checkReverseFlight(page)
+  assert.deepEqual(errors,[])
+})
+
+test('E02: heatmap and flight lines at the same published frame',async t=>{
+  const {page,click,advance,errors} = await signalFixture(t)
+  await checkSignalViews(page,click,advance)
+  assert.deepEqual(errors,[])
+})
+
+test('E01: timeline, lane table and signal badge use the same finished window', async t => {
+  const {page,advance,errors} = await signalFixture(t)
   const windowLabel = page.locator('.metric-window .stat-value')
   const timelineDelay = page.locator('.stat').filter({hasText:'信控延误估计'}).locator('.stat-value')
   assert.equal(await windowLabel.innerText(),'采集中')

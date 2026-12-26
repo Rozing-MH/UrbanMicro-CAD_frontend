@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { network } from './s02-checks.mjs'
 
-function corridor() {
+export function corridor() {
   const n = network()
   for (const [id,x,y] of [['a',-90],['b',0],['c',60],['d',150],['e',0,90],['f',60,90]]) n.node(id,x,y)
   for (const [id,from,to] of [['west','a','b'],['mid','b','c'],['east','c','d'],['s','e','b'],['t','f','c']]) {

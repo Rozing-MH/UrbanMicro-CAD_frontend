@@ -188,7 +188,22 @@ export interface SignalFrame {
   greenDuration: number
 }
 
+/** 仿真坐标，z 为高程。每批只传新增车头样本，换道、改路或跨段时替换剩余导航。 */
+export interface FlightPoint { x: number; y: number; z: number }
+export interface FlightPlan {
+  segments: string[]
+  points: (FlightPoint & { progress: number })[] // 后续路段的进度相对当前段累加
+}
+export interface FlightUpdate {
+  id: string
+  type: VehicleType
+  progress: number
+  samples: (FlightPoint & { segmentId: string })[]
+  plan?: FlightPlan
+}
+
 export interface SimulationFrame {
+  flights: FlightUpdate[]
   signals: SignalFrame[]
   /** 普通 ArrayBuffer 模式下随帧传回有效车辆槽位。 */
   vehicleData?: Float32Array

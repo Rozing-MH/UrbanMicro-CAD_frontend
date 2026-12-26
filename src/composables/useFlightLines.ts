@@ -1,150 +1,104 @@
 import * as THREE from 'three'
-import { type Ref, shallowRef } from 'vue'
-import type { FlightLine, FlightLineFilter } from '@/types/evaluation'
-import type { VehicleType } from '@/types/simulation'
+import type { Ref } from 'vue'
+import type { FlightTrack } from '@/services/flightLineService'
+import { VEHICLE_COLORS } from './useVehicleRenderer'
 
-/** Vehicle type → flight line color (RGB 0–1) */
-const FLIGHT_LINE_COLORS: Record<string, [number, number, number]> = {
-  CAR: [0.31, 0.76, 0.97],
-  BUS: [1.0, 0.84, 0.31],
-  TRUCK: [0.65, 0.84, 0.65],
-  BIKE: [1.0, 0.54, 0.40],
-  TRAM: [0.81, 0.58, 0.85],
+const vertexShader = `
+attribute float distanceAlong;
+varying float arc;
+void main() {
+  arc = distanceAlong;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
+`
+const fragmentShader = `
+uniform vec3 tint;
+uniform float head;
+uniform float time;
+varying float arc;
+void main() {
+  // 历史实线，计划虚线。亮点沿行驶方向推进，暂停时随仿真时钟冻结。
+  float phase = mod(arc - time * 6.0, 5.0);
+  if (arc > head && phase > 3.0) discard;
+  float pulse = 1.0 - smoothstep(0.0, 0.9, phase);
+  gl_FragColor = vec4(mix(tint, vec3(1.0), 0.7 * pulse), 1.0);
+  #include <colorspace_fragment>
+}
+`
 
-const DEFAULT_COLOR: [number, number, number] = [0.6, 0.8, 1.0]
-const LINE_Y_OFFSET = 1.8
-const DASH_SIZE = 2.0
-const GAP_SIZE = 1.5
-const FLOW_SPEED = 8.0
-
-/**
- * FlightLineRenderer — 对齐设计文档 §4.6 FlightLineRenderer。
- * 使用 THREE.Line + LineDashedMaterial 实现 UV 动画流动效果。
- * 支持按车型过滤飞线颜色。
- */
 export function useFlightLines(scene: Ref<THREE.Scene | null>) {
-  const flightLineGroup = shallowRef<THREE.Group | null>(null)
-  const filter = shallowRef<FlightLineFilter>({
-    selectedSegmentId: null,
-    selectedNodeId: null,
-    vehicleTypeFilter: [],
-    enabled: false,
-  })
-  let animOffset = 0
+  const group = new THREE.Group()
+  group.name = 'flightLines'
+  const lines = new Map<string, THREE.Line<THREE.BufferGeometry, THREE.ShaderMaterial>>()
+  const time = { value: 0 }
 
-  function ensureGroup(): THREE.Group {
-    if (!flightLineGroup.value && scene.value) {
-      const g = new THREE.Group()
-      g.name = 'flightLines'
-      scene.value.add(g)
-      flightLineGroup.value = g
-    }
-    return flightLineGroup.value!
-  }
-
-  /**
-   * 渲染飞线数据。
-   * 每条 FlightLine 生成一条虚线，颜色按车型区分。
-   */
-  function renderFlightLines(lines: FlightLine[]): void {
-    clearAll()
-    if (lines.length === 0) return
-    const group = ensureGroup()
-
-    for (const line of lines) {
-      if (line.polyline.length < 2) continue
-
-      // Apply vehicle type filter
-      if (filter.value.vehicleTypeFilter.length > 0 &&
-          !filter.value.vehicleTypeFilter.includes(line.vehicleType)) {
-        continue
-      }
-
-      const points = line.polyline.map(p => new THREE.Vector3(p.x, p.y + LINE_Y_OFFSET, p.z))
-      const geometry = new THREE.BufferGeometry().setFromPoints(points)
-
-      const color = FLIGHT_LINE_COLORS[line.vehicleType] ?? DEFAULT_COLOR
-      const material = new THREE.LineDashedMaterial({
-        color: new THREE.Color(color[0], color[1], color[2]),
-        transparent: true,
-        opacity: line.alpha,
-        dashSize: DASH_SIZE,
-        gapSize: GAP_SIZE,
-        depthTest: true,
+  function draw(track: FlightTrack) {
+    const { id, type, history, plan, progress } = track
+    const start = plan.points.findIndex(p => p.progress > progress)
+    const count = history.length + (start < 0 ? 0 : plan.points.length-start)
+    let line = lines.get(id)
+    if (!line) {
+      const material = new THREE.ShaderMaterial({
+        vertexShader, fragmentShader,
+        uniforms: { time, head: { value: 0 }, tint: { value: new THREE.Color(VEHICLE_COLORS[type]) } },
       })
-
-      const lineObj = new THREE.Line(geometry, material)
-      lineObj.computeLineDistances()
-      lineObj.userData = { vehicleId: line.vehicleId, vehicleType: line.vehicleType }
-      group.add(lineObj)
+      line = new THREE.Line(new THREE.BufferGeometry(), material)
+      line.frustumCulled = false
+      line.userData = { vehicleId: id, vehicleType: type }
+      lines.set(id, line)
+      group.add(line)
     }
-  }
-
-  /** 按车型过滤已渲染的飞线可见性 */
-  function filterByVehicleType(types: VehicleType[]): void {
-    filter.value = { ...filter.value, vehicleTypeFilter: types }
-    const group = flightLineGroup.value
-    if (!group) return
-    for (const child of group.children) {
-      const vType = child.userData.vehicleType as string | undefined
-      if (!vType) continue
-      child.visible = types.length === 0 || types.includes(vType as VehicleType)
+    if ((line.geometry.getAttribute('position')?.count ?? 0) < count) {
+      const capacity = THREE.MathUtils.ceilPowerOfTwo(count)
+      line.userData.headIndex = -1
+      line.geometry.dispose()
+      line.geometry = new THREE.BufferGeometry()
+      line.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(capacity*3),3).setUsage(THREE.DynamicDrawUsage))
+      line.geometry.setAttribute('distanceAlong', new THREE.BufferAttribute(new Float32Array(capacity),1).setUsage(THREE.DynamicDrawUsage))
     }
-  }
-
-  /** 更新流动动画偏移量（每帧调用） */
-  function updateAnimation(delta: number): void {
-    const group = flightLineGroup.value
-    if (!group || group.children.length === 0) return
-    animOffset += delta * FLOW_SPEED
-
-    for (const child of group.children) {
-      const mat = (child as THREE.Line).material as THREE.LineDashedMaterial
-      if (mat.isLineDashedMaterial) {
-        // Shift dash offset to create flowing effect
-        mat.dashSize = DASH_SIZE
-        mat.gapSize = GAP_SIZE
-        // We recompute line distances with offset by adjusting dashSize
-        // LineDashedMaterial doesn't support dashOffset directly in three.js 0.160,
-        // so we simulate flow by slightly varying the dash pattern.
-        mat.dashSize = DASH_SIZE + Math.sin(animOffset) * 0.3
-        mat.needsUpdate = true
+    const positions = line.geometry.getAttribute('position')
+    const distances = line.geometry.getAttribute('distanceAlong')
+    // 已上传的历史点不再变化。追加本批样本，覆盖上帧的计划段。
+    const from = line.userData.headIndex + 1
+    let arc = from ? line.material.uniforms.head.value : 0
+    let last = history[Math.max(0,from-1)]
+    for (let i = from; i < count; i++) {
+      const point = i < history.length ? history[i] : plan.points[start+i-history.length]
+      arc += Math.hypot(point.x-last.x, point.y-last.y, point.z-last.z)
+      positions.setXYZ(i, point.x, point.z+1.8, point.y)
+      distances.setX(i, arc)
+      if (i === history.length-1) line.material.uniforms.head.value = arc
+      last = point
+    }
+    line.userData.headIndex = history.length-1
+    if (count > from) {
+      for (const attr of [positions, distances]) {
+        if (attr instanceof THREE.BufferAttribute) {
+          attr.addUpdateRange(from*attr.itemSize, (count-from)*attr.itemSize)
+          attr.needsUpdate = true
+        }
       }
     }
+    line.geometry.setDrawRange(0,count)
   }
 
-  function clearAll(): void {
-    const group = flightLineGroup.value
-    if (!group) return
-    for (const child of group.children) {
-      const line = child as THREE.Line
+  function sync(tracks: FlightTrack[], seconds: number) {
+    time.value = seconds
+    const stale = new Set(lines.keys())
+    if (tracks.length && !group.parent) scene.value?.add(group)
+    for (const track of tracks) {
+      stale.delete(track.id)
+      draw(track)
+    }
+    for (const id of stale) {
+      const line = lines.get(id)!
+      line.removeFromParent()
       line.geometry.dispose()
-      ;(line.material as THREE.Material).dispose()
+      line.material.dispose()
+      lines.delete(id)
     }
-    group.clear()
+    if (!lines.size) group.removeFromParent()
   }
 
-  function setFilter(patch: Partial<FlightLineFilter>): void {
-    filter.value = { ...filter.value, ...patch }
-  }
-
-  function dispose(): void {
-    clearAll()
-    if (flightLineGroup.value && scene.value) {
-      scene.value.remove(flightLineGroup.value)
-      flightLineGroup.value = null
-    }
-  }
-
-  return {
-    flightLineGroup,
-    filter,
-    renderFlightLines,
-    filterByVehicleType,
-    updateAnimation,
-    clearAll,
-    setFilter,
-    dispose,
-  }
+  return { sync, dispose: () => sync([],0) }
 }

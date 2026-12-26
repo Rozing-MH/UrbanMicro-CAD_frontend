@@ -5,7 +5,6 @@ import { getSimulationWorker } from '@/workers'
 import type { TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
 import type {
-  SimVehicle,
   ODMatrix,
   IDMParams,
   MOBILParams,
@@ -27,6 +26,7 @@ import {
   VEHICLE_BUFFER_STRIDE,
   MAX_VEHICLES,
 } from '@/types/simulation'
+import { mergeFlights, type FlightTrack } from '@/services/flightLineService'
 import { storeEventBus } from '@/stores/storeEventBus'
 
 /** Default timeout for Worker RPC calls (ms) */
@@ -54,7 +54,7 @@ export const useSimulationStore = defineStore('simulation', () => {
   const simulatedDuration = ref(3600)
   const timeScale = ref(1)
   const vehicleCount = ref(0)
-  const vehicles = ref<Map<string, SimVehicle>>(new Map())
+  const flights = shallowRef(new Map<string, FlightTrack>())
 
   const odMatrix = ref<ODMatrix>({
     pairs: [],
@@ -211,6 +211,7 @@ export const useSimulationStore = defineStore('simulation', () => {
         vehicleView.set(frame.vehicleData)
         vehicleView.fill(0, frame.vehicleData.length)
       }
+      flights.value = mergeFlights(flights.value, frame.flights)
       signals.value = new Map(frame.signals.map(s => [s.nodeId,s]))
       currentTime.value = frame.time
       vehicleCount.value = frame.vehicleCount
@@ -314,7 +315,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     state.value = 'IDLE'
     currentTime.value = 0
     vehicleCount.value = 0
-    vehicles.value.clear()
+    flights.value = new Map()
     signals.value = new Map()
     laneMetrics.value = []
     stats.value = {
@@ -327,7 +328,7 @@ export const useSimulationStore = defineStore('simulation', () => {
   }
 
   return {
-    state, currentTime, simulatedDuration, timeScale, vehicleCount, vehicles,
+    state, currentTime, simulatedDuration, timeScale, vehicleCount, flights,
     odMatrix, idmParams, mobilParams, vehicleMix, stats, signals, laneMetrics, lastLaneMetrics,
     isRunning, progress,
     initSharedBuffer, getSharedBuffer, getVehicleView,

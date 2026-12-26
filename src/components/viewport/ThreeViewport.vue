@@ -26,20 +26,34 @@
       <div v-if="drawHud.metrics" class="hud-line hud-metrics">{{ drawHud.metrics }}</div>
       <div v-if="drawHud.reason" class="hud-line hud-reason">禁止确认：{{ drawHud.reason }}</div>
     </div>
-    <div v-if="evaluationStore.evalMode !== 'NONE'" class="viewport-legend">
-      <div class="legend-title">{{ legendTitle }}</div>
-      <template v-if="evaluationStore.evalMode === 'LOS'">
-        <div class="legend-los">
-          <span v-for="g in ['A','B','C','D','E','F']" :key="g" class="los-cell" :data-grade="g">{{ g }}</span>
+    <aside v-if="scale || evaluationStore.evalMode === 'LOS' || evaluationStore.flightLineVisible"
+           class="viewport-legend" @pointerdown.stop @pointerup.stop @wheel.stop>
+      <div v-if="evaluationStore.flightLineVisible" class="flight-key">
+        <label>在途路线 · {{ visibleFlights.length }} 辆
+          <select v-model="flightType" aria-label="飞线车型">
+            <option value="">全部车型</option>
+            <option v-for="(name, type) in vehicleLabels" :key="type" :value="type">{{ name }}</option>
+          </select>
+        </label>
+        <div>{{ simStore.currentTime.toFixed(1) }} s · {{ flightScope }} · 实线已行 / 虚线计划</div>
+        <div class="type-key">
+          <span v-for="(name, type) in vehicleLabels" :key="type" :style="{ color: '#' + VEHICLE_COLORS[type].toString(16) }">{{ name }}</span>
         </div>
-      </template>
-      <template v-else>
-        <div class="legend-bar"></div>
-        <div class="legend-labels">
-          <span>低</span><span>中</span><span>高</span>
+        <small>点选路段或节点筛选，点空白看全网</small>
+      </div>
+      <template v-if="evaluationStore.evalMode !== 'NONE'">
+        <div class="legend-title">{{ scale?.title ?? '进口 LOS · 路口徽章' }}</div>
+        <template v-if="scale">
+          <div class="legend-bar" :style="{ background: 'linear-gradient(to right, ' + scale.colors.join(',') + ')' }"></div>
+          <div class="legend-labels"><span>0</span><span>{{ scale.max/2 }}</span><span>≥{{ scale.max }}</span></div>
+        </template>
+        <div v-else class="legend-los">
+          <span v-for="(color, grade) in LOS_COLORS" :key="grade" class="los-cell"
+                :style="{ background: color }" :data-grade="grade">{{ grade }}</span>
         </div>
+        <small>{{ windowLabel }} · 无样本保留原路面</small>
       </template>
-    </div>
+    </aside>
     <LaneArrowPicker
       :visible="arrowPickerVisible"
       :position="arrowPickerPosition"
@@ -100,15 +114,18 @@ import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, type Ref 
 import * as THREE from 'three'
 import { useThreeRenderer } from '@/composables/useThreeRenderer'
 import { useRoadRenderer, type LampState } from '@/composables/useRoadRenderer'
-import { useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRenderer'
+import { VEHICLE_COLORS, useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRenderer'
 import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
 import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
 import { connectorControls, lanePort } from '@/services/connectorGuide'
 import { junctionLayout, junctionSurface, junctionHandles, matchesLayout } from '@/services/junctionGeometry'
-import { useHeatmap } from '@/composables/useHeatmap'
+import { heatScales, useHeatmap } from '@/composables/useHeatmap'
 import { useFlightLines } from '@/composables/useFlightLines'
-import { buildFlightLines } from '@/services/flightLineService'
+import { LOS_COLORS } from '@/types/evaluation'
+import { METRIC_WINDOW_SECONDS } from '@/types/simulation'
+import { vehicleLabels } from '@/services/laneRestrictions'
+import { filterFlights } from '@/services/flightLineService'
 import { useLOSBadges } from '@/composables/useLOSBadges'
 import { useGroundGrid } from '@/composables/useGroundGrid'
 import { useDecalRenderer } from '@/composables/useDecalRenderer'
@@ -311,15 +328,29 @@ const hint = computed(() => {
   }
 })
 
-const legendTitle = computed(() => {
-  switch (evaluationStore.evalMode) {
-    case 'LOS': return 'LOS 服务水平'
-    case 'SPEED': return '平均车速 (m/s)'
-    case 'DENSITY': return '密度 (辆/km)'
-    case 'DELAY': return '平均延误 (s)'
-    default: return ''
-  }
+const scale = computed(() => {
+  const mode = evaluationStore.evalMode
+  return mode === 'NONE' || mode === 'LOS' ? null : heatScales[mode]
 })
+const windowLabel = computed(() => {
+  const end = simStore.stats.windowEnd
+  return end ? (end-METRIC_WINDOW_SECONDS) + '–' + end + ' s' : '采集中'
+})
+const flightType = computed({
+  get: () => evaluationStore.flightType,
+  set: evaluationStore.setFlightType,
+})
+const flightScope = computed(() => roadStore.selectedNodeIds.size ? '所选节点'
+  : roadStore.selectedSegmentIds.size ? '所选路段' : '全网')
+const visibleFlights = computed(() => {
+  if (!evaluationStore.flightLineVisible) return []
+  const selected = new Set(roadStore.selectedSegmentIds)
+  for (const id of roadStore.selectedNodeIds) {
+    for (const segment of roadStore.getNode(id)?.connectedSegmentIds ?? []) selected.add(segment)
+  }
+  return filterFlights(simStore.flights, flightType.value, selected)
+})
+watch(visibleFlights, tracks => flightLines.sync(tracks, simStore.currentTime))
 
 const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2()
@@ -2545,6 +2576,7 @@ function fitTemplate(): void {
 
 function syncRendererWithStore(): void {
   renderNetwork(roadStore.nodes, roadStore.segments)
+  syncEvaluation()
   updateTrafficLightRender()
   decalRenderer.syncAllDecals()
 }
@@ -2582,6 +2614,7 @@ async function onMeshRebuildNeeded(): Promise<void> {
 
   // 重建路口多边形和贴花
   if (!sceneRef.value) return
+  syncEvaluation()
   updateTrafficLightRender()
   decalRenderer.syncAllDecals()
 }
@@ -2789,42 +2822,20 @@ function onKeyUp(event: KeyboardEvent): void {
   }
 }
 
-watch(
-  () => evaluationStore.evalMode,
-  () => {
-    if (evaluationStore.evalMode === 'NONE') {
-      heatmap.clearHeatmap()
-      losBadges.value?.clearLOSBadges()
-      flightLines.clearAll()
-      return
-    }
-    // Update segment heatmaps
-    for (const segment of roadStore.segments.values()) {
-      const metric = evaluationStore.segmentMetrics.get(segment.id)
-      if (!metric) continue
-      const existingMesh = roadRenderer.segmentMeshes.get(segment.id)
-      heatmap.updateSegmentHeatmap(
-        segment.id,
-        existingMesh,
-        metric,
-        evaluationStore.heatmapConfig,
-      )
-    }
-    // Update intersection LOS badges
-    losBadges.value?.clearLOSBadges()
-    for (const [nodeId, result] of evaluationStore.results) {
-      const node = roadStore.getNode(nodeId)
-      if (!node) continue
-      losBadges.value?.updateLOSBadge(
-        nodeId,
-        node.position.x,
-        node.position.y,
-        node.elevation,
-        result.grade,
-      )
-    }
-  },
-)
+function syncEvaluation() {
+  const mode = evaluationStore.evalMode
+  heatmap.sync(mode, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes)
+  const badges = losBadges.value
+  if (!badges) return
+  badges.clearLOSBadges()
+  if (mode !== 'LOS') return
+  for (const [id, result] of evaluationStore.results) {
+    const node = roadStore.getNode(id)
+    if (node) badges.updateLOSBadge(id, node.position.x, node.position.y, node.elevation, result.grade)
+  }
+}
+
+watch([() => evaluationStore.evalMode, () => evaluationStore.segmentMetrics, () => evaluationStore.results], syncEvaluation)
 
 watch(
   () => roadStore.topologyVersion,
@@ -2902,8 +2913,7 @@ watch(
       updateTrafficLightRender()
       vehicleRenderer.clear()
       evaluationStore.clear()
-      heatmap.clearHeatmap()
-      losBadges.value?.clearLOSBadges()
+      syncEvaluation()
     }
   },
 )
@@ -3013,68 +3023,11 @@ onMounted(() => {
           const { paths, ids } = vehiclePaths.value
           vehicleRenderer.updateFromBuffer(simStore.getVehicleView(), frame.vehicleCount, paths, ids)
           updateTrafficLightRender()
-          // Bridge lane metrics: evaluationStore now subscribes
-          // to simulation:metrics-updated event automatically.
-          // Only refresh visual overlays here.
-          if (frame.laneMetrics.length > 0) {
-            if (evaluationStore.evalMode !== 'NONE') {
-              // Heatmap: update segment overlays with fresh metrics
-              for (const segment of roadStore.segments.values()) {
-                const metric = evaluationStore.segmentMetrics.get(segment.id)
-                if (!metric) continue
-                const existingMesh = roadRenderer.segmentMeshes.get(segment.id)
-                heatmap.updateSegmentHeatmap(
-                  segment.id,
-                  existingMesh,
-                  metric,
-                  evaluationStore.heatmapConfig,
-                )
-              }
-              // 无本窗通过样本的路口不再保留上一窗的评级。
-              const badges = losBadges.value
-              if (badges) {
-                for (const id of badges.badgeObjects.keys()) {
-                  if (!evaluationStore.results.has(id)) badges.removeLOSBadge(id)
-                }
-              }
-              for (const [nodeId, result] of evaluationStore.results) {
-                const node = roadStore.getNode(nodeId)
-                if (!node) continue
-                const existing = losBadges.value?.badgeObjects.get(nodeId)
-                if (existing && (existing.userData.losGrade as string) === result.grade) continue
-                losBadges.value?.updateLOSBadge(
-                  nodeId,
-                  node.position.x,
-                  node.position.y,
-                  node.elevation,
-                  result.grade,
-                )
-              }
-            }
-          }
         }).catch((error: unknown) => {
           editorStore.setError(error instanceof Error ? '仿真暂停：' + error.message : '仿真计算失败，已暂停')
         }).finally(() => {
           simTickInFlight = false
         })
-      }
-      if (evaluationStore.flightLineVisible) {
-        const laneGeos = new Map(
-          Array.from(roadStore.lanes.values()).map(l => [l.id, { id: l.id, segmentId: l.segmentId, startNodeId: '', endNodeId: '' }])
-        )
-        const segGeos = new Map(
-          Array.from(roadStore.segments.values()).map(s => [s.id, {
-            id: s.id, startNodeId: s.startNodeId, endNodeId: s.endNodeId,
-            centerLine: s.centerLine, startElevation: s.elevation.startZ, endElevation: s.elevation.endZ,
-          }])
-        )
-        const flFilter = evaluationStore.flightLineFilter
-        const flData = buildFlightLines(
-          simStore.vehicles, laneGeos, segGeos,
-          flFilter.selectedSegmentId, flFilter.selectedNodeId,
-        )
-        flightLines.renderFlightLines(flData)
-        flightLines.updateAnimation(0.016)
       }
     }
   })
@@ -3270,18 +3223,22 @@ onBeforeUnmount(() => {
   position: absolute;
   bottom: 16px;
   right: 16px;
-  width: 200px;
+  width: 236px;
   padding: 10px 12px;
   background: rgba(20, 22, 28, 0.85);
   color: #eee;
   border-radius: 6px;
   font-size: 12px;
 }
+.flight-key { display: grid; gap: 6px; }
+.flight-key label, .type-key { display: flex; justify-content: space-between; align-items: center; }
+.flight-key select { background: #262d38; border: 1px solid #566175; border-radius: 4px; color: #fff; padding: 3px; }
+.viewport-legend small { display: block; color: #b9c2d1; margin-top: 5px; font-size: 11px; }
+.flight-key + .legend-title { margin-top: 10px; border-top: 1px solid #485161; padding-top: 8px; }
 .legend-title { margin-bottom: 6px; font-weight: 600; }
 .legend-bar {
   height: 8px;
   border-radius: 4px;
-  background: linear-gradient(to right, #2ecc71, #f1c40f, #e74c3c);
 }
 .legend-labels {
   display: flex;
@@ -3306,12 +3263,7 @@ onBeforeUnmount(() => {
   font-weight: 700;
   font-family: ui-monospace, Menlo, Consolas, monospace;
 }
-.los-cell[data-grade='A'] { background: #2ecc71; color: #fff; }
-.los-cell[data-grade='B'] { background: #58c177; color: #fff; }
-.los-cell[data-grade='C'] { background: #f1c40f; color: #1f232b; }
-.los-cell[data-grade='D'] { background: #e67e22; color: #fff; }
-.los-cell[data-grade='E'] { background: #e74c3c; color: #fff; }
-.los-cell[data-grade='F'] { background: #c0392b; color: #fff; }
+.los-cell[data-grade='C'] { color: #1f232b; }
 .tr-picker {
   position: fixed;
   z-index: 9999;
