@@ -20,6 +20,9 @@ import {
   DEFAULT_FLOW_PER_HOUR,
   DEFAULT_MOBIL,
   DEFAULT_VEHICLE_MIX,
+  MAX_STEPS_PER_BATCH,
+  PLAYBACK_SEED,
+  SIMULATION_STEP_MS,
   VEHICLE_BUFFER_STRIDE,
   MAX_VEHICLES,
 } from '@/types/simulation'
@@ -85,6 +88,9 @@ export const useSimulationStore = defineStore('simulation', () => {
   let vehicleView: Float32Array | null = null
   let worker: Remote<SimulationWorkerApi> | null = null
   let lastTickAt = 0
+  let pendingMs = 0
+  let pausing = false
+  let ticking = false
   let initializedInput: string | null = null
   // 工程替换或重置后，旧 Worker 调用不得重新启动仿真或写入上一场景的帧。
   let generation = 0
@@ -140,7 +146,7 @@ export const useSimulationStore = defineStore('simulation', () => {
         clearPlayback()
         const data = JSON.parse(input)
         await withTimeout(
-          worker.init(data.topology, data.rules, data.od, data.idm, data.mobil, data.mix, sharedBuffer),
+          worker.init(data.topology, data.rules, data.od, data.idm, data.mobil, data.mix, sharedBuffer, PLAYBACK_SEED),
           WORKER_RPC_TIMEOUT, 'init',
         )
         if (session !== generation) return
@@ -161,9 +167,20 @@ export const useSimulationStore = defineStore('simulation', () => {
     }
   }
 
+  // 每次变速前按旧倍率结算。暂停保留不足一步的余量，恢复时重新取墙钟起点。
+  function accrue(now: number) {
+    if (!Number.isFinite(now) || now <= lastTickAt) return
+    pendingMs += (now - lastTickAt) * timeScale.value
+    lastTickAt = now
+  }
+
   async function pause(): Promise<void> {
+    if (state.value !== 'RUNNING' || pausing) return
     const session = generation
+    accrue(performance.now())
+    pausing = true
     try {
+      // 同一 Worker 的 pause 排在在途批次之后，等待期间不再提交新步。
       await withTimeout(worker?.pause() ?? Promise.resolve(), WORKER_RPC_TIMEOUT, 'pause')
       if (session !== generation) return
       state.value = 'PAUSED'
@@ -175,16 +192,22 @@ export const useSimulationStore = defineStore('simulation', () => {
       state.value = 'PAUSED'
       storeEventBus.emit('simulation:state-changed', { running: false })
       throw err
+    } finally {
+      if (session === generation) pausing = false
     }
   }
 
   async function tick(now = performance.now()): Promise<SimulationFrame | null> {
-    if (state.value !== 'RUNNING' || !worker) return null
+    if (state.value !== 'RUNNING' || !worker || pausing) return null
+    accrue(now)
+    // 例如 60 Hz 的 6 帧相加可能略低于 100 ms。超过批次上限的整步留到下次。
+    const steps = Math.min(MAX_STEPS_PER_BATCH, Math.floor((pendingMs + 1e-7) / SIMULATION_STEP_MS))
+    if (!steps || ticking) return null
     const session = generation
-    const dt = Math.min(0.1, Math.max(0.001, ((now - lastTickAt) / 1000) * timeScale.value))
-    lastTickAt = now
+    pendingMs = Math.max(0, pendingMs - steps * SIMULATION_STEP_MS)
+    ticking = true
     try {
-      const frame = await withTimeout(worker.tick(dt), WORKER_RPC_TIMEOUT, 'tick')
+      const frame = await withTimeout(worker.tick(SIMULATION_STEP_MS / 1000, steps), WORKER_RPC_TIMEOUT, 'tick')
       if (session !== generation || state.value !== 'RUNNING') return null
       if (frame.vehicleData && vehicleView) {
         vehicleView.set(frame.vehicleData)
@@ -206,24 +229,22 @@ export const useSimulationStore = defineStore('simulation', () => {
       state.value = 'PAUSED'
       storeEventBus.emit('simulation:state-changed', { running: false })
       throw err
+    } finally {
+      if (session === generation) ticking = false
     }
   }
 
   async function stop(): Promise<void> {
     const session = ++generation
+    clearPlayback()
     try {
       await withTimeout(worker?.reset() ?? Promise.resolve(), WORKER_RPC_TIMEOUT, 'reset')
     } catch {
       // Swallow stop errors — we're resetting anyway
     }
     if (session !== generation) return
-    clearPlayback()
     storeEventBus.emit('simulation:stopped', {})
     storeEventBus.emit('simulation:state-changed', { running: false })
-  }
-
-  function setCurrentTime(t: number): void {
-    currentTime.value = t
   }
 
   function setVehicleCount(n: number): void {
@@ -231,6 +252,8 @@ export const useSimulationStore = defineStore('simulation', () => {
   }
 
   function setTimeScale(s: number): void {
+    if (!Number.isFinite(s)) return
+    if (state.value === 'RUNNING' && !pausing) accrue(performance.now())
     timeScale.value = Math.max(0.1, Math.min(10, s))
   }
 
@@ -284,6 +307,11 @@ export const useSimulationStore = defineStore('simulation', () => {
   }
 
   function clearPlayback(): void {
+    // 未返回的旧批次仍可写共享内存。换一块缓冲，避免它覆盖清空后的场景。
+    if (ticking && sharedBufferSupported) initSharedBuffer()
+    ticking = false
+    pausing = false
+    pendingMs = 0
     initializedInput = null
     state.value = 'IDLE'
     currentTime.value = 0
@@ -313,7 +341,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     startSimulation: start,
     /** @alias pause — per design doc naming */
     pauseSimulation: pause,
-    setState, setCurrentTime, setVehicleCount, setTimeScale, setSimulatedDuration,
+    setState, setVehicleCount, setTimeScale, setSimulatedDuration,
     setODMatrix, setVehicleMix, addODPair, updateODPair, removeODPair,
     setIDMParams, setMOBILParams, updateStats, reset,
   }

@@ -1,3 +1,4 @@
+import { checkReplay, checkWorkerReset } from './s04-checks.mjs'
 import { checkStopLine, checkGuidance, checkActuation, checkYellow } from './s03-checks.mjs'
 import { checkPlatoon, checkBraking, checkChanges, checkExits } from './s02-checks.mjs'
 import { bridge10, reachable } from './g01-checks.mjs'
@@ -50,6 +51,7 @@ createApp(App).use(createPinia()).use(router).mount('#app')
 window.navigate = path => router.push(path)
 window.road=useRoadNetworkStore()
 window.sim=useSimulationStore()
+window.playbackStore=()=>useSimulationStore(createPinia())
 window.rules=useTrafficRuleStore()
 window.editor=useEditorStateStore()
 window.projectStore=useProjectStore()
@@ -154,6 +156,55 @@ async function drawingFixture(t) {
   const snap = () => page.locator('.hud-snap').innerText()
   return { page, at, move, click, segments, errors, key, state, end, snap }
 }
+
+for (const isolated of [true,false]) {
+  test('S04: two congested junctions replay at every speed, shared memory = '+isolated, async t => {
+    const {page,errors} = await openEditor(t,isolated,true)
+    await checkReplay(page,isolated)
+    assert.deepEqual(errors,[])
+  })
+}
+
+test('S04: timeline retains fractional steps across speed changes and pause', async t => {
+  const {page,errors} = await openEditor(t)
+  await page.evaluate(() => {
+    sim.updateODPair(0,{volumePerHour:1e9})
+    window.nowMs = 0
+    performance.now = () => window.nowMs
+  })
+  const speed = page.locator('.bottom-timeline .speed-control select')
+  const advance = ms => page.evaluate(ms => { window.nowMs+=ms },ms)
+  const action = async (title,state) => {
+    await page.getByTitle(title,{exact:true}).click()
+    await page.waitForFunction(state=>sim.state===state,state)
+  }
+  await speed.selectOption('0.5')
+  await action('开始仿真','RUNNING')
+  await advance(120)
+  await speed.selectOption('8')
+  await advance(5)
+  await page.waitForFunction(()=>sim.currentTime===.1)
+  await advance(105)
+  await page.waitForFunction(()=>sim.currentTime===.9)
+  await action('暂停仿真','PAUSED')
+  await advance(60000)
+  await page.locator('.timeline-track').click()
+  assert.equal(await page.evaluate(()=>sim.currentTime),.9)
+  assert.equal(await page.locator('.stat').filter({hasText:'已发车'}).locator('.stat-value').innerText(),'1')
+  await speed.selectOption('1')
+  await action('开始仿真','RUNNING')
+  await advance(60)
+  await page.waitForFunction(()=>sim.currentTime===1)
+  await action('重置仿真','IDLE')
+  assert.deepEqual(await page.evaluate(()=>[sim.currentTime,sim.stats.totalVehicles,carMesh.count]),[0,0,0])
+  assert.deepEqual(errors,[])
+})
+
+test('S04: Worker reset and start replay initial traffic', async t => {
+  const {page,errors} = await openEditor(t,true,true)
+  await checkWorkerReset(page)
+  assert.deepEqual(errors,[])
+})
 
 test('S03: a drawn junction renders the Worker head along the edited guide and updates its lamps', async t => {
   const {page,click,key,segments,errors} = await drawingFixture(t)

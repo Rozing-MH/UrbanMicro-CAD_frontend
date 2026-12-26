@@ -59,7 +59,7 @@
       </div>
     </div>
 
-    <div class="timeline-track" @click="onSeek">
+    <div class="timeline-track" title="当前仿真进度">
       <div class="track-bg"></div>
       <div class="track-fill" :style="{ width: `${sim.progress * 100}%` }"></div>
       <div class="track-marker" :style="{ left: `${sim.progress * 100}%` }"></div>
@@ -70,6 +70,10 @@
         <div class="stats-empty">点击 ▶ 开始仿真以查看统计数据</div>
       </template>
       <template v-else>
+      <div class="stat">
+        <div class="stat-label">已发车</div>
+        <div class="stat-value">{{ sim.stats.totalVehicles }}</div>
+      </div>
       <div class="stat">
         <div class="stat-label"><CarIcon :size="12" /> 在线车辆</div>
         <div class="stat-value">{{ sim.vehicleCount }}</div>
@@ -231,13 +235,6 @@ function onSpeedChange(ev: Event): void {
   sim.setTimeScale(v)
 }
 
-function onSeek(ev: MouseEvent): void {
-  const target = ev.currentTarget as HTMLDivElement
-  const rect = target.getBoundingClientRect()
-  const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width))
-  sim.setCurrentTime(ratio * sim.simulatedDuration)
-}
-
 function setEvalDensity(): void {
   editor.setViewMode('TRAFFIC_VOLUME')
   evalStore.setEvalMode('DENSITY')
@@ -325,7 +322,7 @@ function setHiddenView(): void {
 .sep { margin: 0 6px; color: #6a7180; }
 .timeline-track {
   position: relative; height: 16px;
-  background: transparent; cursor: pointer;
+  background: transparent;
 }
 .track-bg, .track-fill {
   position: absolute; top: 7px; left: 0; height: 2px; border-radius: 2px;

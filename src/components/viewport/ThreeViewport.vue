@@ -3007,15 +3007,16 @@ onMounted(() => {
     if (simStore.state === 'RUNNING') {
       if (!simTickInFlight) {
         simTickInFlight = true
-        void simStore.tick().catch((error: unknown) => {
-          editorStore.setError(error instanceof Error ? '仿真暂停：' + error.message : '仿真计算失败，已暂停')
-        }).finally(() => {
-          simTickInFlight = false
+        void simStore.tick().then(frame => {
+          if (!frame) return
+          // 只读取已发布的批次，避免共享缓冲写入中途读到新位置和旧车数。
+          const { paths, ids } = vehiclePaths.value
+          vehicleRenderer.updateFromBuffer(simStore.getVehicleView(), frame.vehicleCount, paths, ids)
           updateTrafficLightRender()
           // Bridge lane metrics: evaluationStore now subscribes
           // to simulation:metrics-updated event automatically.
           // Only refresh visual overlays here.
-          if (simStore.laneMetrics.length > 0) {
+          if (frame.laneMetrics.length > 0) {
             if (evaluationStore.evalMode !== 'NONE') {
               // Heatmap: update segment overlays with fresh metrics
               for (const segment of roadStore.segments.values()) {
@@ -3045,31 +3046,29 @@ onMounted(() => {
               }
             }
           }
+        }).catch((error: unknown) => {
+          editorStore.setError(error instanceof Error ? '仿真暂停：' + error.message : '仿真计算失败，已暂停')
+        }).finally(() => {
+          simTickInFlight = false
         })
       }
-      const buf = simStore.getVehicleView()
-      if (buf) {
-        const { paths, ids } = vehiclePaths.value
-        vehicleRenderer.updateFromBuffer(buf, simStore.vehicleCount, paths, ids)
-        // Flight lines: render if enabled and simulation is running
-        if (evaluationStore.flightLineVisible) {
-          const laneGeos = new Map(
-            Array.from(roadStore.lanes.values()).map(l => [l.id, { id: l.id, segmentId: l.segmentId, startNodeId: '', endNodeId: '' }])
-          )
-          const segGeos = new Map(
-            Array.from(roadStore.segments.values()).map(s => [s.id, {
-              id: s.id, startNodeId: s.startNodeId, endNodeId: s.endNodeId,
-              centerLine: s.centerLine, startElevation: s.elevation.startZ, endElevation: s.elevation.endZ,
-            }])
-          )
-          const flFilter = evaluationStore.flightLineFilter
-          const flData = buildFlightLines(
-            simStore.vehicles, laneGeos, segGeos,
-            flFilter.selectedSegmentId, flFilter.selectedNodeId,
-          )
-          flightLines.renderFlightLines(flData)
-          flightLines.updateAnimation(0.016)
-        }
+      if (evaluationStore.flightLineVisible) {
+        const laneGeos = new Map(
+          Array.from(roadStore.lanes.values()).map(l => [l.id, { id: l.id, segmentId: l.segmentId, startNodeId: '', endNodeId: '' }])
+        )
+        const segGeos = new Map(
+          Array.from(roadStore.segments.values()).map(s => [s.id, {
+            id: s.id, startNodeId: s.startNodeId, endNodeId: s.endNodeId,
+            centerLine: s.centerLine, startElevation: s.elevation.startZ, endElevation: s.elevation.endZ,
+          }])
+        )
+        const flFilter = evaluationStore.flightLineFilter
+        const flData = buildFlightLines(
+          simStore.vehicles, laneGeos, segGeos,
+          flFilter.selectedSegmentId, flFilter.selectedNodeId,
+        )
+        flightLines.renderFlightLines(flData)
+        flightLines.updateAnimation(0.016)
       }
     }
   })

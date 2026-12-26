@@ -126,6 +126,10 @@ export const departureReasons = {
 
 export type DepartureFailure = keyof typeof departureReasons
 export const DEFAULT_FLOW_PER_HOUR = 360
+export const SIMULATION_STEP_MS = 100
+// 限制单次 RPC 工作量，且每批至多跨过一次 5 秒采样边界。
+export const MAX_STEPS_PER_BATCH = 20
+export const PLAYBACK_SEED = 1972
 
 export interface SimulationStats {
   /** 累计发车，未发车需求按原因另计。 */
