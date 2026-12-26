@@ -43,6 +43,15 @@ node Frontend/e2e/g03.mjs
 2. 每份非空场景用鼠标选路，设首车道 30 km/h、增加一条反向车道、外端高程改到 1 m，撤销和重做各三步。另存并打开，逐项比对拓扑和规则，检查原模板表和源工程历史。三种立交还检查桥段数、中心线去重、节点切口和端点，截图在 e2e/.cache/p03。
 3. 空白场景绘路，依次刷三种 ROAD_SECTION、两种非对称断面和通过 POST 保存的个人三车道，再另存重开。纯断面不进样例列表。第二个账号仅能列出九份共享场景，两个私人模板详情均返回 404。以 P03 OK、清理提示与退出码 0 为准。
 
+### S02 真实线程跟驰、变道与错过出口
+
+从 Frontend 运行 `node --test --test-name-pattern S02 e2e/editor.test.mjs` 和 `npm.cmd test -- --no-cache simulationMotion roadElevation`。使用[场景与帧检查](s02-checks.mjs)、Chrome、实际 Comlink Worker，种子 1972，步长 0.1 秒。可选初始在途数组见 [InitialVehicle](../src/types/simulation.ts)。普通缓冲区读取 frame.vehicleData，共享模式读取当前有效槽。
+
+1. checkPlatoon 用两段 70 + 20 m，限速 50 → 5 km/h，流量 1e9 辆/小时强制每步一次需求。350 帧按原发车顺序比较车头里程，扣除 4.5 m 后需至少 2 m，检查跨段和实际到达。另用 5 m 入口与下段公交验证车尾阻塞。
+2. checkBraking 在 200 m 路上用 10 m/s 小客车跟随 4 m/s 自行车，另放远车，逐帧复算 IDM，倒序注入并换缓冲区需一致。另测 13 m/s 追近静止公交、低速入口和自定义期望速度与加速度。参数面板清空或填非法数须复原，上一有效命令可撤销重做。
+3. checkChanges 比较本车和目标车道前后车，按[计算口径](../docs/第二轮开发/05-路网编辑器专项设计.md)逐帧复算。近后车需要 −4.285 m/s² 时拒绝。另一组净增益约 1.622 m/s²，阈值 1.62 放行、1.63 拒绝。检查 20 帧不等宽横移、双道净距、反向车道、同位抢道、实线、隔离带和公交准入。
+4. checkExits 逐帧核对经过车道序列。计划 s0 左转，实际在仅直行的 s1。提前纠正走 s1 → s0 → turn0，实线或太晚时走 s1 → east0 → east1 → turn0。禁掉头后停在 s1，零到达。另验原计划出口不能因超车丢失，两车同帧汇入须依次通过。
+
 ### S01 真实线程需求与路线
 
 从 Frontend 运行 `node --test --test-name-pattern S01 e2e/editor.test.mjs` 和 `npm.cmd test -- --no-cache simulationRoutes roadElevation`。工程接口模拟，Chrome 内使用实际编辑器、仿真输入与 Comlink Worker。

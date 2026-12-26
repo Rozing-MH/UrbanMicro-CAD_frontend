@@ -1,3 +1,4 @@
+import { checkPlatoon, checkBraking, checkChanges, checkExits } from './s02-checks.mjs'
 import { bridge10, reachable } from './g01-checks.mjs'
 import { checkRenderedPaths } from './render-checks.mjs'
 import assert from 'node:assert/strict'
@@ -151,6 +152,38 @@ async function drawingFixture(t) {
   const snap = () => page.locator('.hud-snap').innerText()
   return { page, at, move, click, segments, errors, key, state, end, snap }
 }
+
+test('S02: invalid parameters do not replace inputs or enter undo history', async t => {
+  const {page, errors} = await openEditor(t)
+  await page.getByTitle('仿真参数').click()
+  const speed = page.getByLabel('期望速度 (m/s)')
+  const braking = page.getByLabel('舒适减速度 (m/s²)')
+  const threshold = page.getByLabel('变道阈值')
+  for (const [field,value,expected] of [[speed,'8','8'],[braking,'0','2'],[speed,'','8'],[threshold,'-1','0.1']]) {
+    await field.fill(value)
+    await field.blur()
+    assert.equal(await field.inputValue(),expected)
+  }
+  await page.locator('button[title*="Ctrl+Z"]').click()
+  assert.equal(await speed.inputValue(),'13.9')
+  await page.locator('button[title*="Ctrl+Y"]').click()
+  assert.equal(await speed.inputValue(),'8')
+  assert.deepEqual(errors, [])
+})
+
+for (const check of [checkBraking, checkChanges, checkExits]) {
+  test('S02: ' + check.name, async t => {
+    const {page, errors} = await openEditor(t)
+    await check(page)
+    assert.deepEqual(errors, [])
+  })
+}
+
+test('S02: platoon entering a slow lane respects speed and bumper gaps', async t => {
+  const {page, errors} = await openEditor(t)
+  await checkPlatoon(page)
+  assert.deepEqual(errors, [])
+})
 
 test('S01 D06: disconnected OD never departs or counts as arrived', async t => {
   const {page, click, segments, key, errors} = await drawingFixture(t)

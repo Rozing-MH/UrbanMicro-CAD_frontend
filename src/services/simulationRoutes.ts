@@ -2,6 +2,7 @@ import type { TopologyData } from '@/types/road-network'
 import type { LaneConnector, LaneRestriction, RuleData } from '@/types/traffic-rule'
 import type { DepartureFailure, RouteWaypoint, VehicleType } from '@/types/simulation'
 import { buildLaneMovements, laneArrowKey } from './laneMovements'
+import { laneLayout } from '@/utils/roadProfiles'
 
 export interface DirectedLane {
   id: string
@@ -37,6 +38,7 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
   const starts = new Map<string, DirectedLane[]>()
   const restrictions = new Map<string, LaneRestriction>()
   const adjacent = new Map<string, string>()
+  const medians = new Map(topology.segments.map(s => [s.id, laneLayout(s.profile).medianIndex]))
   const sideKey = (segment: string, index: number, reverse: boolean) => JSON.stringify([segment, index, reverse])
   topology.lanes.forEach((lane, bufferIndex) => {
     const seg = segments.get(lane.segmentId)
@@ -62,8 +64,18 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
   for (const lane of lanes.values()) {
     const { segmentId, index } = physical.get(lane.physicalId)!
     const side = lane.reverse ? -1 : 1
-    lane.leftLaneId = adjacent.get(sideKey(segmentId, index - side, lane.reverse)) ?? null
-    lane.rightLaneId = adjacent.get(sideKey(segmentId, index + side, lane.reverse)) ?? null
+    function neighbour(i: number) {
+      const id = adjacent.get(sideKey(segmentId, i, lane.reverse))
+      if (!id || medians.get(segmentId) === Math.max(i, index)) return null
+      // T02 标线归断面序号较小的车道，两侧车辆都不能穿越这条实线。
+      const boundary = restrictions.get(i < index ? id : lane.id)
+      if (boundary?.markingType?.includes('SOLID')) return null
+      if (!boundary && physical.get(lanes.get(id)!.physicalId)!.direction !== physical.get(lane.physicalId)!.direction) return null
+      return id
+    }
+    const rule = restrictions.get(lane.id)
+    lane.leftLaneId = rule?.allowLeftChange === false ? null : neighbour(index - side)
+    lane.rightLaneId = rule?.allowRightChange === false ? null : neighbour(index + side)
     const row = junctions.get(lane.endNodeId)?.incoming.get(lane.physicalId)
     for (const { link, banned, excluded } of row?.movements ?? []) {
       if (banned || excluded) continue
@@ -131,7 +143,7 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
 
   function plan(
     from: string, to: string | undefined, type: VehicleType,
-    clear: (id: string) => boolean, random: () => number,
+    clear: (id: string, path?: RouteWaypoint[]) => boolean, random: () => number,
   ): Departure {
     if (to !== undefined) {
       if (from === to || !nodes.has(from) || !nodes.has(to)) return 'INVALID_OD'
@@ -142,7 +154,7 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
         cache.set(key, options)
       }
       if (typeof options === 'string') return options
-      return options.find(route => clear(route[0].laneId)) ?? 'BLOCKED'
+      return options.find(route => clear(route[0].laneId,route)) ?? 'BLOCKED'
     }
 
     // 默认流量从每个有出向车道的节点抽样，随机选择合法入口、出口或在当前端点结束。
@@ -157,12 +169,17 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
       visited.add(lane.endNodeId)
       const exits = [...lane.exits.keys()].filter(id => allows(id, type) && !visited.has(lanes.get(id)!.endNodeId))
       const next = exits[Math.floor(random() * (exits.length + 1))]
-      if (!next) return path
+      if (!next) return clear(path[0].laneId,path) ? path : 'BLOCKED'
       path.push({ laneId: next, connectorId: lane.exits.get(next)!.id })
       lane = lanes.get(next)!
     }
   }
 
   const lengths = new Map([...lanes.values()].map(l => [l.physicalId, l.length]))
-  return { lanes, starts, restrictions, lengths, allows, plan }
+  function fromLane(id: string, destination: string, type: VehicleType) {
+    if (!nodes.has(destination) || !lanes.has(id) || !allows(id, type)) return
+    return shortest(lanes.get(id)!, destination, type)?.path
+  }
+
+  return { lanes, starts, restrictions, lengths, allows, plan, fromLane }
 }

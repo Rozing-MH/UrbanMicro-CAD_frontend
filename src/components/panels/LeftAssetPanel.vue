@@ -352,13 +352,25 @@ function onRemoveODPair(index: number): void {
 function onIDMChange(field: keyof IDMParams, ev: Event): void {
   const sessionId = editor.historySessionId
   if (!sessionId) return
-  historyStack.execute(new SetIDMParamsCommand({ [field]: eventNumber(ev) } as Partial<IDMParams>), sessionId)
+  const input = ev.target as HTMLInputElement
+  const value = input.valueAsNumber
+  if (!Number.isFinite(value) || value <= 0) {
+    input.value = String(sim.idmParams[field])
+    return
+  }
+  historyStack.execute(new SetIDMParamsCommand({ [field]: value }), sessionId)
 }
 
 function onMOBILChange(field: keyof MOBILParams, ev: Event): void {
   const sessionId = editor.historySessionId
   if (!sessionId) return
-  historyStack.execute(new SetMOBILParamsCommand({ [field]: eventNumber(ev) } as Partial<MOBILParams>), sessionId)
+  const input = ev.target as HTMLInputElement
+  const value = input.valueAsNumber
+  if (!Number.isFinite(value) || value < 0) {
+    input.value = String(sim.mobilParams[field])
+    return
+  }
+  historyStack.execute(new SetMOBILParamsCommand({ [field]: value }), sessionId)
 }
 
 function onTemplateSaved({ profile }: { profile: CrossSectionProfile }): void {

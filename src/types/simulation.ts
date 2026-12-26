@@ -30,11 +30,22 @@ export interface RoutePlan {
 
 export type LaneChangeState = 'NONE' | 'PREPARING' | 'CHANGING_LEFT' | 'CHANGING_RIGHT'
 
+/** 可重放的初始在途车辆，索引对应 topology.lanes。计划入口可与实际入口不同。 */
+export interface InitialVehicle {
+  laneIndex: number
+  reverse?: boolean
+  progress: number
+  speed: number
+  type: VehicleType
+  plannedLaneIndex?: number
+  toNodeId?: string
+}
+
 export interface SimVehicle {
   id: string
   type: VehicleType
   currentLaneId: string
-  progress: number
+  progress: number // 车头沿行驶方向的路段里程比例
   currentSpeed: number
   lateralOffset: number
   targetLaneId: string | null

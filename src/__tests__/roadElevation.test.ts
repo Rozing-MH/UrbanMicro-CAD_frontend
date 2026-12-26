@@ -3,10 +3,27 @@ import { shallowRef } from 'vue'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { useVehicleRenderer } from '@/composables/useVehicleRenderer'
 import { roadSections } from '@/services/roadElevation'
-import { VEHICLE_BUFFER_OFFSETS, VEHICLE_BUFFER_STRIDE } from '@/types/simulation'
+import { VEHICLE_BUFFER_OFFSETS, VEHICLE_BUFFER_STRIDE, VEHICLE_SPECS } from '@/types/simulation'
 
 describe('G02 horizontal stationing', () => {
   const sections = roadSections([{x:0,y:0},{x:10,y:0},{x:100,y:0}], {startZ:0,endZ:4})
+
+  it.each([false,true])('S02 keeps lateral metres relative to the travel direction, reverse=%s', reverse => {
+    const scene = new THREE.Scene()
+    const renderer = useVehicleRenderer(shallowRef(scene))
+    renderer.init()
+    try {
+      const paths = new Map([['lane',{sections, offset:1, reverse}]])
+      const buffer = new Float32Array(VEHICLE_BUFFER_STRIDE)
+      buffer[VEHICLE_BUFFER_OFFSETS.progress] = .5
+      buffer[VEHICLE_BUFFER_OFFSETS.lateralOffset] = 1.625
+      renderer.updateFromBuffer(buffer,1,paths,['lane'])
+      const mesh = scene.getObjectByName('wheels-CAR') as THREE.InstancedMesh
+      expect(mesh.instanceMatrix.array[14]).toBeCloseTo(1+(reverse ? -1 : 1)*1.625)
+    } finally {
+      renderer.dispose()
+    }
+  })
 
   it('uses horizontal distance for the road profile, texture and surface normals', () => {
     const mesh = triangulateRibbon(sections, 5)
@@ -34,7 +51,7 @@ describe('G02 horizontal stationing', () => {
         renderer.updateFromBuffer(buffer,1,lanes,['lane'])
         expect(mesh.count).toBe(1)
         mesh.getMatrixAt(0,transform)
-        const contact = new THREE.Vector3(0,-.7,0).applyMatrix4(transform)
+        const contact = new THREE.Vector3(0,-.7,VEHICLE_SPECS.CAR.length/2).applyMatrix4(transform)
         const fraction = reverse ? 1-progress : progress
         expect(contact.x).toBeCloseTo(fraction*100,4)
         expect(contact.y).toBeCloseTo(fraction*4,5)

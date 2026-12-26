@@ -15,9 +15,6 @@ const VEHICLE_COLORS: Record<string, number> = {
   TRAM: 0xce93d8,
 }
 
-/** Perpendicular offset scale: 1 unit of lateralOffset ≈ this many world units */
-const LATERAL_SCALE = 3.0
-
 export interface VehicleLane {
   sections: RoadSection[]
   offset: number
@@ -81,20 +78,22 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
 
   const target = new THREE.Vector3()
 
-  function positionVehicle(lane: VehicleLane, progress: number, lateralOffset: number, reverse = lane.reverse): void {
+  function positionVehicle(lane: VehicleLane, progress: number, lateralOffset: number, length: number, reverse = lane.reverse): void {
     const { sections, offset } = lane
     const travel = reverse ? -1 : 1
     const arc = THREE.MathUtils.clamp(reverse ? 1 - progress : progress, 0, 1) * sections[sections.length - 1].arc
     const i = sectionInterval(sections, arc)
     const a = sections[i], b = sections[i + 1]
     const t = (arc - a.arc) / (b.arc - a.arc || 1)
-    const d = offset - travel * lateralOffset * LATERAL_SCALE
+    const d = offset + travel * lateralOffset
     const dx = b.x - a.x + d * (b.nx - a.nx)
     const dy = b.y - a.y + d * (b.ny - a.ny)
     const dz = b.z - a.z
     dummy.position.set(a.x + d * a.nx + dx * t, a.z + dz * t, a.y + d * a.ny + dy * t)
     target.set(dx, dz, dy).multiplyScalar(travel).add(dummy.position)
     dummy.lookAt(target)
+    // Worker 以车头为里程基准，模型原点在车身中心。
+    dummy.translateZ(-length / 2)
     // 沿局部上轴抬升，前后轮随坡度同步俯仰。
     dummy.translateY(0.7)
     dummy.updateMatrix()
@@ -114,7 +113,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       const idx = counts.get(veh.type) ?? 0
       if (idx >= MAX_VEHICLES) continue
 
-      positionVehicle(positions, veh.progress, veh.lateralOffset)
+      positionVehicle(positions, veh.progress, veh.lateralOffset, VEHICLE_SPECS[veh.type].length)
       mesh.setMatrixAt(idx, dummy.matrix)
       counts.set(veh.type, idx + 1)
     }
@@ -151,7 +150,8 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       const positions = lanePositions.get(laneId)
       if (!positions || positions.sections.length < 2) continue
 
-      positionVehicle(positions, progress, lateralOffset, positions.reverse || !!vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.reverse])
+      positionVehicle(positions, progress, lateralOffset, VEHICLE_SPECS[vehicleType].length,
+        positions.reverse || !!vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.reverse])
 
       const rendered = renderedCounts.get(vehicleType) ?? 0
       mesh.setMatrixAt(rendered, dummy.matrix)

@@ -6,7 +6,8 @@ import type {
   SimulationFrame,
   VehicleMixConfig,
   VehicleType,
-  VehicleSpec,
+  InitialVehicle,
+  RouteWaypoint,
   SimulationStats,
   DepartureFailure,
   LaneMetricSnapshot,
@@ -23,7 +24,8 @@ import {
   VEHICLE_SPECS,
 } from '@/types/simulation'
 
-import { buildRoutes } from '@/services/simulationRoutes'
+import { buildRoutes, type DirectedLane } from '@/services/simulationRoutes'
+import { TrafficStep } from '@/services/simulationMotion'
 
 let routes: ReturnType<typeof buildRoutes>
 
@@ -66,8 +68,6 @@ interface SimContext {
   // Vehicle data
   vehicleBuffer: Float32Array | null
   vehicles: Map<string, SimVehicle>
-  /** lane ID → vehicle IDs sorted by progress descending (leader first) */
-  laneVehicleIndex: Map<string, string[]>
   completedVehicles: number
   time: number
   running: boolean
@@ -102,7 +102,6 @@ const ctx: SimContext = {
 
   vehicleBuffer: null,
   vehicles: new Map(),
-  laneVehicleIndex: new Map(),
   pidState: new Map(),
   laneStats: new Map(),
   statsInterval: 5, // compute stats every 5 sim-seconds
@@ -143,286 +142,6 @@ function buildIndices(topology: TopologyData, rules: RuleData): void {
 }
 
 // ============================================================
-// Lane Vehicle Index
-// ============================================================
-
-function addToLaneIndex(laneId: string, vehicleId: string): void {
-  const list = ctx.laneVehicleIndex.get(laneId)
-  if (!list) {
-    ctx.laneVehicleIndex.set(laneId, [vehicleId])
-    return
-  }
-  // Insert sorted by progress descending (leader first)
-  const veh = ctx.vehicles.get(vehicleId)
-  if (!veh) { list.push(vehicleId); return }
-  let inserted = false
-  for (let i = 0; i < list.length; i++) {
-    const other = ctx.vehicles.get(list[i])
-    if (other && other.progress < veh.progress) {
-      list.splice(i, 0, vehicleId)
-      inserted = true
-      break
-    }
-  }
-  if (!inserted) list.push(vehicleId)
-}
-
-function removeFromLaneIndex(laneId: string, vehicleId: string): void {
-  const list = ctx.laneVehicleIndex.get(laneId)
-  if (!list) return
-  const idx = list.indexOf(vehicleId)
-  if (idx >= 0) list.splice(idx, 1)
-}
-
-function findLeader(vehicle: SimVehicle): SimVehicle | null {
-  const list = ctx.laneVehicleIndex.get(vehicle.currentLaneId)
-  if (!list) return null
-  // List is sorted by progress descending; find the first vehicle ahead
-  for (const vid of list) {
-    if (vid === vehicle.id) continue
-    const other = ctx.vehicles.get(vid)
-    if (other && other.progress > vehicle.progress) return other
-  }
-  return null
-}
-
-function findFollower(vehicle: SimVehicle, laneId: string): SimVehicle | null {
-  const list = ctx.laneVehicleIndex.get(laneId)
-  if (!list) return null
-  let closest: SimVehicle | null = null
-  let closestProgress = Infinity
-  for (const vid of list) {
-    if (vid === vehicle.id) continue
-    const other = ctx.vehicles.get(vid)
-    if (other && other.progress < vehicle.progress && other.progress < closestProgress) {
-      closest = other
-      closestProgress = other.progress
-    }
-  }
-  return closest
-}
-
-// ============================================================
-// IDM Car-Following Model
-// ============================================================
-
-function idmAcceleration(
-  speed: number,
-  desiredSpeed: number,
-  leaderSpeed: number | null,
-  gap: number | null,
-  params: IDMParams,
-  vehicleSpec: VehicleSpec,
-): number {
-  const v0 = desiredSpeed
-  const v = speed
-  const a = vehicleSpec.acceleration
-  const b = vehicleSpec.comfortableDeceleration
-  const s0 = params.minGap
-  const T = params.safeTimeHeadway
-  const delta = params.delta
-
-  if (leaderSpeed === null || gap === null) {
-    // Free driving: no leader
-    const sStar = s0 + v * T
-    const freeRoad = 1 - Math.pow(v / Math.max(v0, 0.1), delta)
-    return a * freeRoad
-  }
-
-  // Following: compute desired gap
-  const deltaV = v - leaderSpeed
-  const safeGap = Math.max(gap, 0.1)
-  const sStar = s0 + Math.max(0, v * T + (v * deltaV) / (2 * Math.sqrt(a * b)))
-  const freeRoad = 1 - Math.pow(v / Math.max(v0, 0.1), delta)
-  const interaction = Math.pow(sStar / safeGap, 2)
-  return a * (freeRoad - interaction)
-}
-
-function computeIDMAcceleration(vehicle: SimVehicle): number {
-  if (!ctx.idmParams) return 0
-  const spec = VEHICLE_SPECS[vehicle.type]
-  const geo = routes.lanes.get(vehicle.currentLaneId)
-  const laneLength = geo?.length ?? 100
-
-  // Speed limit from lane restriction
-  const restriction = routes.restrictions.get(vehicle.currentLaneId)
-  const speedLimitMs = restriction?.speedLimit && restriction.speedLimit > 0
-    ? (restriction.speedLimit / 3.6)
-    : spec.maxSpeed / 3.6
-  const v0 = Math.min(spec.maxSpeed / 3.6, speedLimitMs)
-
-  // Find leader
-  const leader = findLeader(vehicle)
-
-  if (!leader) {
-    return idmAcceleration(vehicle.currentSpeed, v0, null, null, ctx.idmParams, spec)
-  }
-
-  // Gap calculation: distance from vehicle front to leader rear
-  const leaderSpec = VEHICLE_SPECS[leader.type]
-  const progressDiff = leader.progress - vehicle.progress
-  const gap = progressDiff * laneLength - leaderSpec.length
-
-  return idmAcceleration(
-    vehicle.currentSpeed,
-    v0,
-    leader.currentSpeed,
-    gap,
-    ctx.idmParams,
-    spec,
-  )
-}
-
-// ============================================================
-// MOBIL Lane Change Model
-// ============================================================
-
-interface LaneChangeDecision {
-  shouldChange: boolean
-  targetLaneId: string | null
-  direction: 'NONE' | 'LEFT' | 'RIGHT'
-}
-
-function computeMOBILDecision(vehicle: SimVehicle): LaneChangeDecision {
-  if (!ctx.mobilParams || !ctx.idmParams) {
-    return { shouldChange: false, targetLaneId: null, direction: 'NONE' }
-  }
-
-  const geo = routes.lanes.get(vehicle.currentLaneId)
-  if (!geo) return { shouldChange: false, targetLaneId: null, direction: 'NONE' }
-
-  const restriction = routes.restrictions.get(vehicle.currentLaneId)
-  // Check if lane change is allowed
-  const canGoLeft = restriction ? restriction.allowLeftChange : true
-  const canGoRight = restriction ? restriction.allowRightChange : true
-  if (!canGoLeft && !canGoRight) {
-    return { shouldChange: false, targetLaneId: null, direction: 'NONE' }
-  }
-
-  const { bSafe, politenessFactor, threshold } = ctx.mobilParams
-  const spec = VEHICLE_SPECS[vehicle.type]
-  // Use clamped acceleration consistent with stepVehicles clamping
-  const rawAcc = computeIDMAcceleration(vehicle)
-  const currentAcc = Math.max(-spec.comfortableDeceleration * 2, Math.min(spec.acceleration, rawAcc))
-
-  let bestDecision: LaneChangeDecision = { shouldChange: false, targetLaneId: null, direction: 'NONE' }
-  let bestGain = threshold // Must exceed threshold to trigger
-
-  // Evaluate left lane
-  if (canGoLeft && geo.leftLaneId) {
-    const decision = evaluateLaneChange(
-      vehicle, geo.leftLaneId, currentAcc, spec, bSafe, politenessFactor,
-    )
-    if (decision.shouldChange && decision.gain > bestGain) {
-      bestGain = decision.gain
-      bestDecision = { shouldChange: true, targetLaneId: geo.leftLaneId, direction: 'LEFT' }
-    }
-  }
-
-  // Evaluate right lane
-  if (canGoRight && geo.rightLaneId) {
-    const decision = evaluateLaneChange(
-      vehicle, geo.rightLaneId, currentAcc, spec, bSafe, politenessFactor,
-    )
-    if (decision.shouldChange && decision.gain > bestGain) {
-      bestGain = decision.gain
-      bestDecision = { shouldChange: true, targetLaneId: geo.rightLaneId, direction: 'RIGHT' }
-    }
-  }
-
-  return bestDecision
-}
-
-function evaluateLaneChange(
-  vehicle: SimVehicle,
-  targetLaneId: string,
-  currentAcc: number,
-  vehicleSpec: VehicleSpec,
-  bSafe: number,
-  politenessFactor: number,
-): { shouldChange: boolean; gain: number } {
-  // 横向变道必须保留下一出口。末段的同向邻道具有相同终点。
-  const next = vehicle.plannedRoute[vehicle.currentRouteIndex + 1]
-  if (!routes.allows(targetLaneId, vehicle.type) || (next && !routes.lanes.get(targetLaneId)?.exits.has(next.laneId))) {
-    return { shouldChange: false, gain: -Infinity }
-  }
-
-  // Acceleration in target lane (with target lane leader)
-  const targetLeader = findLeaderInLane(vehicle, targetLaneId)
-  const geo = routes.lanes.get(vehicle.currentLaneId)
-  const laneLength = geo?.length ?? 100
-
-  // Use target lane speed limit
-  const targetLaneRestriction = routes.restrictions.get(targetLaneId)
-  const targetSpeedLimitMs = targetLaneRestriction?.speedLimit && targetLaneRestriction.speedLimit > 0
-    ? targetLaneRestriction.speedLimit / 3.6
-    : vehicleSpec.maxSpeed / 3.6
-  const v0 = Math.min(vehicleSpec.maxSpeed / 3.6, targetSpeedLimitMs)
-
-  let accInTarget: number
-  if (!targetLeader) {
-    accInTarget = idmAcceleration(vehicle.currentSpeed, v0, null, null, ctx.idmParams!, vehicleSpec)
-  } else {
-    const progressDiff = targetLeader.progress - vehicle.progress
-    const gap = progressDiff * laneLength - VEHICLE_SPECS[targetLeader.type].length
-    accInTarget = idmAcceleration(vehicle.currentSpeed, v0, targetLeader.currentSpeed, gap, ctx.idmParams!, vehicleSpec)
-  }
-
-  // Follower in target lane
-  const targetFollower = findFollowerInLane(vehicle, targetLaneId)
-  if (!targetFollower) {
-    // No follower: safety criterion automatically satisfied
-    const gain = accInTarget - currentAcc
-    return { shouldChange: gain > 0, gain }
-  }
-
-  // Follower's new acceleration if we move there
-  const followerSpec = VEHICLE_SPECS[targetFollower.type]
-  const followerGap = (vehicle.progress - targetFollower.progress) * laneLength - vehicleSpec.length
-  const accFollowerNew = idmAcceleration(
-    targetFollower.currentSpeed, followerSpec.maxSpeed / 3.6,
-    vehicle.currentSpeed, followerGap, ctx.idmParams!, followerSpec,
-  )
-
-  // Safety criterion: follower deceleration must not exceed bSafe
-  if (accFollowerNew < -bSafe) {
-    return { shouldChange: false, gain: -Infinity }
-  }
-
-  // Incentive criterion: gain - p * decel > 0
-  const followerCurrentAcc = computeIDMAcceleration(targetFollower)
-  const decel = followerCurrentAcc - accFollowerNew
-  const gain = (accInTarget - currentAcc) - politenessFactor * decel
-
-  return { shouldChange: gain > 0, gain }
-}
-
-function findLeaderInLane(vehicle: SimVehicle, laneId: string): SimVehicle | null {
-  const list = ctx.laneVehicleIndex.get(laneId)
-  if (!list) return null
-  for (const vid of list) {
-    const other = ctx.vehicles.get(vid)
-    if (other && other.progress > vehicle.progress) return other
-  }
-  return null
-}
-
-function findFollowerInLane(vehicle: SimVehicle, laneId: string): SimVehicle | null {
-  const list = ctx.laneVehicleIndex.get(laneId)
-  if (!list) return null
-  let closest: SimVehicle | null = null
-  let closestProgress = Infinity
-  for (const vid of list) {
-    const other = ctx.vehicles.get(vid)
-    if (other && other.progress < vehicle.progress && other.progress < closestProgress) {
-      closest = other
-      closestProgress = other.progress
-    }
-  }
-  return closest
-}
-
-// ============================================================
 // Signal State Machine
 // ============================================================
 
@@ -459,17 +178,15 @@ function updateSignals(dt: number): void {
   }
 }
 
-function isGreenForLane(laneId: string): boolean {
-  // Find which node this lane approaches
-  const geo = routes.lanes.get(laneId)
-  if (!geo) return true // No geometry info → assume green
+function mustStop(lane: DirectedLane, car: SimVehicle) {
+  const signal = ctx.signalStates.get(lane.endNodeId)
+  if (!signal || signal.greenLanes.has(lane.physicalId)) return false
+  const stoppingDist = car.currentSpeed ** 2 / (2 * VEHICLE_SPECS[car.type].comfortableDeceleration)
+  return !(signal.isYellow && (1-car.progress)*lane.length < stoppingDist * 1.5)
+}
 
-  // A lane approaching a node means vehicles on this lane are heading toward the end node
-  const endNodeId = geo.endNodeId
-  const signal = ctx.signalStates.get(endNodeId)
-  if (!signal) return true // No signal at this node → yield, assume passable
-
-  return signal.greenLanes.has(geo.physicalId)
+function trafficStep() {
+  return new TrafficStep(routes, ctx.idmParams!, ctx.mobilParams!, mustStop, ctx.vehicles.values())
 }
 
 // ============================================================
@@ -495,48 +212,59 @@ function sampleVehicleType(): VehicleType {
   return 'CAR'
 }
 
-function entranceClear(id: string): boolean {
-  const length = routes.lanes.get(id)!.length
-  for (const vid of ctx.laneVehicleIndex.get(id) ?? []) {
-    const leader = ctx.vehicles.get(vid)!
-    if (leader.progress * length < VEHICLE_SPECS[leader.type].length + ctx.idmParams!.minGap) return false
+function addVehicle(traffic: TrafficStep, type: VehicleType, plannedRoute: RouteWaypoint[],
+  currentLaneId = plannedRoute[0].laneId, progress = 0, speed = 5) {
+  const id = 'v_' + ++ctx.totalVehicles
+  const car: SimVehicle = {
+    id, type, currentLaneId, plannedRoute, progress,
+    currentSpeed: Math.min(speed, traffic.limit(currentLaneId, type)), lateralOffset: 0,
+    targetLaneId: null, laneChangeState: 'NONE', laneChangeProgress: 0,
+    currentRouteIndex: 0, totalDistanceTraveled: 0, spawnTime: ctx.time,
   }
-  return true
+  ctx.vehicles.set(id, car)
+  traffic.add(car)
+}
+
+function loadInitial(initial: InitialVehicle[]) {
+  const traffic = trafficStep()
+  const lanes = [...routes.lanes.values()]
+  for (const {laneIndex, reverse = false, plannedLaneIndex = laneIndex, toNodeId, type, progress, speed} of initial) {
+    const lane = lanes.find(l => l.bufferIndex === laneIndex && l.reverse === reverse)
+    const start = lanes.find(l => l.bufferIndex === plannedLaneIndex && l.reverse === reverse)
+    if (!lane || !start || lane.startNodeId !== start.startNodeId || lane.endNodeId !== start.endNodeId ||
+        !(progress >= 0 && progress < 1) || !Number.isFinite(speed) || speed < 0 ||
+        !routes.allows(lane.id,type) || ctx.vehicles.size >= MAX_VEHICLES) throw Error('初始车辆无效')
+    const plan = routes.fromLane(start.id,toNodeId ?? start.endNodeId,type)
+    if (!plan) throw Error('初始车辆没有合法计划路线')
+    addVehicle(traffic,type,plan,lane.id,progress,speed)
+  }
 }
 
 function rejectDeparture(reason: DepartureFailure) {
   ctx.unserved[reason] = (ctx.unserved[reason] ?? 0) + 1
 }
 
-function attemptDeparture(from: string, to?: string) {
+function attemptDeparture(traffic: TrafficStep, from: string, to?: string) {
   const type = sampleVehicleType()
-  const plannedRoute = routes.plan(from, to, type, entranceClear, ctx.random)
+  const plannedRoute = routes.plan(from, to, type, (id,path) => traffic.entranceClear(id,type,path), ctx.random)
   if (typeof plannedRoute === 'string') return rejectDeparture(plannedRoute)
   if (ctx.vehicles.size >= MAX_VEHICLES) return rejectDeparture('CAPACITY')
-  const id = 'v_' + ++ctx.totalVehicles
-  const currentLaneId = plannedRoute[0].laneId
-  ctx.vehicles.set(id, {
-    id, type, currentLaneId, plannedRoute,
-    progress: 0, currentSpeed: 5, lateralOffset: 0,
-    targetLaneId: null, laneChangeState: 'NONE', laneChangeProgress: 0,
-    currentRouteIndex: 0, totalDistanceTraveled: 0, spawnTime: ctx.time,
-  })
-  addToLaneIndex(currentLaneId, id)
+  addVehicle(traffic,type,plannedRoute)
 }
 
-function spawnVehicles(dt: number): void {
+function spawnVehicles(traffic: TrafficStep, dt: number): void {
   if (!ctx.odMatrix || dt <= 0) return
   const pairs = ctx.odMatrix.pairs
   if (!pairs.length) {
     const probability = -Math.expm1(-DEFAULT_FLOW_PER_HOUR * dt / 3600)
     for (const from of routes.starts.keys()) {
-      if (ctx.random() < probability) attemptDeparture(from)
+      if (ctx.random() < probability) attemptDeparture(traffic,from)
     }
     return
   }
   for (const { fromNodeId, toNodeId, volumePerHour } of pairs) {
     if (!(volumePerHour > 0)) continue
-    if (ctx.random() < -Math.expm1(-volumePerHour * dt / 3600)) attemptDeparture(fromNodeId, toNodeId ?? '')
+    if (ctx.random() < -Math.expm1(-volumePerHour * dt / 3600)) attemptDeparture(traffic,fromNodeId, toNodeId ?? '')
   }
 }
 
@@ -660,170 +388,17 @@ function updateLaneStats(): void {
 // Vehicle Step
 // ============================================================
 
-function stepVehicles(dt: number): void {
-  if (!ctx.idmParams) return
-  const toRemove: string[] = []
-  const laneChanges: Array<{ vehicleId: string; fromLane: string; toLane: string; targetProgress: number }> = []
-
-  for (const [id, veh] of ctx.vehicles) {
-    const geo = routes.lanes.get(veh.currentLaneId)
-    const laneLength = Math.max(geo?.length ?? 100, 0.1)
-
-    // --- IDM acceleration ---
-    let acc = computeIDMAcceleration(veh)
-
-    // --- Signal: check if approaching red light ---
-    if (geo) {
-      const green = isGreenForLane(veh.currentLaneId)
-      if (!green) {
-        const distToStop = (1 - veh.progress) * laneLength
-        const spec = VEHICLE_SPECS[veh.type]
-        // Dilemma zone: during yellow, allow passage if too close to stop comfortably
-        const signalState = ctx.signalStates.get(geo.endNodeId)
-        const stoppingDist = (veh.currentSpeed * veh.currentSpeed) / (2 * spec.comfortableDeceleration)
-        const inDilemmaZone = signalState?.isYellow && distToStop < stoppingDist * 1.5
-
-        if (!inDilemmaZone) {
-          // Approaching red: compute distance to stop line (end of lane)
-          const leader = findLeader(veh)
-
-          // If no leader or stop line is closer than leader, decelerate toward stop
-          if (!leader || distToStop < ((leader.progress - veh.progress) * laneLength - VEHICLE_SPECS[leader.type].length)) {
-            // IDM with virtual stopped vehicle at stop line
-            const stopLineGap = Math.max(distToStop - 0.5, 0.1)
-            acc = idmAcceleration(
-              veh.currentSpeed,
-              spec.maxSpeed / 3.6,
-              0, // leader speed = 0 (stopped)
-              stopLineGap,
-              ctx.idmParams,
-              spec,
-            )
-          }
-        }
-      }
-    }
-
-    // Clamp acceleration
-    const spec = VEHICLE_SPECS[veh.type]
-    acc = Math.max(-spec.comfortableDeceleration * 2, Math.min(spec.acceleration, acc))
-
-    // --- Update speed and progress ---
-    const newSpeed = Math.max(0, veh.currentSpeed + acc * dt)
-    const distanceTraveled = ((veh.currentSpeed + newSpeed) / 2) * dt // Trapezoidal integration
-    const progressDelta = distanceTraveled / laneLength
-    const newProgress = veh.progress + progressDelta
-
-    // --- Check lane transition ---
-    if (newProgress >= 1.0) {
-      const nextLaneId = veh.plannedRoute[veh.currentRouteIndex + 1]?.laneId
-      if (nextLaneId) {
-        // Transition to next lane
-        const nextGeo = routes.lanes.get(nextLaneId)
-        const nextLength = nextGeo?.length ?? 100
-        const overflow = newProgress - 1.0
-        const nextProgress = overflow * (laneLength / nextLength)
-
-        laneChanges.push({
-          vehicleId: id,
-          fromLane: veh.currentLaneId,
-          toLane: nextLaneId,
-          targetProgress: Math.min(nextProgress, 0.99),
-        })
-
-        const updatedVeh: SimVehicle = {
-          ...veh,
-          currentLaneId: nextLaneId,
-          progress: Math.min(nextProgress, 0.99),
-          currentSpeed: newSpeed,
-          currentRouteIndex: veh.currentRouteIndex + 1,
-          totalDistanceTraveled: veh.totalDistanceTraveled + distanceTraveled,
-        }
-        ctx.vehicles.set(id, updatedVeh)
-      } else {
-        // 仅完整路线的最后一段可计为到达。
-        toRemove.push(id)
-      }
-      continue
-    }
-
-    // --- MOBIL lane change (only when not currently changing) ---
-    let newLaneId = veh.currentLaneId
-    let newLateralOffset = veh.lateralOffset
-    let newLaneChangeState = veh.laneChangeState
-    let newLaneChangeProgress = veh.laneChangeProgress
-
-    if (veh.laneChangeState === 'NONE' && ctx.mobilParams) {
-      const decision = computeMOBILDecision(veh)
-      if (decision.shouldChange && decision.targetLaneId) {
-        newLaneChangeState = decision.direction === 'LEFT' ? 'CHANGING_LEFT' : 'CHANGING_RIGHT'
-        newLaneId = decision.targetLaneId
-        newLaneChangeProgress = 0
-      }
-    }
-
-    // Process lane change progress
-    if (newLaneChangeState !== 'NONE') {
-      newLaneChangeProgress += dt / 2.0 // 2-second lane change duration
-      if (newLaneChangeProgress >= 1.0) {
-        // Lane change complete
-        newLaneChangeState = 'NONE'
-        newLaneChangeProgress = 0
-        newLateralOffset = 0
-      } else {
-        // Interpolate lateral offset from source lane position → target lane center
-        // CHANGING_LEFT: vehicle starts at +width (right of target) and moves to 0
-        // CHANGING_RIGHT: vehicle starts at -width (left of target) and moves to 0
-        const startOffset = newLaneChangeState === 'CHANGING_LEFT' ? 1 : -1
-        newLateralOffset = startOffset * (1 - newLaneChangeProgress) * (geo?.width ?? 3.5)
-      }
+function stepVehicles(traffic: TrafficStep, dt: number): void {
+  for (const car of ctx.vehicles.values()) traffic.prepare(car)
+  for (const [id, car] of ctx.vehicles) {
+    const moved = traffic.move(car, dt, () => computeConnectorGuidance(car))
+    if (moved) {
+      ctx.vehicles.set(id, moved)
     } else {
-      // --- Connector guidance: PID lateral correction near intersections ---
-      const pidCorrection = computeConnectorGuidance(veh)
-      if (pidCorrection !== null) {
-        newLateralOffset = veh.lateralOffset + pidCorrection * dt
-        // Clamp lateral offset to lane width
-        const maxOffset = (geo?.width ?? 3.5) * 0.8
-        newLateralOffset = Math.max(-maxOffset, Math.min(maxOffset, newLateralOffset))
-      } else {
-        // Decay lateral offset back to center when not in intersection zone
-        newLateralOffset = veh.lateralOffset * (1 - dt * 2) // decay over ~0.5s
-      }
+      ctx.vehicles.delete(id)
+      ctx.pidState.delete(id)
+      ctx.completedVehicles++
     }
-
-    // Commit vehicle update
-    const updatedVeh: SimVehicle = {
-      ...veh,
-      currentLaneId: newLaneId,
-      progress: newProgress,
-      currentSpeed: newSpeed,
-      lateralOffset: newLateralOffset,
-      laneChangeState: newLaneChangeState,
-      laneChangeProgress: newLaneChangeProgress,
-      totalDistanceTraveled: veh.totalDistanceTraveled + distanceTraveled,
-    }
-    ctx.vehicles.set(id, updatedVeh)
-
-    // Update lane index if lane changed
-    if (newLaneId !== veh.currentLaneId) {
-      removeFromLaneIndex(veh.currentLaneId, id)
-      addToLaneIndex(newLaneId, id)
-    }
-  }
-
-  // Process lane changes from transitions
-  for (const lc of laneChanges) {
-    removeFromLaneIndex(lc.fromLane, lc.vehicleId)
-    addToLaneIndex(lc.toLane, lc.vehicleId)
-  }
-
-  // Remove exited vehicles
-  for (const id of toRemove) {
-    const veh = ctx.vehicles.get(id)
-    if (veh) removeFromLaneIndex(veh.currentLaneId, id)
-    ctx.pidState.delete(id)
-    ctx.vehicles.delete(id)
-    ctx.completedVehicles++
   }
 }
 
@@ -869,15 +444,21 @@ const simApi = {
     vehicleMix: VehicleMixConfig,
     sharedBuffer: SharedArrayBuffer | ArrayBuffer,
     seed?: number,
+    initial?: InitialVehicle[],
   ): void {
     ctx.seed = seed
     simApi.reset()
+    if (Object.values(idmParams).some(v => !Number.isFinite(v) || v <= 0) ||
+        [mobilParams.bSafe, mobilParams.politenessFactor, mobilParams.threshold].some(v => !Number.isFinite(v) || v < 0)) {
+      throw Error('IDM 参数须为正数，MOBIL 安全减速度、礼让因子和阈值不能为负')
+    }
     ctx.odMatrix = odMatrix
     ctx.idmParams = idmParams
     ctx.mobilParams = mobilParams
     ctx.vehicleMix = vehicleMix
     ctx.vehicleBuffer = new Float32Array(sharedBuffer)
     buildIndices(topology, rules)
+    if (initial?.length) loadInitial(initial)
   },
 
   start(): void {
@@ -892,7 +473,6 @@ const simApi = {
     ctx.running = false
     ctx.time = 0
     ctx.vehicles.clear()
-    ctx.laneVehicleIndex.clear()
     ctx.random = demandRandom(ctx.seed)
     ctx.totalVehicles = 0
     ctx.unserved = {}
@@ -927,10 +507,11 @@ const simApi = {
     updateSignals(dt)
 
     // 2. Spawn new vehicles (Poisson)
-    spawnVehicles(dt)
+    const traffic = trafficStep()
+    spawnVehicles(traffic, dt)
 
     // 3. Step all vehicles (IDM + MOBIL + lane transition + connector guidance)
-    stepVehicles(dt)
+    stepVehicles(traffic, dt)
 
     // 4. Flush to buffer
     flushToBuffer()
