@@ -261,7 +261,7 @@ export class TrafficStep {
     const moved = {...car, currentSpeed:speed, progress:metric.progress(arc+distance),
       totalDistanceTraveled:car.totalDistanceTraveled+distance}
     if (distance >= remaining) {
-      if (!next) return { vehicle: null, distance, remaining }
+      if (!next) return { vehicle: null, distance, remaining, arrivalSpeed: speed }
       if (!this.validExit(car,lane) || target) return { vehicle: {...car,currentSpeed:0}, distance: 0, remaining }
       moved.enteringConnector = lane.exits.get(next)!.id
       moved.currentRouteIndex++

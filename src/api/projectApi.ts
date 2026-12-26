@@ -53,6 +53,7 @@ function dtoToProjectMeta(dto: ProjectDTO): ProjectMeta {
   return {
     id: dto.id,
     name: dto.name,
+    version: dto.version,
     description: dto.description ?? '',
     createdAt: dto.createdAt,
     updatedAt: dto.updatedAt,
@@ -108,9 +109,10 @@ export const projectApi = {
     return dtoToProjectMeta(dto)
   },
 
-  async save(id: string, snapshot: ProjectSnapshot): Promise<void> {
-    await request({ method: 'PUT', url: `/projects/${id}/snapshot`, data: encodeScene(snapshotBody(snapshot)) },
+  async save(id: string, snapshot: ProjectSnapshot): Promise<number | undefined> {
+    const saved = await request<ProjectDTO>({ method: 'PUT', url: `/projects/${id}/snapshot`, data: encodeScene(snapshotBody(snapshot)) },
       '未收到有效的保存确认，请重试', false)
+    return saved?.version
   },
 
   async saveAs(id: string, name: string, snapshot: ProjectSnapshot): Promise<ProjectMeta> {

@@ -126,6 +126,25 @@ export const useSimulationStore = defineStore('simulation', () => {
     state.value = s
   }
 
+  function simulationKey(topology: TopologyData, rules: RuleData) {
+    return JSON.stringify(
+      { topology, rules, od: odMatrix.value, idm: idmParams.value, mobil: mobilParams.value, mix: vehicleMix.value },
+      (key, value) => key === 'meshData' ? undefined : value,
+    )
+  }
+
+  function matchesInput(topology: TopologyData, rules: RuleData) {
+    return initializedInput === simulationKey(topology, rules)
+  }
+
+  async function trajectory(end: number) {
+    if (!worker) throw Error('仿真尚未启动')
+    const session = generation
+    const rows = await withTimeout(worker.trajectory(end), WORKER_RPC_TIMEOUT, 'trajectory')
+    if (session !== generation) throw Error('仿真已变化，请重新导出')
+    return rows
+  }
+
   async function start(topology: TopologyData, rules: RuleData): Promise<void> {
     if (state.value === 'RUNNING') return
     const session = ++generation
@@ -134,10 +153,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     try {
       const current = getSimulationWorker()
       // Pinia 嵌套代理不能 postMessage。只打包 JSON 领域数据，排除渲染缓存和共享缓冲区。
-      const input = JSON.stringify(
-        { topology, rules, od: odMatrix.value, idm: idmParams.value, mobil: mobilParams.value, mix: vehicleMix.value },
-        (key, value) => key === 'meshData' ? undefined : value,
-      )
+      const input = simulationKey(topology, rules)
       const resume = state.value === 'PAUSED' && current === worker && initializedInput === input
       worker = current
       if (!resume) {
@@ -332,7 +348,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     odMatrix, idmParams, mobilParams, vehicleMix, stats, signals, laneMetrics, lastLaneMetrics,
     isRunning, progress,
     initSharedBuffer, getSharedBuffer, getVehicleView,
-    start, pause, tick, stop,
+    start, pause, tick, stop, matchesInput, trajectory,
     /** @alias start — per design doc naming */
     startSimulation: start,
     /** @alias pause — per design doc naming */

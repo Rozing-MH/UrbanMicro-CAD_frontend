@@ -70,6 +70,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
     for (const type of VEHICLE_TYPES) {
       const mesh = createVehicleMesh(type, MAX_VEHICLES)
       const tires = createWheels(type, mesh)
+      mesh.userData.simVehicle = tires.userData.simVehicle = true
       scene.value.add(mesh, tires)
       wheels.set(type, tires)
       meshes.set(type, mesh)

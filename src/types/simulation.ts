@@ -163,6 +163,17 @@ export interface SignalApproach {
   queueLength: number
 }
 
+export interface TrajectorySample extends FlightPoint {
+  time: number
+  id: string
+  type: VehicleType
+  laneId: string
+  segmentId: string
+  speed: number
+  reverse: boolean
+  arrived: boolean
+}
+
 export interface LaneMetricSnapshot {
   laneId: string
   windowEnd: number

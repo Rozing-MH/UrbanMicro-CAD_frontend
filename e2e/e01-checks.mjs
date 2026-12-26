@@ -29,7 +29,8 @@ export async function checkMetrics(page,shared) {
         if (frame.laneMetrics.length) {
           const row = frame.laneMetrics.find(m=>m.laneId==='w0')
           const {intersectionResults} = computeEvaluation(frame.laneMetrics, topology)
-          windows.push({time:frame.time,stats:frame.stats,row,grade:intersectionResults[0]?.result.grade})
+          const track = await worker.trajectory(frame.stats.windowEnd)
+          windows.push({time:frame.time,stats:frame.stats,row,track,grade:intersectionResults[0]?.result.grade})
         }
       }
       return {windows,stopped}
@@ -49,6 +50,9 @@ export async function checkMetrics(page,shared) {
   assert.equal(first.stats.averageDelay,null,'no signal crossing during the red light')
   assert.equal(first.time,6)
   assert.equal(first.stats.windowEnd,5)
+  // E03 静止车也保留每个时刻，跨批读出的轨迹仅属于已关闭窗口。
+  assert.deepEqual(first.track.map(p=>p.time),Array.from({length:50},(_,i)=>(i+1)/10))
+  assert.ok(first.track.every(p=>p.speed===0 && p.laneId==='w0' && p.x===first.track[0].x))
   assert.equal(first.row.maxQueueLen,1)
   assert.equal(first.row.currentQueueLen,1)
   assert.equal(first.row.avgSpeed,0)

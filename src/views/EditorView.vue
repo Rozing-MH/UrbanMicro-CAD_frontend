@@ -32,13 +32,14 @@
             <ArrowLeftIcon :size="14" /> 返回工作台
           </button>
         </div>
-        <ThreeViewport v-else :deletion-preview="deleteDialog?.segmentIds" @request-delete="deleteDialog?.open($event)" />
+        <ThreeViewport v-else ref="viewport" :deletion-preview="deleteDialog?.segmentIds" @request-delete="deleteDialog?.open($event)" />
       </div>
 
-      <RightPropertyPanel @request-delete="deleteDialog?.open($event)" />
+      <RightPropertyPanel @reports="reports?.open()" @request-delete="deleteDialog?.open($event)" />
     </div>
 
-    <BottomTimeline />
+    <BottomTimeline @reports="reports?.open()" />
+    <ReportDialog ref="reports" :capture="() => viewport?.captureHeatmap()" />
     <RoadDeleteDialog ref="deleteDialog" />
 
     <div
@@ -74,6 +75,7 @@ import TopToolbar from '@/components/toolbar/TopToolbar.vue'
 import LeftAssetPanel from '@/components/panels/LeftAssetPanel.vue'
 import RightPropertyPanel from '@/components/panels/RightPropertyPanel.vue'
 import RoadDeleteDialog from '@/components/panels/RoadDeleteDialog.vue'
+import ReportDialog from '@/components/panels/ReportDialog.vue'
 import BottomTimeline from '@/components/panels/BottomTimeline.vue'
 import ThreeViewport from '@/components/viewport/ThreeViewport.vue'
 import { useEditorStateStore, type NotificationType } from '@/stores/editorStateStore'
@@ -92,6 +94,8 @@ const road = useRoadNetworkStore()
 const rules = useTrafficRuleStore()
 const sim = useSimulationStore()
 
+const viewport = ref<InstanceType<typeof ThreeViewport>>()
+const reports = ref<InstanceType<typeof ReportDialog>>()
 const loading = ref(true)
 const deleteDialog = ref<InstanceType<typeof RoadDeleteDialog>>()
 const loadError = ref('')

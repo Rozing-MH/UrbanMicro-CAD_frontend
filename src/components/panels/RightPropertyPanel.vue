@@ -266,6 +266,7 @@
     <div v-else class="panel-body">
       <section class="prop-group">
         <h3 class="prop-title">评估指标</h3>
+        <button class="report-link" @click="emit('reports')">导出 CSV、PDF 与查看归档</button>
         <template v-if="simState === 'RUNNING' && evalStore.segmentMetrics.size === 0 && evalStore.results.size === 0">
           <div class="eval-loading"><LoaderIcon :size="16" class="spin" /> 仿真运行中，正在采集数据…</div>
         </template>
@@ -405,7 +406,7 @@ import { defaultRestriction, markingRule, vehicleLabels, vehicleRule, vehicleTyp
 import type { VehicleType } from '@/types/simulation'
 import type { Crosswalk, LaneRestriction, MarkingType, TurnRestriction } from '@/types/traffic-rule'
 
-const emit = defineEmits<{ 'request-delete': [targets: DeleteTargets] }>()
+const emit = defineEmits<{ reports: []; 'request-delete': [targets: DeleteTargets] }>()
 const editor = useEditorStateStore()
 const road = useRoadNetworkStore()
 const rules = useTrafficRuleStore()
@@ -823,6 +824,7 @@ function onRunValidation(): void {
 </script>
 
 <style scoped>
+.report-link { color: #83cfff; background: transparent; border: none; cursor: pointer; padding: 4px 0 10px; }
 .right-panel {
   width: 320px;
   background: #1f232b;

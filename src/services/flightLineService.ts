@@ -36,12 +36,16 @@ export function flightSampler(topology: TopologyData, routes: Routes) {
     return { x: s.x + d*s.nx, y: s.y + d*s.ny, z: s.z }
   }
 
-  function record(car: SimVehicle, pose?: FlightPoint) {
+  function record(car: SimVehicle, pose?: FlightPoint, forFlight = true) {
     const lane = routes.lanes.get(car.currentLaneId)!
     const { x, y, z } = pose ?? roadPoint(lane,car.progress,car.lateralOffset)
-    const samples = pending.get(car.id) ?? []
-    samples.push({ x, y, z, segmentId: topology.lanes[lane.bufferIndex].segmentId })
-    pending.set(car.id, samples)
+    const sample = { x, y, z, segmentId: topology.lanes[lane.bufferIndex].segmentId }
+    if (forFlight) {
+      const samples = pending.get(car.id) ?? []
+      samples.push(sample)
+      pending.set(car.id, samples)
+    }
+    return sample
   }
 
   function plan(car: SimVehicle): FlightPlan {

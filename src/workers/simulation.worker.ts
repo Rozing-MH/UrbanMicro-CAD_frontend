@@ -27,6 +27,7 @@ import {
   emptyWindow,
 } from '@/types/simulation'
 
+import type { TrajectorySample } from '@/types/simulation'
 import { flightSampler, guidance } from '@/services/flightLineService'
 import { SignalClock } from '@/services/simulationSignals'
 import { trackHeading, type GuideTracker } from '@/services/connectorGuide'
@@ -35,6 +36,9 @@ import { SimulationMetrics } from '@/services/simulationMetrics'
 import { TrafficStep } from '@/services/simulationMotion'
 
 let routes: ReturnType<typeof buildRoutes>
+// 轨迹单独保留两个窗口，只有用户下载时才跨线程复制。
+let collecting: TrajectorySample[] = []
+let completed: TrajectorySample[] = []
 let flights: ReturnType<typeof flightSampler>
 let lastFlights: SimulationFrame['flights'] = []
 
@@ -206,7 +210,6 @@ function guidePose(car: SimVehicle, dt: number) {
   const arc = car.progress*lane.length
   const next = car.plannedRoute[car.currentRouteIndex+1]?.laneId
   const guide = guidance(routes,lane,arc,car.enteringConnector,next)
-  flights.record(car, guide?.pose)
   if (!guide) {
     ctx.trackers.delete(car.id)
     return
@@ -221,12 +224,23 @@ function guidePose(car: SimVehicle, dt: number) {
 // Vehicle Step
 // ============================================================
 
-function stepVehicles(traffic: TrafficStep, dt: number): void {
+function stepVehicles(traffic: TrafficStep, dt: number, start: number, lastSlice: boolean): void {
   for (const car of ctx.vehicles.values()) traffic.prepare(car)
   for (const [id, car] of ctx.vehicles) {
     const motion = traffic.move(car, dt)
     ctx.metrics!.record(car, motion, traffic, dt)
     const moved = motion.vehicle
+    // 与车秒分摊共用越界比例。终点记录车头的实际到达时刻，不延伸到整步末。
+    const sample = moved ?? { ...car, progress: 1, currentSpeed: motion.arrivalSpeed! }
+    const lane = routes.lanes.get(sample.currentLaneId)!
+    const next = sample.plannedRoute[sample.currentRouteIndex+1]?.laneId
+    const pose = guidance(routes, lane, sample.progress*lane.length, sample.enteringConnector, next)?.pose
+    const elapsed = !moved && motion.distance > 0 ? dt*Math.min(1,motion.remaining/motion.distance) : dt
+    collecting.push({
+      ...flights.record(sample, pose, !!moved && lastSlice),
+      time: Math.round((start+elapsed)*1e9)/1e9, id, type: car.type,
+      laneId: lane.physicalId, reverse: lane.reverse, speed: sample.currentSpeed, arrived: !moved,
+    })
     if (moved) {
       ctx.vehicles.set(id, moved)
     } else {
@@ -298,9 +312,13 @@ function advanceStep(dt: number) {
     for (const clock of ctx.signalStates.values()) slice = Math.min(slice,clock.remaining())
     const traffic = trafficStep()
     if (remaining===dt) spawnVehicles(traffic,dt)
-    stepVehicles(traffic,slice)
+    stepVehicles(traffic, slice, previous + dt - remaining, remaining - slice <= 1e-9)
     metrics.observe(ctx.vehicles.values())
-    if (slice >= toBoundary - 1e-9) snapshot = metrics.closeWindow()
+    if (slice >= toBoundary - 1e-9) {
+      snapshot = metrics.closeWindow()
+      completed = collecting
+      collecting = []
+    }
     for (const clock of ctx.signalStates.values()) {
       clock.advance(slice,ctx.vehicles,routes.lanes,ctx.idmParams!.comfortableDeceleration)
     }
@@ -354,6 +372,8 @@ const simApi = {
     ctx.time = 0
     ctx.vehicles.clear()
     flights?.reset()
+    collecting = []
+    completed = []
     lastFlights = []
     ctx.random = demandRandom(ctx.seed)
     ctx.totalVehicles = 0
@@ -400,6 +420,11 @@ const simApi = {
       },
       laneMetrics,
     }
+  },
+
+  trajectory(windowEnd: number): TrajectorySample[] {
+    if (!windowEnd || ctx.metrics?.stats.windowEnd !== windowEnd) throw Error('评估窗口已变化，请重新导出')
+    return completed
   },
 
   getVehicleCount(): number {

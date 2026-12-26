@@ -4,7 +4,7 @@ import { delayToLOS, type LOSGrade, type EvaluationResult, type HeatmapMode, typ
 import type { LaneMetricSnapshot, VehicleType } from '@/types/simulation'
 import { computeEvaluation, type BridgeContext } from '@/services/evaluationBridge'
 import { storeEventBus } from '@/stores/storeEventBus'
-import { exportAllCsv } from '@/services/csvExport'
+import type { ReportMetrics } from '@/services/csvExport'
 // Lazy accessor — imported here but only called inside actions to avoid
 // tight module-level coupling. Pinia factory functions are safe to import;
 // they only create the store instance when invoked.
@@ -101,9 +101,12 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     flightType.value = type
   }
 
-  // 视口专用流容比不改变现有报表请求。
-  function reportMetrics() {
-    return Object.fromEntries(Array.from(segmentMetrics.value, ([id, { volumeCapacity, peakLaneRatio, ...metric }]) => [id, metric]))
+  function reportMetrics(): ReportMetrics {
+    return {
+      segmentMetrics: [...segmentMetrics.value.values()],
+      laneMetrics: [...laneMetricsMap.value.values()],
+      intersectionLos: [...results.value.values()],
+    }
   }
 
   /**
@@ -116,56 +119,6 @@ export const useEvaluationStore = defineStore('evaluation', () => {
   }
   storeEventBus.on('simulation:metrics-updated', onMetricsUpdated)
 
-  /**
-   * Export all evaluation data as CSV files (local generation, no backend).
-   * Per design doc FR6.5: EvaluationStore.exportCSV()
-   */
-  function exportCSV(): void {
-    exportAllCsv({
-      segmentMetrics: segmentMetrics.value,
-      laneMetrics: laneMetricsMap.value,
-      intersectionResults: results.value,
-    })
-  }
-
-  /**
-   * Generate a report via backend API.
-   * Per design doc: EvaluationStore.generateReport()
-   */
-  async function generateReport(projectId: string): Promise<string | null> {
-    isComputing.value = true
-    try {
-      const { reportApi } = await import('@/api/reportApi')
-      const summary = await reportApi.generate(projectId, {
-        segmentMetrics: reportMetrics(),
-        intersectionResults: Object.fromEntries(results.value),
-      })
-      reportId.value = summary.id
-      storeEventBus.emit('evaluation:report-generated', { reportId: summary.id })
-      return summary.id
-    } catch {
-      return null
-    } finally {
-      isComputing.value = false
-    }
-  }
-
-  /**
-   * Export evaluation report as PDF via backend API.
-   * Per design doc: EvaluationStore.exportPDF()
-   */
-  async function exportPDF(projectId: string): Promise<Blob | null> {
-    try {
-      const { reportApi } = await import('@/api/reportApi')
-      return await reportApi.exportReport(projectId, 'PDF', {
-        segmentMetrics: reportMetrics(),
-        intersectionResults: Object.fromEntries(results.value),
-      })
-    } catch {
-      return null
-    }
-  }
-
   return {
     evalMode, results, segmentMetrics, laneMetricsMap, reportId, isComputing,
     flightLineVisible, flightType,
@@ -173,6 +126,6 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     setEvalMode, setResult, setSegmentMetric, bulkSetMetrics,
     setReportId, setComputing, clear,
     toggleFlightLines, setFlightType,
-    updateFromSimulation, exportCSV, generateReport, exportPDF,
+    updateFromSimulation, reportMetrics,
   }
 })

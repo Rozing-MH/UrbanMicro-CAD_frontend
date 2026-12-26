@@ -1,29 +1,18 @@
 import { describe, it, expect } from 'vitest'
 
-// ============================================================
-// We cannot directly import the private escapeCsv / toCsvRow
-// from csvExport.ts, so we re-implement them here for testing.
-// The actual functions are unexported; we test their behavior
-// indirectly via the module's public functions.
-//
-// However, we CAN test by importing the module and verifying
-// that the CSV output is correctly escaped. Let's test the
-// CSV row formatting logic directly by replicating it.
-// ============================================================
+import { escapeCsv, toCsvRow, metricsCsv } from '@/services/csvExport'
 
-// Re-implement the pure CSV helpers for direct unit testing
-// (they are private in csvExport.ts)
-function escapeCsv(value: unknown): string {
-  const str = String(value ?? '')
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-    return `"${str.replace(/"/g, '""')}"`
-  }
-  return str
-}
+it('keeps signed numbers and neutralizes formulas in imported IDs', () => {
+  expect(toCsvRow(['  =SUM(A1)',-1,'a\rb'])).toBe("'  =SUM(A1),-1,\"a\rb\"")
+})
 
-function toCsvRow(values: unknown[]): string {
-  return values.map(escapeCsv).join(',')
-}
+it('keeps zero delay distinct from a missing sample', async () => {
+  const blob = metricsCsv({projectId:'demo', projectVersion:2, windowEnd:10}, {
+    segmentMetrics:[], laneMetrics:[], intersectionLos:[{ nodeId:'cross', averageDelay:0, grade:'A',
+      throughput:720, queueLength:0, sampleCount:1, approachDelays:[], updatedAt:0 }],
+  })
+  expect(await blob.text()).toContain('demo,2,5,10,路口,cross,,720,,,0,A,,,,0,,,1')
+})
 
 describe('escapeCsv', () => {
   it('returns plain string unchanged', () => {

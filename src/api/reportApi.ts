@@ -1,39 +1,62 @@
-import apiClient, { type ApiResponse, type PageResponse } from './client'
+import { isAxiosError } from 'axios'
+import apiClient, { getApiError, isApiSuccess, type ApiResponse, type PageResponse } from './client'
+import type { ReportMetrics, ReportWindow } from '@/services/csvExport'
 
-export interface ReportSummary {
+export interface ReportSummary extends ReportWindow {
   id: string
-  projectId: string
   createdAt: string
-  networkLOS: string
-  averageDelay: number
+  networkLOS: string | null
+  averageDelay: number | null
 }
 
-export type ReportFormat = 'CSV' | 'PDF'
+interface ReportDetail extends Pick<ReportMetrics,'laneMetrics' | 'intersectionLos'> {
+  heatmapConfig: Pick<ReportMetrics,'segmentMetrics'>
+}
+
+async function pdf(request: Promise<{data: Blob}>): Promise<Blob> {
+  let data: Blob
+  try {
+    data = (await request).data
+  } catch (error) {
+    if (!isAxiosError(error) || !(error.response?.data instanceof Blob)) throw error
+    data = error.response.data
+  }
+  if (data.type === 'application/pdf' && await data.slice(0,5).text() === '%PDF-') return data
+  const message = await data.text()
+  let detail: ApiResponse<unknown>
+  try { detail = JSON.parse(message) } catch { throw Error('未收到有效的 PDF 文件') }
+  throw Error(getApiError(detail ?? {}, '生成或下载 PDF 失败'))
+}
 
 export const reportApi = {
-  async generate(projectId: string, snapshot: unknown): Promise<ReportSummary> {
-    const res = await apiClient.post<ApiResponse<ReportSummary>>(`/reports/generate`, { projectId, snapshot })
-    if (!res.data.data) throw new Error('Report generation failed')
-    return res.data.data
-  },
-
-  async list(projectId: string): Promise<ReportSummary[]> {
-    const res = await apiClient.get<ApiResponse<ReportSummary[] | PageResponse<ReportSummary>>>(`/reports?projectId=${projectId}`)
+  async list(projectId: string, page = 1) {
+    const res = await apiClient.get<ApiResponse<ReportSummary[] | PageResponse<ReportSummary>>>('/reports',
+      { params: {projectId,page,size:5} })
     const data = res.data.data
-    if (!data) return []
-    // 后端返回 PageResponse<ReportSummary>，兼容数组和分页两种格式
-    if (Array.isArray(data)) return data
-    const items = data.records ?? data.content ?? data.items ?? []
-    return items
+    if (!isApiSuccess(res.data) || !data) throw Error('无法读取归档列表')
+    if (Array.isArray(data)) return {items:data,total:data.length}
+    const items = data.records ?? data.content ?? data.items
+    if (!Array.isArray(items)) throw Error('归档列表格式错误')
+    return {items,total:data.total}
   },
 
-  async exportReport(projectId: string, format: ReportFormat, metrics: unknown): Promise<Blob> {
-    const res = await apiClient.post('/reports/export', { projectId, format, metrics }, { responseType: 'blob' })
-    return res.data as Blob
+  exportReport(context: ReportWindow, metrics: ReportMetrics, heatmapImage: string, legend: string) {
+    const { projectId, ...window } = context
+    const { laneMetrics, intersectionLos, segmentMetrics } = metrics
+    return pdf(apiClient.post('/reports/export', {
+      projectId, format:'PDF', laneMetrics, intersectionLos,
+      heatmapConfig:{ ...window, heatmapImage, legend, segmentMetrics },
+    }, {responseType:'blob'}))
   },
 
-  async download(reportId: string): Promise<Blob> {
-    const res = await apiClient.get(`/reports/${reportId}/download`, { responseType: 'blob' })
-    return res.data as Blob
+  downloadPdf(id: string) {
+    return pdf(apiClient.get('/reports/' + id + '/download-pdf', {responseType:'blob'}))
+  },
+
+  async metrics(id: string): Promise<ReportMetrics> {
+    const res = await apiClient.get<ApiResponse<ReportDetail>>('/reports/' + id)
+    const data = res.data.data
+    if (!data || !Array.isArray(data.heatmapConfig?.segmentMetrics)) throw Error('归档缺少指标数据')
+    return { ...data, segmentMetrics:data.heatmapConfig.segmentMetrics }
   },
 }

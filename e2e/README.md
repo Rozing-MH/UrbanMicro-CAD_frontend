@@ -2,7 +2,7 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
-## P01、P02、P03、M1-A、G01、G03、T01、T02、T03 工程真实联调
+## P01、P02、P03、M1-A、G01、G03、T01、T02、T03、E03 工程真实联调
 
 需两仓并列，先准备下节前端依赖、JDK 21、Maven、PostgreSQL 命令行、PostGIS 和 uuid-ossp。按[后端 K01 说明](../../Backend/README.md)用隔离目录构建并检查 Spring Boot 可执行 jar，确保构建副本不含本地连接或凭据。默认取 Backend/target 下的 0.1.0 版本，也可指定隔离构建产物。以下从工作区根目录运行，路径为本机示例。
 
@@ -42,6 +42,22 @@ node Frontend/e2e/g03.mjs
 1. Windows、Chrome 无头模式、1510 × 910、Vite 和服务端同机。逐个筛选分类，从样例按钮的 click 捕获阶段开始计时，自动接受确认，直到 Three.js 的 onAfterRender 看见新场景、对应数量的路面及每段的网格数据。空白场景检查旧路面已移除。每项一次，上限 3000 ms。计入详情请求、迁移、网格重建和绘制，不含启动、列表与人工等待，也不等可选模型下载。
 2. 每份非空场景用鼠标选路，设首车道 30 km/h、增加一条反向车道、外端高程改到 1 m，撤销和重做各三步。另存并打开，逐项比对拓扑和规则，检查原模板表和源工程历史。三种立交还检查桥段数、中心线去重、节点切口和端点，截图在 e2e/.cache/p03。
 3. 空白场景绘路，依次刷三种 ROAD_SECTION、两种非对称断面和通过 POST 保存的个人三车道，再另存重开。纯断面不进样例列表。第二个账号仅能列出九份共享场景，两个私人模板详情均返回 404。以 P03 OK、清理提示与退出码 0 为准。
+
+### E03 轨迹、指标和归档报告
+
+使用本次源码重新构建的隔离 jar，避免复用上方 K01 旧包。需有可嵌入的中文字体，见[服务端说明](../../Backend/README.md)。在工作区根目录设好上方 PG_BIN 并执行下列命令，替换 jar 路径为当前构建产物。
+
+```powershell
+$env:P01_JAR = (Resolve-Path .local/verify/e03/backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
+node Frontend/e2e/e03.mjs
+Set-Location Frontend
+node --test --test-name-pattern "E01|E02|E03" e2e/editor.test.mjs
+```
+
+1. [真实联调](e03.mjs)在 30 m 进口、40 m 出口、首相位放行、36 辆/h、种子 1972 的转弯样例保存 v2。运行至 6 秒开导出面板，自动暂停。下载的轨迹 50 点，末点为 5 秒。指标 2 段、4 道、1 路口，进口 720 pcu/h、7.43 m/s、24.57 辆/km，路口 1 车次、0 秒/车、A。
+2. 拦截请求分别改版本、窗末、截图。预期显示对应原因，重试后列表只有 1 条。重置、保存 v3、重开，下载 v2 指标应与首份完全相同。再跑到 10 秒验证 (5,10] 归档无信控通行样本。未开启热力图时截图默认流量/容量。
+3. 本地结果在 Frontend/e2e/.cache/e03。用 Poppler `pdftoppm -r 90 -png first.pdf first` 渲染，同法处理 again 和 empty。首份与重开页 PNG 一致。用 pypdf 读取文字和图片，三份各 1 页 1 图。目检中文、路口表、车道表与单位。empty 显示未评级，出口流量 720 pcu/h。
+4. [模拟接口与真实 Worker](editor.test.mjs)另测 10 秒时的已到达车。两种缓冲在[红灯样例](e01-checks.mjs)均保留 0.1 至 5 秒的 50 个静止点。[单测](../src/__tests__/csvExport.test.ts)直接导入生产 CSV 函数，验证特殊字符、公式前缀、负数和零延误。
 
 ### E02 路面色标和在途轨迹
 

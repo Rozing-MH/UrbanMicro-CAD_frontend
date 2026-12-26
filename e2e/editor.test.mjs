@@ -226,6 +226,21 @@ test('E02: heatmap and flight lines at the same published frame',async t=>{
   assert.deepEqual(errors,[])
 })
 
+test('E03: export completed trajectory window after arrival', async t => {
+  const {page,advance,errors} = await signalFixture(t)
+  await advance(10)
+  await page.getByTitle('暂停仿真',{exact:true}).click()
+  await page.waitForFunction(()=>sim.state==='PAUSED')
+  assert.equal(await page.evaluate(()=>sim.stats.completedVehicles),1)
+  assert.equal(await page.getByTitle('导出与归档').count(),1)
+  await page.getByTitle('导出与归档').click()
+  const [file] = await Promise.all([page.waitForEvent('download'),page.getByText('车辆轨迹 CSV',{exact:true}).click()])
+  const csv = (await import('node:fs')).readFileSync(await file.path(),'utf8')
+  assert.match(csv,/到达/)
+  assert.ok(csv.trim().split('\n').slice(1).every(line=>+line.split(',')[4]>5 && +line.split(',')[4]<=10))
+  assert.deepEqual(errors,[])
+})
+
 test('E01: timeline, lane table and signal badge use the same finished window', async t => {
   const {page,advance,errors} = await signalFixture(t)
   const windowLabel = page.locator('.metric-window .stat-value')

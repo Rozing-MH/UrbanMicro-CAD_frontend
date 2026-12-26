@@ -2822,6 +2822,53 @@ function onKeyUp(event: KeyboardEvent): void {
   }
 }
 
+// WebGL 默认不保留帧缓冲。按当前相机重绘并同步取图，隔离非窗末的车辆和导航。
+function captureHeatmap() {
+  const state = renderer.state.value
+  if (!state || state.renderer.getContext().isContextLost()) throw Error('视口未就绪')
+  const { scene, camera, renderer: webgl } = state
+  const previous = evaluationStore.evalMode
+  const hidden = [...scene.children.filter(o => o.userData.simVehicle || o.name === 'flightLines'),
+    ...roadRenderer.trafficLightGroups.values()].filter(o => o.visible)
+  try {
+    for (const object of hidden) object.visible = false
+    let mode = previous
+    if (mode === 'NONE' || !scene.children.some(o => o.name === 'heatmap')) {
+      mode = 'VOLUME'
+      heatmap.sync(mode, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes)
+    }
+    if (!scene.children.some(o => o.name === 'heatmap')) throw Error('路网热力图未就绪')
+    // 保持相机朝向，用路网包围球调整截图距离，不移动编辑器相机。
+    const bounds = new THREE.Box3()
+    for (const mesh of roadRenderer.segmentMeshes.values()) bounds.expandByObject(mesh)
+    const sphere = bounds.getBoundingSphere(new THREE.Sphere())
+    const reportCamera = camera.clone()
+    const halfAngle = THREE.MathUtils.degToRad(reportCamera.getEffectiveFOV()/2)
+    const distance = sphere.radius * 1.12 / (Math.sin(halfAngle) * Math.min(1,reportCamera.aspect))
+    reportCamera.position.copy(sphere.center).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), -distance)
+    reportCamera.far = Math.max(reportCamera.far, distance + 2*sphere.radius)
+    reportCamera.updateProjectionMatrix()
+    webgl.render(scene,reportCamera)
+    const canvas = document.createElement('canvas')
+    const source = webgl.domElement
+    const ratio = Math.min(1, 1400/source.width, 1000/source.height)
+    canvas.width = Math.round(source.width*ratio)
+    canvas.height = Math.round(source.height*ratio)
+    const ctx = canvas.getContext('2d')
+    if (!ctx || !canvas.width || !canvas.height) throw Error('无法截取热力图')
+    ctx.drawImage(source,0,0,canvas.width,canvas.height)
+    const image = canvas.toDataURL('image/jpeg',.92).split(',')[1]
+    const legend = mode === 'LOS' ? '服务水平 LOS    绿 A 至红 F'
+      : heatScales[mode].title + (mode === 'SPEED' ? '    红 0 至绿 20' : '    绿 0 至红 ' + heatScales[mode].max)
+    return { image, legend }
+  } finally {
+    for (const object of hidden) object.visible = true
+    heatmap.sync(previous, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes)
+    webgl.render(scene,camera)
+  }
+}
+defineExpose({captureHeatmap})
+
 function syncEvaluation() {
   const mode = evaluationStore.evalMode
   heatmap.sync(mode, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes)

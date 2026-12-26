@@ -246,7 +246,7 @@ describe('R08 local project', () => {
   it('ignores late saves after switching projects, including the same id reopened', async () => {
     const project = useProjectStore()
     let finish!: () => void
-    vi.spyOn(projectApi, 'save').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    vi.spyOn(projectApi, 'save').mockImplementation(() => new Promise(resolve => { finish = () => resolve(7) }))
     const saving = project.saveProject()
     project.setCurrentProject(null)
     project.setCurrentProject(meta)
@@ -254,6 +254,7 @@ describe('R08 local project', () => {
     finish()
     await saving
     expect(project.isDirty).toBe(true)
+    expect(project.currentProject?.version).not.toBe(7)
   })
 
   it('ignores a stale load after the editor closes', async () => {

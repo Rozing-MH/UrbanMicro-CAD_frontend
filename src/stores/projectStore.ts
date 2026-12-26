@@ -19,6 +19,7 @@ import { EXPORT_FORMAT_VERSION, readProjectData, readProjectFile } from '@/domai
 import type { ProjectPayload, SceneRebuildResult } from '@/domain/scene-serializer'
 
 export interface ProjectMeta {
+  version?: number
   id: string
   name: string
   description: string
@@ -226,7 +227,10 @@ export const useProjectStore = defineStore('project', () => {
         }
         return copy
       }
-      await projectApi.save(snapshot.meta.id, snapshot)
+      const version = await projectApi.save(snapshot.meta.id, snapshot)
+      if (session === projectSession && currentProject.value && typeof version === 'number') {
+        currentProject.value.version = version
+      }
       // 旧请求只确认提交时的版本，不能清除随后编辑或重新打开工程的未保存状态。
       if (session === projectSession && revision === editRevision.value) markSaved()
     } finally {
