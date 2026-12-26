@@ -91,6 +91,10 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
     const dz = b.z - a.z
     dummy.position.set(a.x + d * a.nx + dx * t, a.z + dz * t, a.y + d * a.ny + dy * t)
     target.set(dx, dz, dy).multiplyScalar(travel).add(dummy.position)
+    alignVehicle(length)
+  }
+
+  function alignVehicle(length: number) {
     dummy.lookAt(target)
     // Worker 以车头为里程基准，模型原点在车身中心。
     dummy.translateZ(-length / 2)
@@ -150,8 +154,16 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       const positions = lanePositions.get(laneId)
       if (!positions || positions.sections.length < 2) continue
 
-      positionVehicle(positions, progress, lateralOffset, VEHICLE_SPECS[vehicleType].length,
-        positions.reverse || !!vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.reverse])
+      const length = VEHICLE_SPECS[vehicleType].length
+      const slot = VEHICLE_BUFFER_OFFSETS
+      if (vehicleBuffer[base + slot.guided]) {
+        const angle = vehicleBuffer[base + slot.heading], pitch = vehicleBuffer[base + slot.pitch]
+        dummy.position.set(vehicleBuffer[base+slot.headX],vehicleBuffer[base+slot.headZ],vehicleBuffer[base+slot.headY])
+        target.set(Math.cos(angle)*Math.cos(pitch),Math.sin(pitch),Math.sin(angle)*Math.cos(pitch)).add(dummy.position)
+        alignVehicle(length)
+      } else {
+        positionVehicle(positions, progress, lateralOffset, length, positions.reverse || !!vehicleBuffer[base + slot.reverse])
+      }
 
       const rendered = renderedCounts.get(vehicleType) ?? 0
       mesh.setMatrixAt(rendered, dummy.matrix)

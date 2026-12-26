@@ -1,3 +1,4 @@
+import { checkStopLine, checkGuidance, checkActuation, checkYellow } from './s03-checks.mjs'
 import { checkPlatoon, checkBraking, checkChanges, checkExits } from './s02-checks.mjs'
 import { bridge10, reachable } from './g01-checks.mjs'
 import { checkRenderedPaths } from './render-checks.mjs'
@@ -37,6 +38,7 @@ InstancedMesh.prototype.setMatrixAt = function (index, matrix) {
   if (index === 0 && this.geometry.type === 'BoxGeometry') {
     window.carMesh = this
     window.carX = matrix.elements[12]
+    window.onCarMatrix?.(matrix)
   }
   return setMatrix.call(this, index, matrix)
 }
@@ -153,6 +155,69 @@ async function drawingFixture(t) {
   return { page, at, move, click, segments, errors, key, state, end, snap }
 }
 
+test('S03: a drawn junction renders the Worker head along the edited guide and updates its lamps', async t => {
+  const {page,click,key,segments,errors} = await drawingFixture(t)
+  await click(-40,0)
+  await click(0,0)
+  await segments(1)
+  await click(0,-40)
+  await segments(2)
+  await key('t')
+  await click(0,0)
+  await page.getByLabel('信控策略').waitFor()
+  await page.evaluate(async () => {
+    const [a,b] = road.segments.values()
+    const [from,,to] = road.lanes.keys()
+    rules.addLaneConnector({id:'turn',fromLaneId:from,toLaneId:to,fromAnchor:{x:-20,y:0},toAnchor:{x:0,y:-20}})
+    const [light] = rules.trafficLights.values()
+    rules.updateTrafficLight(light.id,{steps:[{...light.steps[0],greenLanes:[from],minGreenTime:5,
+      maxGreenTime:5,yellowTime:2,allRedTime:1}]})
+    sim.setODMatrix({pairs:[{fromNodeId:a.startNodeId,toNodeId:b.endNodeId,volumePerHour:1e9}]})
+    sim.setVehicleMix({ratios:[{type:'CAR',ratio:1}]})
+    sim.setTimeScale(10)
+    const {VEHICLE_BUFFER_OFFSETS:s} = await import('/src/types/simulation.ts')
+    window.turnErrors = []
+    window.guideErrors = []
+    window.onCarMatrix = matrix => {
+      const data = sim.getVehicleView()
+      if (data?.[s.guided]) {
+        const e = matrix.elements
+        // Recover the front bumper from the rendered body transform.
+        const x = e[12]+2.25*e[8], y = e[14]+2.25*e[10]
+        turnErrors.push(Math.hypot(x-data[s.headX],y-data[s.headY]))
+        const p = window.drawnGuide
+        let best = Infinity
+        for (let i=3;i<p.length;i+=3) {
+          const u = p[i-3], v = p[i-1], dx = p[i]-u, dy = p[i+2]-v
+          const t = Math.min(1,Math.max(0,((x-u)*dx+(y-v)*dy)/(dx*dx+dy*dy)))
+          best = Math.min(best,Math.hypot(x-u-t*dx,y-v-t*dy))
+        }
+        guideErrors.push(best)
+      }
+    }
+    window.lamps = () => world.children.find(g=>g.userData.nodeId===light.nodeId &&
+      g.children.some(l=>l.userData.isLamp))?.children.filter(l=>l.userData.isLamp)
+      .map(l=>l.material.color.getHex())
+  })
+  await key('l')
+  await page.evaluate(()=>{
+    window.drawnGuide = world.children.find(o=>o.userData.connectorId==='turn').geometry.attributes.position.array.slice()
+  })
+  const controls = page.locator('.controls .ctrl-btn')
+  await controls.first().click()
+  await page.waitForFunction(()=>turnErrors.length>3)
+  await page.waitForFunction(()=>sim.currentTime>=5 && lamps()?.[1]===0xffdd00)
+  await page.waitForFunction(()=>sim.currentTime>=7 && lamps()?.[0]===0xff2222)
+  const errorsInMetres = await page.evaluate(()=>turnErrors)
+  const guideError = await page.evaluate(()=>Math.max(...guideErrors))
+  console.log('S03 rendered head',errorsInMetres.length,Math.max(...errorsInMetres),'to drawn guide',guideError)
+  assert.ok(guideError<.02)
+  assert.ok(Math.max(...errorsInMetres)<1e-5)
+  await controls.nth(2).click()
+  await page.waitForFunction(()=>sim.state==='IDLE' && sim.signals.size===0 && lamps()?.[2]===0x00ee44)
+  assert.deepEqual(errors,[])
+})
+
 test('S02: invalid parameters do not replace inputs or enter undo history', async t => {
   const {page, errors} = await openEditor(t)
   await page.getByTitle('仿真参数').click()
@@ -170,6 +235,14 @@ test('S02: invalid parameters do not replace inputs or enter undo history', asyn
   assert.equal(await speed.inputValue(),'8')
   assert.deepEqual(errors, [])
 })
+
+for (const check of [checkStopLine, checkGuidance, checkActuation, checkYellow]) {
+  test('S03: ' + check.name, async t => {
+    const {page,errors} = await openEditor(t)
+    await check(page)
+    assert.deepEqual(errors,[])
+  })
+}
 
 for (const check of [checkBraking, checkChanges, checkExits]) {
   test('S02: ' + check.name, async t => {

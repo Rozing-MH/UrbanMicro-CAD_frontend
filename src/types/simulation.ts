@@ -53,6 +53,8 @@ export interface SimVehicle {
   laneChangeProgress: number
   plannedRoute: RouteWaypoint[]
   currentRouteIndex: number
+  /** 切换路段后，仍沿实际进口选中的连接器驶至出口切口。 */
+  enteringConnector?: string
   totalDistanceTraveled: number
   spawnTime: number
 }
@@ -148,7 +150,16 @@ export interface LaneMetricSnapshot {
   congestionRatio: number // 0-1+
 }
 
+export interface SignalFrame {
+  nodeId: string
+  stepIndex: number
+  phase: 'GREEN' | 'YELLOW' | 'ALL_RED'
+  elapsed: number
+  greenDuration: number
+}
+
 export interface SimulationFrame {
+  signals: SignalFrame[]
   /** 普通 ArrayBuffer 模式下随帧传回有效车辆槽位。 */
   vehicleData?: Float32Array
   time: number
@@ -187,5 +198,11 @@ export const VEHICLE_BUFFER_OFFSETS = {
   laneIndex: 4,
   typeIndex: 5,
   reverse: 6,
+  guided: 7,
+  headX: 8,
+  headY: 9,
+  headZ: 10,
+  heading: 11,
+  pitch: 12,
 } as const
 export const MAX_VEHICLES = 1000

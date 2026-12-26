@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, shallowRef } from 'vue'
 import type { Remote } from 'comlink'
 import { getSimulationWorker } from '@/workers'
 import type { TopologyData } from '@/types/road-network'
@@ -70,6 +70,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     throughput: 0,
   })
 
+  const signals = shallowRef(new Map<string,SimulationFrame['signals'][number]>())
   const laneMetrics = ref<LaneMetricSnapshot[]>([])
 
   /** Latest non-empty lane metrics (avoids UI flicker on empty-tick frames) */
@@ -189,6 +190,7 @@ export const useSimulationStore = defineStore('simulation', () => {
         vehicleView.set(frame.vehicleData)
         vehicleView.fill(0, frame.vehicleData.length)
       }
+      signals.value = new Map(frame.signals.map(s => [s.nodeId,s]))
       currentTime.value = frame.time
       vehicleCount.value = frame.vehicleCount
       stats.value = frame.stats
@@ -287,6 +289,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     currentTime.value = 0
     vehicleCount.value = 0
     vehicles.value.clear()
+    signals.value = new Map()
     laneMetrics.value = []
     stats.value = {
       totalVehicles: 0,
@@ -302,7 +305,7 @@ export const useSimulationStore = defineStore('simulation', () => {
 
   return {
     state, currentTime, simulatedDuration, timeScale, vehicleCount, vehicles,
-    odMatrix, idmParams, mobilParams, vehicleMix, stats, laneMetrics, lastLaneMetrics,
+    odMatrix, idmParams, mobilParams, vehicleMix, stats, signals, laneMetrics, lastLaneMetrics,
     isRunning, progress,
     initSharedBuffer, getSharedBuffer, getVehicleView,
     start, pause, tick, stop,

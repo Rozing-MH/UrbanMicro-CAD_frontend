@@ -43,6 +43,15 @@ node Frontend/e2e/g03.mjs
 2. 每份非空场景用鼠标选路，设首车道 30 km/h、增加一条反向车道、外端高程改到 1 m，撤销和重做各三步。另存并打开，逐项比对拓扑和规则，检查原模板表和源工程历史。三种立交还检查桥段数、中心线去重、节点切口和端点，截图在 e2e/.cache/p03。
 3. 空白场景绘路，依次刷三种 ROAD_SECTION、两种非对称断面和通过 POST 保存的个人三车道，再另存重开。纯断面不进样例列表。第二个账号仅能列出九份共享场景，两个私人模板详情均返回 404。以 P03 OK、清理提示与退出码 0 为准。
 
+### S03 连接器转弯与信号控制
+
+从 Frontend 运行 `node --test --test-name-pattern S03 e2e/editor.test.mjs` 与 `npm.cmd test -- --no-cache simulationSignals`。五组 Chrome 用例均使用实际 Worker，工程 HTTP 由浏览器测试页模拟。[四组固定输入](s03-checks.mjs)使用种子 1972、步长 0.1 秒，复用 [S02](s02-checks.mjs) 路网构造器。每条路长 100 m，西进口向东，北出口向北。入口限速 36 km/h。
+
+- 西进口切口 93 m，横道深 3 m，停止线远边 89.1 m。车头从 60 m、9 m/s 接近，在南向绿灯 12 秒、黄灯 2 秒、全红 1 秒期间不越线，无横漂。换绿后起步并过线，全程不超过 10 m/s。
+- 左转从 70 m、6 m/s 开始，检查两段车道次序、过弯位置、朝向连续性与两种缓冲重放。改仅直行和禁左分别验证 20 次无路拒发。另在[编辑器](editor.test.mjs)绘制双臂，配置 T 信号、切换 L 工具提取真实引导折线。用车身实例矩阵反推车头，距线程坐标小于 0.01 mm，距折线小于 2 cm。检查黄灯、全红与重置后的绿灯。
+- 西向车头从 30 或 10 m、10 m/s 出发，第 5 秒转黄时距线 9.1 或 29.1 m，舒适停车距离 25 m。近车继续，远车停车，两种缓冲逐帧一致。[单测](../src/__tests__/simulationSignals.test.ts)补验其他进口、黄灯后到车、已过线车辆、多传感器、方向、右转切向与跨 ±π 航向。
+- 南向感应绿灯 5–10 秒，绑定西向 8 m 检测区，西向车头从 87.1 m 静止等待。每次请求延长 2 秒，截止时间依次为 7、9、10 秒。缩短检测区到 1 m 时 5 秒转黄。固定模式 7.5 秒转黄。换成西向绿灯，驶离检测区后不再续期，零全红直接换步。
+
 ### S02 真实线程跟驰、变道与错过出口
 
 从 Frontend 运行 `node --test --test-name-pattern S02 e2e/editor.test.mjs` 和 `npm.cmd test -- --no-cache simulationMotion roadElevation`。使用[场景与帧检查](s02-checks.mjs)、Chrome、实际 Comlink Worker，种子 1972，步长 0.1 秒。可选初始在途数组见 [InitialVehicle](../src/types/simulation.ts)。普通缓冲区读取 frame.vehicleData，共享模式读取当前有效槽。

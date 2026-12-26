@@ -104,6 +104,7 @@ import { useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRe
 import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
 import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
+import { connectorControls, lanePort } from '@/services/connectorGuide'
 import { junctionLayout, junctionSurface, junctionHandles, matchesLayout } from '@/services/junctionGeometry'
 import { useHeatmap } from '@/composables/useHeatmap'
 import { useFlightLines } from '@/composables/useFlightLines'
@@ -2175,11 +2176,8 @@ function anchorAt(lane: Lane, nodeId: string): LaneAnchor {
   const start = segment.startNodeId === nodeId
   const s = sections[start ? 0 : sections.length - 1]
   const offset = laneLayout(segment.profile).centers[lane.index]
-  const sign = start ? 1 : -1
   return {
-    nodeId, segmentId: segment.id, laneId: lane.id, laneIndex: lane.index,
-    point: { x: s.x + s.nx * offset, y: s.y + s.ny * offset },
-    outward: { x: sign * s.ny, y: -sign * s.nx }, elevation: s.z,
+    nodeId, segmentId: segment.id, laneId: lane.id, laneIndex: lane.index, ...lanePort(s,offset,start),
   }
 }
 
@@ -2229,13 +2227,9 @@ function updateLaneConnectorMeshes(): void {
       const from = anchorAt(row.lane, nodeId)
       for (const { link, banned, excluded } of row.movements) {
         const to = anchorAt(junction.outgoing.get(link.toLaneId)!, nodeId)
-        const { position, elevation } = roadStore.nodes.get(nodeId)!
-        const point = (a: LaneAnchor) => new THREE.Vector3(a.point.x, a.elevation + .18, a.point.y)
-        const handle = (a: LaneAnchor) => {
-          const d = .65 * Math.hypot(a.point.x - position.x, a.point.y - position.y)
-          return new THREE.Vector3(a.point.x - a.outward.x * d, elevation + .18, a.point.y - a.outward.y * d)
-        }
-        const curve = new THREE.CubicBezierCurve3(point(from), handle(from), handle(to), point(to))
+        const points = connectorControls(roadStore.nodes.get(nodeId)!, from, to)
+          .map(p => new THREE.Vector3(p.x, p.z + .18, p.y))
+        const curve = new THREE.CubicBezierCurve3(points[0], points[1], points[2], points[3])
         const geom = new THREE.BufferGeometry().setFromPoints(curve.getPoints(24))
         const line = new THREE.Line(geom, banned || excluded ? conflictMaterial : laneConnectorMaterial)
         line.userData.connectorId = link.id
@@ -2905,6 +2899,7 @@ watch(
   () => simStore.state,
   (newState) => {
     if (newState === 'IDLE') {
+      updateTrafficLightRender()
       vehicleRenderer.clear()
       evaluationStore.clear()
       heatmap.clearHeatmap()
@@ -2938,10 +2933,12 @@ function updateTrafficLightRender(): void {
     } else {
       roadRenderer.addTrafficLight(light.nodeId, position, elevation)
     }
-    // Determine lamp states from current step's greenLanes
-    const step = light.steps[light.currentStepIndex]
-    const hasGreen = step && step.greenLanes.length > 0
-    const lampStates: LampState[] = hasGreen ? ['OFF', 'OFF', 'GREEN'] : ['RED', 'OFF', 'OFF']
+    // 每节点一组灯，显示当前步阶的相位。暂停保留运行帧，重置恢复编辑预览。
+    const frame = simStore.signals.get(light.nodeId)
+    const step = light.steps[frame?.stepIndex ?? light.currentStepIndex]
+    const phase = step?.greenLanes.length ? frame?.phase ?? 'GREEN' : 'ALL_RED'
+    const lampStates: LampState[] = phase === 'GREEN' ? ['OFF','OFF','GREEN']
+      : phase === 'YELLOW' ? ['OFF','YELLOW','OFF'] : ['RED','OFF','OFF']
     roadRenderer.updateTrafficLightLamps(light.nodeId, lampStates)
   }
 }

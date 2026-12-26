@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-function network() {
+export function network() {
   const topology = {version:1, nodes:[], segments:[], lanes:[], laneArrows:[], halfEdges:[]}
   const rules = {ruleSets:[]}
   function node(id, x, y=0) {

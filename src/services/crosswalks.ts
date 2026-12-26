@@ -20,3 +20,9 @@ export function crosswalkArms(node: RoadNode, segments: Map<string, RoadSegment>
 export function crosswalkDepth(length: number) {
   return Math.min(3, length / 4)
 }
+
+/** 从切口向上游量取漆线近、远边。超短段放不下标线时只守切口。 */
+export function stopEdges(length: number, crossing: boolean) {
+  const inset = crossing ? crosswalkDepth(length) : 0
+  if (length / 2 - inset >= 1) return {near:inset+.5, far:inset+.9}
+}

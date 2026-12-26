@@ -1,4 +1,5 @@
 import { VEHICLE_SPECS, type IDMParams, type MOBILParams, type RouteWaypoint, type SimVehicle, type VehicleType } from '@/types/simulation'
+import { lineDistance } from './simulationSignals'
 import type { buildRoutes, DirectedLane } from './simulationRoutes'
 
 type Routes = ReturnType<typeof buildRoutes>
@@ -77,11 +78,35 @@ export class TrafficStep {
     list.splice(lowerBound(list,car.progress),0,car)
   }
 
+  // 帧进度保留原路段坐标。切口以内两段各对应引导线的一半，纵向积分和跟驰按实际弧长。
+  private metric(lane: DirectedLane, entry?: string, next?: string) {
+    const {startCut,endCut,length} = lane
+    const exit = next && lane.exits.get(next)?.id
+    const half = (id: string | undefined, fallback: number) =>
+      (id && (this.routes.guides.get(id)?.length ?? 0)/2) || fallback
+    const start = half(entry,startCut), end = half(exit,endCut)
+    const beforeEnd = length-endCut
+    const total = start+beforeEnd-startCut+end
+    function at(progress: number) {
+      const x = progress*length
+      if (x<startCut) return x*start/startCut
+      if (x>beforeEnd) return total-(length-x)*end/endCut
+      return start+x-startCut
+    }
+    function progress(arc: number) {
+      if (arc<start) return arc*startCut/start/length
+      if (arc>total-end && end>0) return 1-(total-arc)*endCut/end/length
+      return (arc-start+startCut)/length
+    }
+    return {at,progress,total}
+  }
+
   private approach(car: SimVehicle) {
     const next = this.next(car)
     const lane = this.lane(car.currentLaneId)
     if (!next || !this.validExit(car,lane) || this.mustStop(lane,car)) return
-    const distance = (1-car.progress) * lane.length
+    const metric = this.metric(lane,car.enteringConnector,next)
+    const distance = metric.total-metric.at(car.progress)
     const first = this.incoming.get(next)
     if (!first || distance < first.distance) this.incoming.set(next,{car,distance})
   }
@@ -94,14 +119,15 @@ export class TrafficStep {
 
   entranceClear(id: string, type: VehicleType, path?: RouteWaypoint[]) {
     let distance = 0
-    for (const step of path ?? [{laneId:id}]) {
+    const route = path ?? [{laneId:id}]
+    for (const [i,step] of route.entries()) {
       const first = this.occupancy.get(step.laneId)?.[0]
-      const length = this.lane(step.laneId).length
+      const metric = this.metric(this.lane(step.laneId),step.connectorId,route[i+1]?.laneId)
       if (first) {
-        if (distance + first.progress*length < VEHICLE_SPECS[first.type].length + this.params.minGap) return false
+        if (distance + metric.at(first.progress) < VEHICLE_SPECS[first.type].length + this.params.minGap) return false
         break
       }
-      distance += length
+      distance += metric.total
       if (distance >= MAX_LENGTH + this.params.minGap) break
     }
     // 中途发车的车尾也不能覆盖即将驶入的上游车辆。
@@ -110,27 +136,32 @@ export class TrafficStep {
   }
 
   private leader(car: SimVehicle, lane: DirectedLane): Leader | undefined {
+    const red = this.mustStop(lane,car)
+    const metric = this.metric(lane,car.enteringConnector,this.next(car))
+    const arc = metric.at(car.progress)
+    const stop = {gap:metric.at(1-lane.stopOffset/lane.length)-arc,speed:0}
     const list = this.occupancy.get(lane.id) ?? []
     const index = lowerBound(list,car.progress)
     const ahead = list[index] === car ? list[index+1] : list[index]
-    if (ahead) return {
-      gap: (ahead.progress-car.progress)*lane.length - VEHICLE_SPECS[ahead.type].length,
-      speed: ahead.currentSpeed,
+    if (ahead) {
+      const gap = metric.at(ahead.progress)-arc - VEHICLE_SPECS[ahead.type].length
+      return red && stop.gap<=gap ? stop : {gap,speed:ahead.currentSpeed}
     }
-    let distance = (1-car.progress)*lane.length
-    const stop = {gap:distance-.5, speed:0}
-    if (!this.validExit(car,lane)) return stop
-    const red = this.mustStop(lane,car)
+    let distance = metric.total-arc
+    let previous = lane
+    if (!this.validExit(car,lane)) return red ? stop : {gap:distance-.5,speed:0}
     // 短段可能比一辆车还短。沿已选路线继续查找，不能把空的下一段当成自由流。
     for (let i=car.currentRouteIndex+1; i<car.plannedRoute.length; i++) {
       const id = car.plannedRoute[i].laneId
-      const length = this.lane(id).length
+      const downstream = this.lane(id)
+      const path = this.metric(downstream,previous.exits.get(id)?.id,car.plannedRoute[i+1]?.laneId)
       const first = this.occupancy.get(id)?.[0]
       if (first) {
-        const gap = distance + first.progress*length - VEHICLE_SPECS[first.type].length
+        const gap = distance + path.at(first.progress) - VEHICLE_SPECS[first.type].length
         return red && stop.gap <= gap ? stop : {gap, speed:first.currentSpeed}
       }
-      distance += length
+      distance += path.total
+      previous = downstream
     }
     return red ? stop : undefined
   }
@@ -142,8 +173,8 @@ export class TrafficStep {
   private selectTarget(car: SimVehicle, lane: DirectedLane, missed: boolean) {
     if (!lane.leftLaneId && !lane.rightLaneId) return null
     // 过渡期间不能跨越停止线，也不从路段入口把车尾直接伸入上游。
-    if (car.progress * lane.length < VEHICLE_SPECS[car.type].length + this.params.minGap ||
-        (1-car.progress)*lane.length <= (CHANGE_SECONDS + .1) * this.limit(lane.id,car.type)) return null
+    if (car.progress * lane.length < lane.startCut + VEHICLE_SPECS[car.type].length + this.params.minGap ||
+        lineDistance(lane,car) <= (CHANGE_SECONDS + .1) * this.limit(lane.id,car.type)) return null
     const {bSafe,politenessFactor,threshold} = this.mobil
     const current = this.acceleration(car,lane,this.leader(car,lane))
     let best = threshold
@@ -196,7 +227,7 @@ export class TrafficStep {
     }
   }
 
-  move(car: SimVehicle, dt: number, guidance: () => number | null): SimVehicle | null {
+  move(car: SimVehicle, dt: number): SimVehicle | null {
     const lane = this.lane(car.currentLaneId)
     const target = car.targetLaneId && this.lane(car.targetLaneId)
     const {b} = dynamics(car.type,this.params)
@@ -208,8 +239,10 @@ export class TrafficStep {
       acc = Math.min(acc,this.acceleration(car,occupied,ahead))
       if (ahead) room = Math.min(room,Math.max(0,ahead.gap-this.params.minGap))
     }
-    const remaining = (1-car.progress)*lane.length
     const next = this.next(car)
+    const metric = this.metric(lane,car.enteringConnector,next)
+    const arc = metric.at(car.progress)
+    const remaining = metric.total-arc
     if (next && this.validExit(car,lane)) {
       // 提前为较低的下段限速制动。多个进口争用同一出口时只让最近的车先进入。
       limit = Math.min(limit,Math.sqrt(this.limit(next,car.type)**2 + 2*b*remaining))
@@ -225,15 +258,17 @@ export class TrafficStep {
       distance = room
       speed = 0
     }
-    const moved = {...car, currentSpeed:speed, progress:car.progress+distance/lane.length,
+    const moved = {...car, currentSpeed:speed, progress:metric.progress(arc+distance),
       totalDistanceTraveled:car.totalDistanceTraveled+distance}
     if (distance >= remaining) {
       if (!next) return null
       if (!this.validExit(car,lane) || target) return {...car,currentSpeed:0}
+      moved.enteringConnector = lane.exits.get(next)!.id
       moved.currentRouteIndex++
       moved.currentLaneId = next
       moved.currentSpeed = Math.min(speed,this.limit(next,car.type))
-      moved.progress = Math.min((distance-remaining)/this.lane(next).length,1-1e-9)
+      const downstream = this.metric(this.lane(next),moved.enteringConnector,this.next(moved))
+      moved.progress = Math.min(downstream.progress(distance-remaining),1-1e-9)
       moved.lateralOffset = 0
     } else if (target) {
       const t = moved.laneChangeProgress = Math.min(1,car.laneChangeProgress+dt/CHANGE_SECONDS)
@@ -245,11 +280,6 @@ export class TrafficStep {
         moved.laneChangeState = 'NONE'
         moved.laneChangeProgress = moved.lateralOffset = 0
       }
-    } else {
-      const correction = guidance()
-      const max = lane.width*.8
-      moved.lateralOffset = correction == null ? car.lateralOffset*(1-dt*2)
-        : Math.max(-max,Math.min(max,car.lateralOffset + correction*dt))
     }
     return moved
   }

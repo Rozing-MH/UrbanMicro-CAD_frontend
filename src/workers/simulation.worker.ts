@@ -13,7 +13,7 @@ import type {
   LaneMetricSnapshot,
 } from '@/types/simulation'
 import type { TopologyData } from '@/types/road-network'
-import type { RuleData, TrafficLightController } from '@/types/traffic-rule'
+import type { RuleData } from '@/types/traffic-rule'
 import type { ODMatrix } from '@/types/simulation'
 import {
   DEFAULT_VEHICLE_MIX,
@@ -24,27 +24,12 @@ import {
   VEHICLE_SPECS,
 } from '@/types/simulation'
 
-import { buildRoutes, type DirectedLane } from '@/services/simulationRoutes'
+import { SignalClock } from '@/services/simulationSignals'
+import { trackHeading, type GuideTracker } from '@/services/connectorGuide'
+import { buildRoutes } from '@/services/simulationRoutes'
 import { TrafficStep } from '@/services/simulationMotion'
 
 let routes: ReturnType<typeof buildRoutes>
-
-// ============================================================
-// Signal State
-// ============================================================
-
-interface SignalState {
-  controllerId: string
-  nodeId: string
-  currentStepIndex: number
-  timeInCurrentStep: number
-  /** Lane IDs that are currently green */
-  greenLanes: Set<string>
-  /** Is currently in yellow phase */
-  isYellow: boolean
-  /** Is currently in all-red phase */
-  isAllRed: boolean
-}
 
 // ============================================================
 // Simulation Context
@@ -56,14 +41,13 @@ interface SimContext {
   mobilParams: MOBILParams | null
   vehicleMix: VehicleMixConfig
 
-  signalControllers: Map<string, TrafficLightController>
   seed?: number
   random: () => number
   unserved: SimulationStats['unserved']
   totalVehicles: number
 
   // Signal states
-  signalStates: Map<string, SignalState>
+  signalStates: Map<string, SignalClock>
 
   // Vehicle data
   vehicleBuffer: Float32Array | null
@@ -72,8 +56,7 @@ interface SimContext {
   time: number
   running: boolean
 
-  // PID tracker state per vehicle: vehicleId → { integral, prevError }
-  pidState: Map<string, { integral: number; prevError: number }>
+  trackers: Map<string, GuideTracker>
 
   // Lane-level rolling statistics
   laneStats: Map<string, {
@@ -97,12 +80,11 @@ const ctx: SimContext = {
   random: Math.random,
   totalVehicles: 0,
   unserved: {},
-  signalControllers: new Map(),
   signalStates: new Map(),
 
   vehicleBuffer: null,
   vehicles: new Map(),
-  pidState: new Map(),
+  trackers: new Map(),
   laneStats: new Map(),
   statsInterval: 5, // compute stats every 5 sim-seconds
   statsAccumulator: 0,
@@ -119,74 +101,23 @@ const VEHICLE_TYPES: VehicleType[] = ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM']
 
 function buildIndices(topology: TopologyData, rules: RuleData): void {
   routes = buildRoutes(topology, rules)
-  ctx.signalControllers.clear()
   ctx.signalStates.clear()
   for (const set of rules.ruleSets) {
-    if (set.trafficLight) ctx.signalControllers.set(set.nodeId, set.trafficLight)
-  }
-
-  // Initialize signal states from collected controllers
-  for (const [nodeId, tlc] of ctx.signalControllers) {
-    const step = tlc.steps[tlc.currentStepIndex]
-    const greenLanes = new Set<string>(step?.greenLanes ?? [])
-    ctx.signalStates.set(nodeId, {
-      controllerId: tlc.id,
-      nodeId,
-      currentStepIndex: tlc.currentStepIndex,
-      timeInCurrentStep: 0,
-      greenLanes,
-      isYellow: false,
-      isAllRed: false,
-    })
-  }
-}
-
-// ============================================================
-// Signal State Machine
-// ============================================================
-
-function updateSignals(dt: number): void {
-  for (const [nodeId, state] of ctx.signalStates) {
-    const controller = ctx.signalControllers.get(nodeId)
-    if (!controller || controller.steps.length === 0) continue
-
-    state.timeInCurrentStep += dt
-    const step = controller.steps[state.currentStepIndex]
-    if (!step) continue
-
-    // Determine phase
-    const greenDuration = (step.minGreenTime + step.maxGreenTime) / 2
-    const yellowDuration = step.yellowTime
-    const allRedDuration = step.allRedTime
-
-    if (!state.isYellow && !state.isAllRed && state.timeInCurrentStep >= greenDuration) {
-      state.isYellow = true
-      state.timeInCurrentStep = 0
-      state.greenLanes.clear()
-    } else if (state.isYellow && state.timeInCurrentStep >= yellowDuration) {
-      state.isYellow = false
-      state.isAllRed = true
-      state.timeInCurrentStep = 0
-    } else if (state.isAllRed && state.timeInCurrentStep >= allRedDuration) {
-      state.isAllRed = false
-      state.timeInCurrentStep = 0
-      // Advance to next step
-      state.currentStepIndex = (state.currentStepIndex + 1) % controller.steps.length
-      const nextStep = controller.steps[state.currentStepIndex]
-      state.greenLanes = new Set(nextStep?.greenLanes ?? [])
+    const light = set.trafficLight
+    if (!light) continue
+    for (const step of light.steps) {
+      if (![step.minGreenTime,step.maxGreenTime,step.yellowTime,step.allRedTime].every(Number.isFinite) ||
+          step.minGreenTime<=0 || step.maxGreenTime<step.minGreenTime || step.yellowTime<=0 || step.allRedTime<0) {
+        throw Error('信号步阶时长无效')
+      }
     }
+    ctx.signalStates.set(set.nodeId, new SignalClock(light))
   }
-}
-
-function mustStop(lane: DirectedLane, car: SimVehicle) {
-  const signal = ctx.signalStates.get(lane.endNodeId)
-  if (!signal || signal.greenLanes.has(lane.physicalId)) return false
-  const stoppingDist = car.currentSpeed ** 2 / (2 * VEHICLE_SPECS[car.type].comfortableDeceleration)
-  return !(signal.isYellow && (1-car.progress)*lane.length < stoppingDist * 1.5)
 }
 
 function trafficStep() {
-  return new TrafficStep(routes, ctx.idmParams!, ctx.mobilParams!, mustStop, ctx.vehicles.values())
+  return new TrafficStep(routes, ctx.idmParams!, ctx.mobilParams!,
+    (lane,car) => ctx.signalStates.get(lane.endNodeId)?.mustStop(lane,car) ?? false, ctx.vehicles.values())
 }
 
 // ============================================================
@@ -269,77 +200,30 @@ function spawnVehicles(traffic: TrafficStep, dt: number): void {
 }
 
 // ============================================================
-// PID Tracker for Connector Guidance
+// Connector guidance
 // ============================================================
 
-const PID_KP = 1.2
-const PID_KI = 0.0
-const PID_KD = 0.8
-
-function pidCompute(vehicleId: string, setpoint: number, actual: number): number {
-  let state = ctx.pidState.get(vehicleId)
-  if (!state) {
-    state = { integral: 0, prevError: 0 }
-    ctx.pidState.set(vehicleId, state)
+function guidePose(car: SimVehicle, dt: number) {
+  const lane = routes.lanes.get(car.currentLaneId)!
+  const arc = car.progress*lane.length
+  const next = car.plannedRoute[car.currentRouteIndex+1]?.laneId
+  let id: string | undefined, fraction = 0
+  if (arc<lane.startCut && car.enteringConnector) {
+    id = car.enteringConnector
+    fraction = .5 + .5*arc/lane.startCut
+  } else if (next && lane.endCut>0 && arc>=lane.length-lane.endCut) {
+    id = lane.exits.get(next)?.id
+    fraction = .5*(1-(lane.length-arc)/lane.endCut)
   }
-  const error = setpoint - actual
-  state.integral += error
-  // Anti-windup
-  state.integral = Math.max(-5, Math.min(5, state.integral))
-  const derivative = error - state.prevError
-  state.prevError = error
-  return PID_KP * error + PID_KI * state.integral + PID_KD * derivative
-}
-
-/** Compute lateral offset to follow a LaneConnector through an intersection */
-function computeConnectorGuidance(veh: SimVehicle): number | null {
-  // Only apply near end of lane (entering intersection zone)
-  if (veh.progress < 0.7) return null
-
-  // Find the connector from planned route
-  const nextIdx = veh.currentRouteIndex + 1
-  if (nextIdx >= veh.plannedRoute.length) return null
-  const nextWaypoint = veh.plannedRoute[nextIdx]
-  // 变道后以实际进口对应的连接器引导，不再使用原进口的锚点。
-  const geo = routes.lanes.get(veh.currentLaneId)
-  const connector = geo?.exits.get(nextWaypoint.laneId)
-  if (!geo || !connector) return null
-
-  // Compute target lateral offset from connector anchors
-  // fromAnchor.x is the lateral position on the source lane
-  // The lane center is at offset 0, so fromAnchor relative to center
-  // gives us the target offset as the vehicle transitions
-  const laneWidth = geo.width
-
-  // Interpolate: at progress=0.7 start tracking, at progress=1.0 fully on connector
-  const t = Math.min(1, (veh.progress - 0.7) / 0.3)
-
-  // Target offset = position relative to lane center
-  // fromAnchor.x is in world coords; approximate lateral offset from lane center
-  // For simplicity: compute the lateral difference between connector entry point and lane center
-  const fromAnchorOffset = connector.fromAnchor.x !== undefined ? 0 : 0 // anchors are world XY, not lane-relative
-
-  // Simpler approach: compute lateral offset based on connector direction
-  // The connector goes from fromLane to toLane; the lateral offset is determined
-  // by the relative position of fromAnchor within the lane width
-  // We approximate: target offset = (connector.toAnchor direction) * t
-  const dx = connector.toAnchor.x - connector.fromAnchor.x
-  const dy = connector.toAnchor.y - connector.fromAnchor.y
-  const turnAngle = Math.atan2(dy, dx)
-
-  // For a straight connector: offset ~0, for left turn: negative, for right: positive
-  // Scale by progress through intersection zone
-  const maxLateralShift = laneWidth * 0.5
-  // Classify turn direction by angle (simplified)
-  let targetOffset = 0
-  if (Math.abs(turnAngle) > 0.3) {
-    // Non-straight: lateral shift toward target lane
-    targetOffset = turnAngle > 0 ? -maxLateralShift : maxLateralShift
+  const guide = id && routes.guides.get(id)
+  if (!id || !guide) {
+    ctx.trackers.delete(car.id)
+    return
   }
-  const setpoint = targetOffset * t
-
-  // PID correction
-  return pidCompute(veh.id, setpoint, veh.lateralOffset)
+  const pose = guide.sample(fraction)
+  const tracker = trackHeading(ctx.trackers.get(car.id),id,pose.heading,dt)
+  ctx.trackers.set(car.id,tracker)
+  return {...pose,heading:tracker.heading}
 }
 
 // ============================================================
@@ -391,12 +275,12 @@ function updateLaneStats(): void {
 function stepVehicles(traffic: TrafficStep, dt: number): void {
   for (const car of ctx.vehicles.values()) traffic.prepare(car)
   for (const [id, car] of ctx.vehicles) {
-    const moved = traffic.move(car, dt, () => computeConnectorGuidance(car))
+    const moved = traffic.move(car, dt)
     if (moved) {
       ctx.vehicles.set(id, moved)
     } else {
       ctx.vehicles.delete(id)
-      ctx.pidState.delete(id)
+      ctx.trackers.delete(id)
       ctx.completedVehicles++
     }
   }
@@ -406,12 +290,22 @@ function stepVehicles(traffic: TrafficStep, dt: number): void {
 // Buffer Flush
 // ============================================================
 
-function flushToBuffer(): void {
+function flushToBuffer(dt: number): void {
   if (!ctx.vehicleBuffer) return
   let i = 0
   for (const veh of ctx.vehicles.values()) {
     if (i >= MAX_VEHICLES) break
     const base = i * VEHICLE_BUFFER_STRIDE
+    const pose = guidePose(veh,dt)
+    const slot = VEHICLE_BUFFER_OFFSETS
+    ctx.vehicleBuffer[base + slot.guided] = Number(!!pose)
+    if (pose) {
+      ctx.vehicleBuffer[base + slot.headX] = pose.x
+      ctx.vehicleBuffer[base + slot.headY] = pose.y
+      ctx.vehicleBuffer[base + slot.headZ] = pose.z
+      ctx.vehicleBuffer[base + slot.heading] = pose.heading
+      ctx.vehicleBuffer[base + slot.pitch] = pose.pitch
+    }
     ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.progress] = veh.progress
     ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.speed] = veh.currentSpeed
     ctx.vehicleBuffer[base + VEHICLE_BUFFER_OFFSETS.lateralOffset] = veh.lateralOffset
@@ -476,7 +370,8 @@ const simApi = {
     ctx.random = demandRandom(ctx.seed)
     ctx.totalVehicles = 0
     ctx.unserved = {}
-    ctx.pidState.clear()
+    ctx.trackers.clear()
+    for (const clock of ctx.signalStates.values()) clock.reset()
     ctx.laneStats.clear()
     ctx.statsAccumulator = 0
     ctx.completedVehicles = 0
@@ -486,6 +381,7 @@ const simApi = {
   tick(dt: number): SimulationFrame {
     if (!ctx.running) {
       return {
+        signals: Array.from(ctx.signalStates.values(),clock => clock.snapshot()),
         time: ctx.time,
         vehicleCount: ctx.vehicles.size,
         stats: {
@@ -501,20 +397,22 @@ const simApi = {
       }
     }
 
+    if (!Number.isFinite(dt) || dt<0) throw Error('仿真步长无效')
     ctx.time += dt
-
-    // 1. Update signal states
-    updateSignals(dt)
-
-    // 2. Spawn new vehicles (Poisson)
-    const traffic = trafficStep()
-    spawnVehicles(traffic, dt)
-
-    // 3. Step all vehicles (IDM + MOBIL + lane transition + connector guidance)
-    stepVehicles(traffic, dt)
-
-    // 4. Flush to buffer
-    flushToBuffer()
+    let remaining = dt
+    // 按相位边界拆分运动，以边界时刻的车辆判定感应和黄灯。每个外部步只抽一次需求。
+    while (remaining>1e-9) {
+      let slice = remaining
+      for (const clock of ctx.signalStates.values()) slice = Math.min(slice,clock.remaining())
+      const traffic = trafficStep()
+      if (remaining===dt) spawnVehicles(traffic,dt)
+      stepVehicles(traffic,slice)
+      for (const clock of ctx.signalStates.values()) {
+        clock.advance(slice,ctx.vehicles,routes.lanes,ctx.idmParams!.comfortableDeceleration)
+      }
+      remaining -= slice
+    }
+    flushToBuffer(dt)
 
     // 5. Update lane-level rolling stats periodically
     let laneMetricsUpdated = false
@@ -570,6 +468,7 @@ const simApi = {
     }
 
     return {
+      signals: Array.from(ctx.signalStates.values(),clock => clock.snapshot()),
       time: ctx.time,
       vehicleCount: count,
       vehicleData: ctx.vehicleBuffer?.buffer instanceof ArrayBuffer

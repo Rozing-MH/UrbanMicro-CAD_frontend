@@ -2,6 +2,9 @@ import type { TopologyData } from '@/types/road-network'
 import type { LaneConnector, LaneRestriction, RuleData } from '@/types/traffic-rule'
 import type { DepartureFailure, RouteWaypoint, VehicleType } from '@/types/simulation'
 import { buildLaneMovements, laneArrowKey } from './laneMovements'
+import { connectorGuide, lanePort } from './connectorGuide'
+import { junctionLayout } from './junctionGeometry'
+import { crosswalkArms, stopEdges } from './crosswalks'
 import { laneLayout } from '@/utils/roadProfiles'
 
 export interface DirectedLane {
@@ -16,6 +19,9 @@ export interface DirectedLane {
   leftLaneId: string | null
   rightLaneId: string | null
   exits: Map<string, LaneConnector>
+  startCut: number
+  endCut: number
+  stopOffset: number
 }
 
 type Departure = RouteWaypoint[] | DepartureFailure
@@ -38,7 +44,30 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
   const starts = new Map<string, DirectedLane[]>()
   const restrictions = new Map<string, LaneRestriction>()
   const adjacent = new Map<string, string>()
-  const medians = new Map(topology.segments.map(s => [s.id, laneLayout(s.profile).medianIndex]))
+  const sections = new Map(topology.segments.map(s => [s.id, laneLayout(s.profile)]))
+  const cuts = new Map(topology.nodes.map(n => [n.id,junctionLayout(n,segments)]))
+  const crossings = new Map<string,Set<string>>()
+  for (const set of rules.ruleSets) {
+    const node = nodes.get(set.nodeId)
+    if (!node || !set.crosswalks?.length) continue
+    const arms = crosswalkArms(node,segments)
+    const ids = new Set<string>()
+    for (const cw of set.crosswalks) {
+      const arm = arms.get(cw.position)
+      if (cw.isActive && arm) ids.add(arm.id)
+    }
+    crossings.set(node.id,ids)
+  }
+  const guides = new Map<string,ReturnType<typeof connectorGuide>>()
+  function port(lane: DirectedLane, atStart: boolean) {
+    const p = physical.get(lane.physicalId)!
+    const arm = cuts.get(atStart ? lane.startNodeId : lane.endNodeId)?.arms.find(a => a.id === p.segmentId)
+    if (!arm) return
+    const seg = segments.get(p.segmentId)!
+    const reach = arm.start ? arm.section.arc : seg.length-arm.section.arc
+    const offset = sections.get(seg.id)!.centers[p.index]
+    return { reach, ...lanePort(arm.section,offset,arm.start) }
+  }
   const sideKey = (segment: string, index: number, reverse: boolean) => JSON.stringify([segment, index, reverse])
   topology.lanes.forEach((lane, bufferIndex) => {
     const seg = segments.get(lane.segmentId)
@@ -51,7 +80,13 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
         startNodeId: reverse ? seg.endNodeId : seg.startNodeId,
         endNodeId: reverse ? seg.startNodeId : seg.endNodeId,
         leftLaneId: null, rightLaneId: null, exits: new Map(),
+        startCut:0, endCut:0, stopOffset:0,
       }
+      directed.startCut = port(directed,true)?.reach ?? 0
+      directed.endCut = port(directed,false)?.reach ?? 0
+      const crossing = crossings.get(directed.endNodeId)?.has(seg.id) ?? false
+      const edges = stopEdges(seg.length-directed.startCut-directed.endCut,crossing)
+      directed.stopOffset = directed.endCut + (edges?.far ?? 0)
       lanes.set(id, directed)
       adjacent.set(sideKey(seg.id, lane.index, reverse), id)
       const list = starts.get(directed.startNodeId) ?? []
@@ -66,7 +101,7 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     const side = lane.reverse ? -1 : 1
     function neighbour(i: number) {
       const id = adjacent.get(sideKey(segmentId, i, lane.reverse))
-      if (!id || medians.get(segmentId) === Math.max(i, index)) return null
+      if (!id || sections.get(segmentId)!.medianIndex === Math.max(i, index)) return null
       // T02 标线归断面序号较小的车道，两侧车辆都不能穿越这条实线。
       const boundary = restrictions.get(i < index ? id : lane.id)
       if (boundary?.markingType?.includes('SOLID')) return null
@@ -80,7 +115,10 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     for (const { link, banned, excluded } of row?.movements ?? []) {
       if (banned || excluded) continue
       const target = starts.get(lane.endNodeId)?.find(l => l.physicalId === link.toLaneId)
-      if (target) lane.exits.set(target.id, link)
+      if (!target) continue
+      lane.exits.set(target.id, link)
+      const from = port(lane,false), to = port(target,true)
+      if (from && to) guides.set(link.id,connectorGuide(nodes.get(lane.endNodeId)!,from,to))
     }
   }
 
@@ -181,5 +219,5 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     return shortest(lanes.get(id)!, destination, type)?.path
   }
 
-  return { lanes, starts, restrictions, lengths, allows, plan, fromLane }
+  return { lanes, starts, restrictions, lengths, allows, plan, fromLane, guides }
 }
