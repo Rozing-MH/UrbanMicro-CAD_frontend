@@ -89,21 +89,25 @@
       <div v-if="unservedCount" class="reasons">
         <span v-for="(count, reason) in sim.stats.unserved" :key="reason">{{ departureReasons[reason] }} {{ count }}</span>
       </div>
+      <div class="stat metric-window">
+        <div class="stat-label">评估时段 (s)</div>
+        <div class="stat-value">{{ sim.stats.windowEnd ? `${sim.stats.windowEnd - METRIC_WINDOW_SECONDS}–${sim.stats.windowEnd}` : '采集中' }}</div>
+      </div>
       <div class="stat">
         <div class="stat-label"><GaugeIcon :size="12" /> 平均车速 (m/s)</div>
-        <div class="stat-value">{{ sim.stats.averageSpeed.toFixed(2) }}</div>
+        <div class="stat-value">{{ sim.stats.averageSpeed?.toFixed(2) ?? '—' }}</div>
       </div>
       <div class="stat">
-        <div class="stat-label"><ClockIcon :size="12" /> 平均延误 (s)</div>
-        <div class="stat-value">{{ sim.stats.averageDelay.toFixed(1) }}</div>
+        <div class="stat-label"><ClockIcon :size="12" /> 信控延误估计 (秒/车)</div>
+        <div class="stat-value" :title="`本窗通过信控口 ${sim.stats.delaySamples} 车次`">{{ sim.stats.averageDelay?.toFixed(1) ?? '—' }}</div>
       </div>
       <div class="stat">
-        <div class="stat-label"><UsersIcon :size="12" /> 最大排队</div>
-        <div class="stat-value">{{ sim.stats.maxQueueLength }}</div>
+        <div class="stat-label"><UsersIcon :size="12" /> 单道最长队列 (辆)</div>
+        <div class="stat-value">{{ sim.stats.windowEnd ? sim.stats.maxQueueLength : '—' }}</div>
       </div>
       <div class="stat">
-        <div class="stat-label"><TrendingUpIcon :size="12" /> 吞吐量</div>
-        <div class="stat-value">{{ sim.stats.throughput.toFixed(0) }}</div>
+        <div class="stat-label"><TrendingUpIcon :size="12" /> 到达率 (辆/h)</div>
+        <div class="stat-value">{{ sim.stats.windowEnd ? sim.stats.throughput.toFixed(0) : '—' }}</div>
       </div>
       <div v-if="evalStore.networkLOS" class="stat los">
         <div class="stat-label">路网 LOS</div>
@@ -135,7 +139,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { departureReasons } from '@/types/simulation'
+import { departureReasons, METRIC_WINDOW_SECONDS } from '@/types/simulation'
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -340,7 +344,7 @@ function setHiddenView(): void {
   background: #14171c;
   overflow-x: auto;
 }
-.stat { min-width: 70px; }
+.stat { min-width: 70px; flex-shrink: 0; white-space: nowrap; }
 .departures { min-width: 44px; }
 .reasons {
   display: grid; grid-template-rows: repeat(2, 1fr); grid-auto-flow: column; gap: 3px 14px;

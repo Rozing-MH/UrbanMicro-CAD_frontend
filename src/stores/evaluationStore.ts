@@ -42,8 +42,8 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     let totalDelay = 0
     let count = 0
     for (const r of results.value.values()) {
-      totalDelay += r.averageDelay
-      count++
+      totalDelay += r.averageDelay * r.sampleCount
+      count += r.sampleCount
     }
     return count > 0 ? delayToLOS(totalDelay / count) : null
   })
@@ -91,73 +91,13 @@ export const useEvaluationStore = defineStore('evaluation', () => {
     isComputing.value = c
   }
 
-  /**
-   * Build nodeId → laneId[] mapping from lanes and segments.
-   * A lane belongs ONLY to the end node of its segment (the downstream
-   * intersection where vehicles actually enter the junction area).
-   */
-  function buildNodeToLanes(
-    lanes: Map<string, { id: string; segmentId: string }>,
-    segments: Map<string, { endNodeId: string }>,
-  ): Map<string, string[]> {
-    const mapping = new Map<string, string[]>()
-    for (const lane of lanes.values()) {
-      const seg = segments.get(lane.segmentId)
-      if (!seg) continue
-      const nodeId = seg.endNodeId
-      let arr = mapping.get(nodeId)
-      if (!arr) {
-        arr = []
-        mapping.set(nodeId, arr)
-      }
-      arr.push(lane.id)
-    }
-    return mapping
-  }
-
-  /**
-   * Main bridge action: receive lane metrics from simulation,
-   * aggregate to segment/intersection level, and update store.
-   * Accepts optional BridgeContext for decoupled callers;
-   * falls back to lazy roadNetworkStore access if not provided.
-   */
   function updateFromSimulation(laneMetrics: LaneMetricSnapshot[], ctx?: BridgeContext): void {
-    if (laneMetrics.length === 0) return
-
-    // Preserve raw lane-level metrics for per-lane UI display
-    const newLaneMap = new Map<string, LaneMetricSnapshot>()
-    for (const lm of laneMetrics) {
-      newLaneMap.set(lm.laneId, lm)
-    }
-    laneMetricsMap.value = newLaneMap
-
-    // Lazy accessor — only invoked at call time, not at module init
-    let bridgeCtx = ctx
-    if (!bridgeCtx) {
-      const roadStore = useRoadNetworkStore()
-      bridgeCtx = {
-        lanes: roadStore.lanes,
-        segments: roadStore.segments,
-        nodes: roadStore.nodes,
-        nodeToLanes: buildNodeToLanes(roadStore.lanes, roadStore.segments),
-      }
-    } else if (!bridgeCtx.nodeToLanes) {
-      bridgeCtx = { ...bridgeCtx, nodeToLanes: buildNodeToLanes(bridgeCtx.lanes as Map<string, { id: string; segmentId: string }>, bridgeCtx.segments as Map<string, { endNodeId: string }>) }
-    }
-
-    const result = computeEvaluation(laneMetrics, bridgeCtx)
-
-    // Update segment metrics
-    bulkSetMetrics(result.segmentMetrics)
-
-    // Update intersection results
-    for (const { id, result: evalResult } of result.intersectionResults) {
-      results.value.set(id, evalResult)
-    }
-
-    // Trigger reactive update for computed properties
-    results.value = new Map(results.value)
-    segmentMetrics.value = new Map(segmentMetrics.value)
+    if (!laneMetrics.length) return
+    const result = computeEvaluation(laneMetrics, ctx ?? useRoadNetworkStore())
+    // 整窗替换，上一窗有通行而本窗无样本的路口也必须撤销评级。
+    laneMetricsMap.value = new Map(laneMetrics.map(row => [row.laneId, row]))
+    segmentMetrics.value = new Map(result.segmentMetrics.map(row => [row.id, row.metric]))
+    results.value = new Map(result.intersectionResults.map(row => [row.id, row.result]))
   }
 
   function clear(): void {

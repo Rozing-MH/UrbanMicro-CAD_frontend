@@ -227,7 +227,7 @@ export class TrafficStep {
     }
   }
 
-  move(car: SimVehicle, dt: number): SimVehicle | null {
+  move(car: SimVehicle, dt: number) {
     const lane = this.lane(car.currentLaneId)
     const target = car.targetLaneId && this.lane(car.targetLaneId)
     const {b} = dynamics(car.type,this.params)
@@ -261,8 +261,8 @@ export class TrafficStep {
     const moved = {...car, currentSpeed:speed, progress:metric.progress(arc+distance),
       totalDistanceTraveled:car.totalDistanceTraveled+distance}
     if (distance >= remaining) {
-      if (!next) return null
-      if (!this.validExit(car,lane) || target) return {...car,currentSpeed:0}
+      if (!next) return { vehicle: null, distance, remaining }
+      if (!this.validExit(car,lane) || target) return { vehicle: {...car,currentSpeed:0}, distance: 0, remaining }
       moved.enteringConnector = lane.exits.get(next)!.id
       moved.currentRouteIndex++
       moved.currentLaneId = next
@@ -281,6 +281,6 @@ export class TrafficStep {
         moved.laneChangeProgress = moved.lateralOffset = 0
       }
     }
-    return moved
+    return { vehicle: moved, distance, remaining }
   }
 }

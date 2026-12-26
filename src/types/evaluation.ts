@@ -34,16 +34,17 @@ export interface HeatmapConfig {
 
 export interface SegmentMetric {
   segmentId: string
-  avgSpeed: number
+  avgSpeed: number | null
   density: number
   volume: number
-  delay: number
-  los: LOSGrade
+  delay: number | null
+  los: LOSGrade | null
   updatedAt: number
 }
 
 export interface EvaluationResult {
   nodeId: string
+  sampleCount: number
   averageDelay: number
   grade: LOSGrade
   throughput: number

@@ -3,6 +3,14 @@ import { delayToLOS, LOS_THRESHOLDS } from '@/types/evaluation'
 import type { LOSGrade } from '@/types/evaluation'
 
 describe('delayToLOS', () => {
+  it.each([
+    [10,'A','B'], [20,'B','C'], [35,'C','D'], [55,'D','E'], [80,'E','F'],
+  ] as const)('按原值比较 %d 秒/车边界，不使用面板舍入值', (limit, grade, next) => {
+    expect(delayToLOS(limit - .001)).toBe(grade)
+    expect(delayToLOS(limit)).toBe(grade)
+    expect(delayToLOS(limit + .001)).toBe(next)
+  })
+
   // ---- A: delay ≤ 10s ----
   it('returns A for delay = 0', () => {
     expect(delayToLOS(0)).toBe('A')

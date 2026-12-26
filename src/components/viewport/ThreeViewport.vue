@@ -3030,7 +3030,13 @@ onMounted(() => {
                   evaluationStore.heatmapConfig,
                 )
               }
-              // LOS badges: incremental update — only update changed grades
+              // 无本窗通过样本的路口不再保留上一窗的评级。
+              const badges = losBadges.value
+              if (badges) {
+                for (const id of badges.badgeObjects.keys()) {
+                  if (!evaluationStore.results.has(id)) badges.removeLOSBadge(id)
+                }
+              }
               for (const [nodeId, result] of evaluationStore.results) {
                 const node = roadStore.getNode(nodeId)
                 if (!node) continue

@@ -41,21 +41,21 @@ function downloadBlob(content: string, filename: string, mime = 'text/csv;charse
 
 /**
  * 导出路段级指标为 CSV。
- * 列：segmentId, avgSpeed(m/s), density(veh/km), volume(veh/hr), delay(s), LOS
+ * 列：segmentId, avgSpeed(m/s), density(veh/km), volume(veh/hr), delay(s/veh), LOS
  */
 export function exportSegmentMetricsCsv(
   segmentMetrics: Map<string, SegmentMetric>,
 ): void {
-  const header = toCsvRow(['segmentId', 'avgSpeed(m/s)', 'density(veh/km)', 'volume(veh/hr)', 'delay(s)', 'LOS'])
+  const header = toCsvRow(['segmentId', 'avgSpeed(m/s)', 'density(veh/km)', 'volume(veh/hr)', 'delay(s/veh)', 'LOS'])
   const rows: string[] = [header]
 
   for (const metric of segmentMetrics.values()) {
     rows.push(toCsvRow([
       metric.segmentId,
-      metric.avgSpeed.toFixed(2),
+      metric.avgSpeed?.toFixed(2),
       metric.density.toFixed(1),
       metric.volume.toFixed(0),
-      metric.delay.toFixed(2),
+      metric.delay?.toFixed(2),
       metric.los,
     ]))
   }
@@ -69,14 +69,14 @@ export function exportSegmentMetricsCsv(
 
 /**
  * 导出车道级指标为 CSV。
- * 列：laneId, vehicleCount, avgSpeed(m/s), throughput(veh/hr), avgDelay(s), maxQueueLen, currentQueueLen, congestionRatio
+ * 列：laneId, vehicleCount, avgSpeed(m/s), throughput(veh/hr), pcu/h, veh/km, avgDelay(s/veh), maxQueueLen, currentQueueLen, congestionRatio
  */
 export function exportLaneMetricsCsv(
   laneMetrics: Map<string, LaneMetricSnapshot>,
 ): void {
   const header = toCsvRow([
-    'laneId', 'vehicleCount', 'avgSpeed(m/s)', 'throughput(veh/hr)',
-    'avgDelay(s)', 'maxQueueLen', 'currentQueueLen', 'congestionRatio',
+    'laneId', 'vehicleCount', 'avgSpeed(m/s)', 'throughput(veh/hr)', 'volume(pcu/h)', 'density(veh/km)',
+    'avgDelay(s/veh)', 'maxQueueLen', 'currentQueueLen', 'congestionRatio',
   ])
   const rows: string[] = [header]
 
@@ -84,9 +84,11 @@ export function exportLaneMetricsCsv(
     rows.push(toCsvRow([
       lm.laneId,
       lm.vehicleCount,
-      lm.avgSpeed.toFixed(2),
+      lm.avgSpeed?.toFixed(2),
       lm.throughput.toFixed(0),
-      lm.avgDelay.toFixed(2),
+      lm.pcuPerHour.toFixed(0),
+      lm.density.toFixed(2),
+      lm.avgDelay?.toFixed(2),
       lm.maxQueueLen,
       lm.currentQueueLen,
       lm.congestionRatio.toFixed(3),
@@ -102,13 +104,13 @@ export function exportLaneMetricsCsv(
 
 /**
  * 导出交叉口 LOS 评估为 CSV。
- * 列：nodeId, averageDelay(s), LOS, throughput(veh/hr), queueLength, approachCount
+ * 列：nodeId, averageDelay(s/veh), LOS, throughput(veh/hr), queueLength, approachCount
  */
 export function exportIntersectionLosCsv(
   results: Map<string, EvaluationResult>,
 ): void {
   const header = toCsvRow([
-    'nodeId', 'averageDelay(s)', 'LOS', 'throughput(veh/hr)', 'queueLength', 'approachCount',
+    'nodeId', 'averageDelay(s/veh)', 'LOS', 'throughput(veh/hr)', 'queueLength', 'approachCount',
   ])
   const rows: string[] = [header]
 

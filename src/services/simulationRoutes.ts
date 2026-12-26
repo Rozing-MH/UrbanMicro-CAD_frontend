@@ -213,11 +213,10 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     }
   }
 
-  const lengths = new Map([...lanes.values()].map(l => [l.physicalId, l.length]))
   function fromLane(id: string, destination: string, type: VehicleType) {
     if (!nodes.has(destination) || !lanes.has(id) || !allows(id, type)) return
     return shortest(lanes.get(id)!, destination, type)?.path
   }
 
-  return { lanes, starts, restrictions, lengths, allows, plan, fromLane, guides }
+  return { lanes, starts, restrictions, allows, plan, fromLane, guides }
 }

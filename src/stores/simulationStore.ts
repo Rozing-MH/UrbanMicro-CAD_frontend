@@ -16,6 +16,7 @@ import type {
 } from '@/types/simulation'
 import type { SimulationWorkerApi } from '@/workers/simulation.worker'
 import {
+  emptyWindow,
   DEFAULT_IDM,
   DEFAULT_FLOW_PER_HOUR,
   DEFAULT_MOBIL,
@@ -67,10 +68,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     totalVehicles: 0,
     completedVehicles: 0,
     unserved: {},
-    averageSpeed: 0,
-    averageDelay: 0,
-    maxQueueLength: 0,
-    throughput: 0,
+    ...emptyWindow(),
   })
 
   const signals = shallowRef(new Map<string,SimulationFrame['signals'][number]>())
@@ -323,10 +321,7 @@ export const useSimulationStore = defineStore('simulation', () => {
       totalVehicles: 0,
       completedVehicles: 0,
       unserved: {},
-      averageSpeed: 0,
-      averageDelay: 0,
-      maxQueueLength: 0,
-      throughput: 0,
+      ...emptyWindow(),
     }
     if (vehicleView) vehicleView.fill(0)
   }

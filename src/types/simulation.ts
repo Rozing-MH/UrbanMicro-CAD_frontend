@@ -131,26 +131,52 @@ export const SIMULATION_STEP_MS = 100
 export const MAX_STEPS_PER_BATCH = 20
 export const PLAYBACK_SEED = 1972
 
-export interface SimulationStats {
+export const METRIC_WINDOW_SECONDS = 5
+export const HOURLY_FACTOR = 3600 / METRIC_WINDOW_SECONDS
+
+export interface WindowStats {
+  windowEnd: number
+  averageSpeed: number | null
+  averageDelay: number | null
+  delaySamples: number
+  maxQueueLength: number
+  /** 到达计划终点的车辆折算为辆/h。 */
+  throughput: number
+}
+
+export function emptyWindow(): WindowStats {
+  return { windowEnd: 0, averageSpeed: null, averageDelay: null, delaySamples: 0, maxQueueLength: 0, throughput: 0 }
+}
+
+export interface SimulationStats extends WindowStats {
   /** 累计发车，未发车需求按原因另计。 */
   totalVehicles: number
   completedVehicles: number
   unserved: Partial<Record<DepartureFailure, number>>
-  averageSpeed: number
-  averageDelay: number
-  maxQueueLength: number
-  throughput: number
 }
 
-/** Per-lane metric snapshot, computed every statsInterval (5 sim-seconds) in worker */
+/** BOTH 按实际到达端分开累计，同一物理车道可接两个信控口。 */
+export interface SignalApproach {
+  nodeId: string
+  count: number
+  delaySeconds: number
+  queueLength: number
+}
+
 export interface LaneMetricSnapshot {
   laneId: string
+  windowEnd: number
+  /** 窗末瞬时在途数，平均速度按车秒加权。 */
   vehicleCount: number
-  avgSpeed: number       // m/s
+  vehicleSeconds: number
+  avgSpeed: number | null // m/s
+  density: number         // veh/km
   maxQueueLen: number
   currentQueueLen: number
   throughput: number     // veh/hr
-  avgDelay: number       // seconds
+  pcuPerHour: number
+  approaches: SignalApproach[]
+  avgDelay: number | null // s/veh
   congestionRatio: number // 0-1+
 }
 
@@ -169,7 +195,7 @@ export interface SimulationFrame {
   time: number
   vehicleCount: number
   stats: SimulationStats
-  laneMetrics: LaneMetricSnapshot[]  // populated every statsInterval, empty otherwise
+  laneMetrics: LaneMetricSnapshot[]  // 只在跨窗时发布
 }
 
 export type SimulationStatus = 'STOPPED' | 'RUNNING' | 'PAUSED'

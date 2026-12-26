@@ -270,30 +270,33 @@
           <div class="val-ok">请先运行仿真以生成评估数据</div>
         </template>
         <template v-else>
-          <!-- Selected segment metrics -->
+          <p class="corner-tip">统计时段 {{ simStore.stats.windowEnd - METRIC_WINDOW_SECONDS }}–{{ simStore.stats.windowEnd }} s · 每 {{ METRIC_WINDOW_SECONDS }} 秒更新</p>
+          <p class="corner-tip">按本窗通过信控口的车辆估计延误，含跨窗等待。无样本显示 —，不评级。</p>
           <template v-if="evalSelectedSegmentMetric">
             <h4 class="sub-title">选中路段指标</h4>
-            <div class="prop-row"><label>平均速度</label><span>{{ evalSelectedSegmentMetric.avgSpeed.toFixed(1) }} m/s</span></div>
+            <div class="prop-row"><label>平均速度</label><span>{{ evalSelectedSegmentMetric.avgSpeed?.toFixed(1) ?? '—' }} m/s</span></div>
             <div class="prop-row"><label>密度</label><span>{{ evalSelectedSegmentMetric.density.toFixed(1) }} veh/km</span></div>
             <div class="prop-row"><label>流量</label><span>{{ evalSelectedSegmentMetric.volume.toFixed(0) }} veh/hr</span></div>
-            <div class="prop-row"><label>延误</label><span>{{ evalSelectedSegmentMetric.delay.toFixed(1) }} s</span></div>
+            <div class="prop-row"><label>信控延误估计</label><span>{{ evalSelectedSegmentMetric.delay?.toFixed(1) ?? '—' }} 秒/车</span></div>
             <div class="prop-row">
-              <label>LOS</label>
-              <span class="los-grade-inline" :data-grade="evalSelectedSegmentMetric.los">{{ evalSelectedSegmentMetric.los }}</span>
+              <label>进口 LOS 参考</label>
+              <span class="los-grade-inline" :data-grade="evalSelectedSegmentMetric.los">{{ evalSelectedSegmentMetric.los ?? '—' }}</span>
             </div>
             <!-- Per-lane metrics table -->
             <template v-if="evalSelectedLanes.length > 0">
               <h4 class="sub-title">车道级指标</h4>
+              <p class="corner-tip">排队为窗末 / 峰值（辆），车速低于 0.5 m/s 计入。流量按车型折算。</p>
               <table class="lane-metric-table">
                 <thead>
-                  <tr><th>#</th><th>速度</th><th>流量</th><th>排队</th></tr>
+                  <tr><th>#</th><th>速度<br>m/s</th><th>流量<br>pcu/h</th><th>密度<br>辆/km</th><th>排队<br>末/峰</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="item in evalSelectedLanes" :key="item.laneId">
                     <td>{{ item.index + 1 }}</td>
-                    <td>{{ item.avgSpeed.toFixed(1) }}</td>
-                    <td>{{ item.throughput.toFixed(0) }}</td>
-                    <td>{{ item.currentQueueLen }}</td>
+                    <td>{{ item.avgSpeed?.toFixed(1) ?? '—' }}</td>
+                    <td>{{ item.pcuPerHour.toFixed(0) }}</td>
+                    <td>{{ item.density.toFixed(1) }}</td>
+                    <td>{{ item.currentQueueLen }}/{{ item.maxQueueLen }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -302,9 +305,10 @@
           <!-- Selected intersection LOS -->
           <template v-if="evalSelectedIntersectionResult">
             <h4 class="sub-title">交叉口服务水平</h4>
-            <div class="prop-row"><label>平均延误</label><span>{{ evalSelectedIntersectionResult.averageDelay.toFixed(1) }} s</span></div>
+            <div class="prop-row"><label>通过车次</label><span>{{ evalSelectedIntersectionResult.sampleCount }}</span></div>
+            <div class="prop-row"><label>信控延误估计</label><span>{{ evalSelectedIntersectionResult.averageDelay.toFixed(1) }} 秒/车</span></div>
             <div class="prop-row"><label>吞吐量</label><span>{{ evalSelectedIntersectionResult.throughput.toFixed(0) }} veh/hr</span></div>
-            <div class="prop-row"><label>排队长度</label><span>{{ evalSelectedIntersectionResult.queueLength }}</span></div>
+            <div class="prop-row"><label>窗末排队 (辆)</label><span>{{ evalSelectedIntersectionResult.queueLength }}</span></div>
             <div class="prop-row">
               <label>LOS 评级</label>
               <span class="los-grade-inline" :data-grade="evalSelectedIntersectionResult.grade">{{ evalSelectedIntersectionResult.grade }}</span>
@@ -313,7 +317,7 @@
               <h4 class="sub-title">进口道延误</h4>
               <table class="lane-metric-table">
                 <thead>
-                  <tr><th>路段</th><th>延误 (s)</th></tr>
+                  <tr><th>路段</th><th>延误 (秒/车)</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="ad in evalSelectedIntersectionResult.approachDelays" :key="ad.fromSegmentId">
@@ -324,7 +328,7 @@
               </table>
             </template>
           </template>
-          <!-- Network summary -->
+          <p v-else-if="selectedNode" class="corner-tip">此节点本窗无信控通行样本。</p>
           <template v-if="evalStore.networkLOS">
             <h4 class="sub-title">路网总览</h4>
             <div class="prop-row">
@@ -332,7 +336,7 @@
               <span class="los-grade-inline" :data-grade="evalStore.networkLOS">{{ evalStore.networkLOS }}</span>
             </div>
           </template>
-          <div v-if="!evalSelectedSegmentMetric && !evalSelectedIntersectionResult" class="val-ok">选择路段或交叉口查看指标</div>
+          <div v-if="!selectedSegment && !selectedNode" class="val-ok">选择路段或交叉口查看指标</div>
         </template>
       </section>
     </div>
@@ -363,6 +367,7 @@ import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { useEvaluationStore } from '@/stores/evaluationStore'
 import { useSimulationStore } from '@/stores/simulationStore'
+import { METRIC_WINDOW_SECONDS } from '@/types/simulation'
 import { historyStack, type HistorySessionId } from '@/commands/HistoryStack'
 import {
   RemoveLaneConnectorCommand,
@@ -444,14 +449,10 @@ const evalSelectedIntersectionResult = computed(() => {
 /** Per-lane metrics for the selected segment, joined with lane index */
 const evalSelectedLanes = computed(() => {
   if (!selectedSegment.value) return []
-  const segLanes = road.getLanesBySegment(selectedSegment.value.id)
-  return segLanes
-    .map((lane) => {
-      const lm = evalStore.laneMetricsMap.get(lane.id)
-      if (!lm) return null
-      return { laneId: lane.id, index: lane.index, avgSpeed: lm.avgSpeed, throughput: lm.throughput, currentQueueLen: lm.currentQueueLen }
-    })
-    .filter(Boolean) as Array<{ laneId: string; index: number; avgSpeed: number; throughput: number; currentQueueLen: number }>
+  return road.getLanesBySegment(selectedSegment.value.id).flatMap(lane => {
+    const lm = evalStore.laneMetricsMap.get(lane.id)
+    return lm ? [{ ...lm, index: lane.index }] : []
+  })
 })
 
 const selectedLaneRules = computed(() => {

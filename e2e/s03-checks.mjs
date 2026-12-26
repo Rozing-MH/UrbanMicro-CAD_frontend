@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { network } from './s02-checks.mjs'
 
-function intersection() {
+export function intersection() {
   const n = network()
   n.node('a',-100)
   n.node('b',0)

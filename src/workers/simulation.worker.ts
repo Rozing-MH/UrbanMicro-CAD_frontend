@@ -23,12 +23,14 @@ import {
   MAX_VEHICLES,
   MAX_STEPS_PER_BATCH,
   SIMULATION_STEP_MS,
-  VEHICLE_SPECS,
+  METRIC_WINDOW_SECONDS,
+  emptyWindow,
 } from '@/types/simulation'
 
 import { SignalClock } from '@/services/simulationSignals'
 import { trackHeading, type GuideTracker } from '@/services/connectorGuide'
 import { buildRoutes } from '@/services/simulationRoutes'
+import { SimulationMetrics } from '@/services/simulationMetrics'
 import { TrafficStep } from '@/services/simulationMotion'
 
 let routes: ReturnType<typeof buildRoutes>
@@ -61,16 +63,7 @@ interface SimContext {
 
   trackers: Map<string, GuideTracker>
 
-  // Lane-level rolling statistics
-  laneStats: Map<string, {
-    vehicleCount: number
-    totalSpeed: number
-    maxQueueLen: number
-    currentQueueLen: number
-    throughput: number
-    totalDelay: number
-  }>
-  statsInterval: number
+  metrics?: SimulationMetrics
 }
 
 const ctx: SimContext = {
@@ -87,8 +80,6 @@ const ctx: SimContext = {
   vehicleBuffer: null,
   vehicles: new Map(),
   trackers: new Map(),
-  laneStats: new Map(),
-  statsInterval: 5, // compute stats every 5 sim-seconds
   completedVehicles: 0,
   time: 0,
   running: false,
@@ -228,55 +219,15 @@ function guidePose(car: SimVehicle, dt: number) {
 }
 
 // ============================================================
-// Lane-Level Rolling Statistics
-// ============================================================
-
-function updateLaneStats(): void {
-  // Reset per-lane counters
-  for (const [laneId, stats] of ctx.laneStats) {
-    stats.vehicleCount = 0
-    stats.totalSpeed = 0
-    stats.currentQueueLen = 0
-  }
-
-  // Aggregate from vehicles
-  for (const veh of ctx.vehicles.values()) {
-    const lane = routes.lanes.get(veh.currentLaneId)!
-    let stats = ctx.laneStats.get(lane.physicalId)
-    if (!stats) {
-      stats = { vehicleCount: 0, totalSpeed: 0, maxQueueLen: 0, currentQueueLen: 0, throughput: 0, totalDelay: 0 }
-      ctx.laneStats.set(lane.physicalId, stats)
-    }
-    stats.vehicleCount++
-    stats.totalSpeed += veh.currentSpeed
-    if (veh.currentSpeed < 0.5) {
-      stats.currentQueueLen++
-    }
-    // Delay: difference between desired travel time and actual
-    const restriction = routes.restrictions.get(veh.currentLaneId)
-    const speedLimitMs = restriction?.speedLimit && restriction.speedLimit > 0
-      ? restriction.speedLimit / 3.6
-      : VEHICLE_SPECS[veh.type].maxSpeed / 3.6
-    const delay = Math.max(0, speedLimitMs - veh.currentSpeed)
-    stats.totalDelay += delay
-  }
-
-  // Update max queue & reset current queue
-  for (const stats of ctx.laneStats.values()) {
-    if (stats.currentQueueLen > stats.maxQueueLen) {
-      stats.maxQueueLen = stats.currentQueueLen
-    }
-  }
-}
-
-// ============================================================
 // Vehicle Step
 // ============================================================
 
 function stepVehicles(traffic: TrafficStep, dt: number): void {
   for (const car of ctx.vehicles.values()) traffic.prepare(car)
   for (const [id, car] of ctx.vehicles) {
-    const moved = traffic.move(car, dt)
+    const motion = traffic.move(car, dt)
+    ctx.metrics!.record(car, motion, traffic, dt)
+    const moved = motion.vehicle
     if (moved) {
       ctx.vehicles.set(id, moved)
     } else {
@@ -285,7 +236,7 @@ function stepVehicles(traffic: TrafficStep, dt: number): void {
       ctx.completedVehicles++
     }
   }
-  // move 只在抵达计划终点时返回 null。堵塞或无合法出口的车仍在途。
+  // 只在抵达计划终点时移除车辆。堵塞或无合法出口的车仍在途。
   if (ctx.totalVehicles !== ctx.vehicles.size + ctx.completedVehicles) throw Error('仿真车辆计数不守恒')
 }
 
@@ -334,21 +285,28 @@ function flushToBuffer(dt: number): void {
 // ============================================================
 
 function advanceStep(dt: number) {
+  const metrics = ctx.metrics!
+  let snapshot: LaneMetricSnapshot[] | undefined
+  const previous = ctx.time
   // 消除 0.1 反复相加使 5 秒采样晚一步的问题。
   ctx.time = Math.round((ctx.time + dt) * 1e9) / 1e9
   let remaining = dt
   // 按相位边界拆分运动，以边界时刻的车辆判定感应和黄灯。每个外部步只抽一次需求。
   while (remaining>1e-9) {
-    let slice = remaining
+    const toBoundary = metrics.stats.windowEnd + METRIC_WINDOW_SECONDS - (previous + dt - remaining)
+    let slice = toBoundary < remaining - 1e-9 ? toBoundary : remaining
     for (const clock of ctx.signalStates.values()) slice = Math.min(slice,clock.remaining())
     const traffic = trafficStep()
     if (remaining===dt) spawnVehicles(traffic,dt)
     stepVehicles(traffic,slice)
+    metrics.observe(ctx.vehicles.values())
+    if (slice >= toBoundary - 1e-9) snapshot = metrics.closeWindow()
     for (const clock of ctx.signalStates.values()) {
       clock.advance(slice,ctx.vehicles,routes.lanes,ctx.idmParams!.comfortableDeceleration)
     }
     remaining -= slice
   }
+  return snapshot
 }
 
 const simApi = {
@@ -376,6 +334,8 @@ const simApi = {
     ctx.vehicleMix = vehicleMix
     ctx.vehicleBuffer = new Float32Array(sharedBuffer)
     buildIndices(topology, rules)
+    const signals = topology.nodes.filter(n => n.connectedSegmentIds.length >= 2 && ctx.signalStates.has(n.id))
+    ctx.metrics = new SimulationMetrics(routes.lanes, new Set(signals.map(n => n.id)), idmParams)
     if (initial?.length) loadInitial(initial)
     ctx.initial = initial
   },
@@ -398,75 +358,29 @@ const simApi = {
     ctx.unserved = {}
     ctx.trackers.clear()
     for (const clock of ctx.signalStates.values()) clock.reset()
-    ctx.laneStats.clear()
+    ctx.metrics?.reset()
     ctx.completedVehicles = 0
     if (ctx.vehicleBuffer) ctx.vehicleBuffer.fill(0)
   },
 
   tick(dt: number, steps = 1): SimulationFrame {
-    if (!Number.isFinite(dt) || dt<0) throw Error('仿真步长无效')
+    if (!Number.isFinite(dt) || dt<0 || dt>METRIC_WINDOW_SECONDS) throw Error('仿真步长无效')
     if (!Number.isInteger(steps) || steps<1 || steps>MAX_STEPS_PER_BATCH ||
         (steps>1 && dt!==SIMULATION_STEP_MS/1000)) throw Error('仿真批次无效')
-    let laneMetricsUpdated = false
+    let laneMetrics: LaneMetricSnapshot[] = []
     if (ctx.running && dt>0) {
       for (let i = 1; i <= steps; i++) {
-        const previous = ctx.time
-        advanceStep(dt)
+        laneMetrics = advanceStep(dt) ?? laneMetrics
         // 引导跟踪有历史状态，批内也必须逐步积分。只有末步发布车辆槽。
         if (i === steps) {
           flushToBuffer(dt)
         } else {
           for (const vehicle of ctx.vehicles.values()) guidePose(vehicle, dt)
         }
-        if (Math.floor(ctx.time / ctx.statsInterval) !== Math.floor(previous / ctx.statsInterval)) {
-          updateLaneStats()
-          laneMetricsUpdated = true
-        }
       }
-    }
-
-    // Aggregate global stats from lane stats
-    let totalSpeed = 0
-    let totalDelay = 0
-    let maxQueue = 0
-    for (const veh of ctx.vehicles.values()) {
-      totalSpeed += veh.currentSpeed
-      const restriction = routes.restrictions.get(veh.currentLaneId)
-      const speedLimitMs = restriction?.speedLimit && restriction.speedLimit > 0
-        ? restriction.speedLimit / 3.6
-        : VEHICLE_SPECS[veh.type].maxSpeed / 3.6
-      totalDelay += Math.max(0, speedLimitMs - veh.currentSpeed)
-    }
-    for (const stats of ctx.laneStats.values()) {
-      if (stats.maxQueueLen > maxQueue) maxQueue = stats.maxQueueLen
     }
 
     const count = ctx.vehicles.size
-    const avgSpeed = count > 0 ? totalSpeed / count : 0
-    const avgDelay = count > 0 ? totalDelay / count : 0
-
-    // Convert laneStats to LaneMetricSnapshot[] (only on stats update cycle)
-    const laneMetrics: LaneMetricSnapshot[] = []
-    if (laneMetricsUpdated) {
-      for (const [laneId, st] of ctx.laneStats) {
-        const laneLength = routes.lengths.get(laneId)!
-        const vc = Math.max(st.vehicleCount, 1)
-        const densityPerKm = (st.vehicleCount / laneLength) * 1000
-        const capacityPerHour = (laneLength / (laneLength > 0 ? 2.0 : 1)) * 3600 / (laneLength > 0 ? 2.0 : 1) // rough: 1800 veh/hr/lane
-        const congestionRatio = capacityPerHour > 0 ? ((st.vehicleCount / laneLength) * 1000) / (capacityPerHour / 1000) : 0
-        laneMetrics.push({
-          laneId,
-          vehicleCount: st.vehicleCount,
-          avgSpeed: st.totalSpeed / vc,
-          maxQueueLen: st.maxQueueLen,
-          currentQueueLen: st.currentQueueLen,
-          throughput: st.throughput,
-          avgDelay: st.totalDelay / vc,
-          congestionRatio: Math.min(congestionRatio, 2.0),
-        })
-      }
-    }
-
     return {
       signals: Array.from(ctx.signalStates.values(),clock => clock.snapshot()),
       time: ctx.time,
@@ -478,10 +392,7 @@ const simApi = {
         totalVehicles: ctx.totalVehicles,
         unserved: ctx.unserved,
         completedVehicles: ctx.completedVehicles,
-        averageSpeed: avgSpeed,
-        averageDelay: avgDelay,
-        maxQueueLength: maxQueue,
-        throughput: ctx.completedVehicles,
+        ...(ctx.metrics?.stats ?? emptyWindow()),
       },
       laneMetrics,
     }

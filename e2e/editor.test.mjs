@@ -1,3 +1,4 @@
+import { checkMetrics } from './e01-checks.mjs'
 import { checkReplay, checkWorkerReset } from './s04-checks.mjs'
 import { checkStopLine, checkGuidance, checkActuation, checkYellow } from './s03-checks.mjs'
 import { checkPlatoon, checkBraking, checkChanges, checkExits } from './s02-checks.mjs'
@@ -158,12 +159,81 @@ async function drawingFixture(t) {
 }
 
 for (const isolated of [true,false]) {
+  test('E01: five-second samples, free flow and twelve seconds stopped, shared memory = '+isolated, async t => {
+    const {page,errors} = await openEditor(t,isolated,true)
+    await checkMetrics(page,isolated)
+    assert.deepEqual(errors,[])
+  })
+
   test('S04: two congested junctions replay at every speed, shared memory = '+isolated, async t => {
     const {page,errors} = await openEditor(t,isolated,true)
     await checkReplay(page,isolated)
     assert.deepEqual(errors,[])
   })
 }
+
+test('E01: timeline, lane table and signal badge use the same finished window', async t => {
+  const {page,click,key,segments,errors} = await drawingFixture(t)
+  await click(-30,0)
+  await click(0,0)
+  await segments(1)
+  await click(0,-40)
+  await segments(2)
+  await key('t')
+  await click(0,0)
+  await page.getByLabel('信控策略').waitFor()
+  await page.evaluate(() => {
+    const [a,b] = road.segments.values()
+    const [from,,to] = road.lanes.keys()
+    rules.addLaneConnector({id:'turn',fromLaneId:from,toLaneId:to,fromAnchor:{x:-20,y:0},toAnchor:{x:0,y:-20}})
+    const [light] = rules.trafficLights.values()
+    rules.updateTrafficLight(light.id,{steps:[{...light.steps[0],greenLanes:[from],minGreenTime:30,
+      maxGreenTime:30,yellowTime:2,allRedTime:1}]})
+    sim.setODMatrix({pairs:[{fromNodeId:a.startNodeId,toNodeId:b.endNodeId,volumePerHour:36}]})
+    sim.setVehicleMix({ratios:[{type:'CAR',ratio:1}]})
+    window.nowMs = 0
+    performance.now = () => window.nowMs
+    window.badges = () => world.children.filter(o=>o.userData.losGrade).map(o=>o.userData.losGrade)
+    road.selectNode(light.nodeId)
+  })
+  await page.getByTitle('评估指标',{exact:true}).click()
+  await page.getByTitle('开始仿真',{exact:true}).click()
+  await page.waitForFunction(()=>sim.state==='RUNNING')
+  await page.getByTitle('服务水平评级',{exact:true}).click()
+  const advance = async time => {
+    await page.evaluate(time=>{window.nowMs=time*1000},time)
+    await page.waitForFunction(time=>sim.currentTime===time,time)
+  }
+  const windowLabel = page.locator('.metric-window .stat-value')
+  const timelineDelay = page.locator('.stat').filter({hasText:'信控延误估计'}).locator('.stat-value')
+  assert.equal(await windowLabel.innerText(),'采集中')
+  await advance(6)
+  assert.equal(await windowLabel.innerText(),'0–5')
+  assert.equal(await timelineDelay.innerText(),'0.0')
+  assert.deepEqual(await page.evaluate(()=>badges()),['A'])
+  assert.equal(await page.locator('.right-panel .los-grade-inline').first().innerText(),'A')
+  assert.match(await page.locator('.right-panel').innerText(),/0\.0 秒\/车/)
+  await page.evaluate(()=>{
+    road.clearSelection()
+    road.selectSegment([...road.segments.keys()][0])
+  })
+  const table = page.locator('.lane-metric-table')
+  assert.match(await table.innerText(),/pcu\/h/)
+  const rows = await table.locator('tbody tr').allInnerTexts()
+  console.log('E01 displayed lanes',rows)
+  assert.match(rows[0],/\b720\b/)
+  assert.match(rows[1],/—/)
+  await advance(10)
+  assert.equal(await windowLabel.innerText(),'5–10')
+  assert.equal(await timelineDelay.innerText(),'—')
+  assert.deepEqual(await page.evaluate(()=>badges()),[])
+  assert.equal(await page.locator('.stat.los').count(),0)
+  assert.doesNotMatch(await table.innerText(),/720/)
+  await page.getByTitle('重置仿真',{exact:true}).click()
+  await page.waitForFunction(()=>sim.state==='IDLE')
+  assert.equal(await table.count(),0)
+  assert.deepEqual(errors,[])
+})
 
 test('S04: timeline retains fractional steps across speed changes and pause', async t => {
   const {page,errors} = await openEditor(t)

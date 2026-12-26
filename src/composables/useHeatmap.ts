@@ -17,7 +17,7 @@ const LOS_NUMERIC: Record<LOSGrade, number> = {
  * Returns the raw value appropriate for the selected visualization dimension.
  * For LOS mode, maps grade A→0 / F→1.
  */
-function selectMetricValue(metric: SegmentMetric, mode: HeatmapMode): number {
+function selectMetricValue(metric: SegmentMetric, mode: HeatmapMode): number | null {
   switch (mode) {
     case 'VOLUME':
       return metric.volume
@@ -26,7 +26,7 @@ function selectMetricValue(metric: SegmentMetric, mode: HeatmapMode): number {
     case 'CONGESTION':
       return metric.delay
     case 'LOS':
-      return LOS_NUMERIC[metric.los] ?? 0.5
+      return metric.los ? LOS_NUMERIC[metric.los] : null
     default:
       return metric.density
   }
@@ -105,12 +105,14 @@ export function useHeatmap(scene: Ref<THREE.Scene | null>) {
     if (!scene.value || !existingMesh) return
     const old = heatmapMeshes.get(segmentId)
     if (old) {
+      heatmapMeshes.delete(segmentId)
       scene.value.remove(old)
       old.geometry.dispose()
       ;(old.material as THREE.Material).dispose()
     }
     // Pick the right metric field based on heatmap mode
     const value = selectMetricValue(metric, config.mode)
+    if (value === null) return
     // Auto-adjust range if still at default (0-80)
     const modeRange = MODE_RANGES[config.mode]
     const effectiveConfig: HeatmapConfig = {
