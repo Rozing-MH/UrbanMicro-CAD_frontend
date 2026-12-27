@@ -44,6 +44,22 @@ it('U04 keeps deterministic lots outside the road, elevated ramp and junction en
   expect(neighborhood([],[])).toEqual([])
 })
 
+it('U08 densifies empty lots without overlapping buildings or filling the loop',()=>{
+  const loop = {...roads[1],id:'s_loop_ne',centerLine:[
+    {x:0,y:25},{x:9,y:42},{x:9,y:44},{x:9,y:46},{x:46,y:83},
+    {x:83,y:46},{x:46,y:9},{x:44,y:9},{x:42,y:9},{x:25,y:0},
+  ]}
+  const lots = neighborhood([],[loop])
+  expect(lots.length).toBeGreaterThan(60)
+  for(const [i,lot] of lots.entries()) {
+    expect(distance(lot,{x:46,y:46})).toBeGreaterThanOrEqual(37+14)
+    const intersects = lots.slice(i+1).some(other=>
+      Math.abs(lot.x-other.x)<(lot.width+other.width)/2 &&
+      Math.abs(lot.y-other.y)<(lot.depth+other.depth)/2)
+    expect(intersects).toBe(false)
+  }
+})
+
 it.each(Object.keys(VEHICLE_SPECS) as VehicleType[])('U03 builds a colored %s model within its longitudinal footprint',type=>{
   const body = vehicleGeometry(type,0x5ca3ca)
   body.computeBoundingBox()

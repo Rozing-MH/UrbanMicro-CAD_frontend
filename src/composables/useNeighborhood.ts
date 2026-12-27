@@ -3,28 +3,57 @@ import type { Ref } from 'vue'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { districtNames, neighborhood } from '@/services/neighborhood'
 
-function facade() {
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = 128
-  const ctx = canvas.getContext('2d')!
-  ctx.fillStyle = '#f3f1e9'
-  ctx.fillRect(0,0,128,128)
-  for(let row=0;row<4;row++) {
-    ctx.fillStyle = '#c6ccce'
-    ctx.fillRect(0,32*row,128,3)
-    for(let col=0;col<5;col++) {
-      const x = 6+col*25, y = row*32+8
-      ctx.fillStyle = '#364659'
-      ctx.fillRect(x,y,16,17)
-      ctx.fillStyle = (col+row*3)%7===0 ? '#ffdea3' : '#7c98ad'
-      ctx.fillRect(x+2,y+3,12,12)
-      ctx.fillStyle = '#abbbbf'
-      ctx.fillRect(x+7,y+3,2,12)
-    }
-  }
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  return texture
+// 所有楼栋共享一个实例网格。按屏幕像素平滑轮廓，远景逐渐淡出楼层细节。
+function buildingMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent:true, depthWrite:false,
+    vertexShader: `
+      varying vec2 face;
+      varying vec2 size;
+      varying vec3 surface;
+      varying float range;
+      void main() {
+        vec3 extent = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+        size = abs(normal.y) > 0.5 ? extent.xz : vec2(abs(normal.x) > 0.5 ? extent.z : extent.x, extent.y);
+        face = uv;
+        surface = normal;
+        vec4 view = modelViewMatrix * instanceMatrix * vec4(position, 1.);
+        range = -view.z;
+        gl_Position = projectionMatrix * view;
+      }
+    `,
+    fragmentShader: `
+      varying vec2 face;
+      varying vec2 size;
+      varying vec3 surface;
+      varying float range;
+      void main() {
+        vec2 pixel = max(fwidth(face),vec2(0.00001));
+        vec2 border = min(face,1.-face)/pixel;
+        float rim = 1.-smoothstep(0.12,1.15,min(border.x,border.y));
+        float roof = max(0.,surface.y);
+        float light = 0.35 + dot(surface,vec3(0.24,0.,0.11));
+        float level = mix(face.y,1.,roof);
+        vec3 blue = mix(vec3(.006,.045,.135),vec3(.022,.215,.52),level);
+        blue *= 0.53 + light;
+        blue = mix(blue,vec3(.055,.28,.52),roof);
+        vec2 cells = vec2(floor(size.x/2.4),size.y/3.);
+        vec2 panel = abs(fract(face*cells)-.5);
+        float detail = (1.-roof)*(1.-smoothstep(.10,.32,max(pixel.x*cells.x,pixel.y*cells.y)));
+        float glass = (1.-smoothstep(.37,.45,panel.x))*(1.-smoothstep(.24,.32,panel.y));
+        blue += detail*glass*vec3(.012,.06,.095);
+        vec2 inset = min(face,1.-face)*size;
+        float seam = abs(min(inset.x,inset.y)-.7);
+        float feather = max(pixel.x*size.x,pixel.y*size.y);
+        blue += roof*(1.-smoothstep(.02,.02+feather,seam))*(1.-smoothstep(.1,.5,feather))*vec3(.04,.13,.18);
+        float edge = rim * (0.30+0.70*level) * (1.-.55*smoothstep(.035,.16,max(pixel.x,pixel.y)));
+        blue = mix(blue,vec3(.17,.59,.96),edge);
+        float alpha = .38 + .14*level + .08*roof + .24*edge;
+        gl_FragColor = vec4(blue,alpha*smoothstep(3.,18.,range));
+        #include <colorspace_fragment>
+      }
+    `,
+  })
 }
 
 function districtLabel(name:string) {
@@ -32,10 +61,13 @@ function districtLabel(name:string) {
   c.width = 320
   c.height = 96
   const ctx = c.getContext('2d')!
-  ctx.fillStyle = 'rgba(19,34,49,.85)'
+  ctx.fillStyle = 'rgba(16,32,56,.88)'
   ctx.beginPath()
   ctx.roundRect(6,6,308,84,22)
   ctx.fill()
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(107,188,255,.7)'
+  ctx.stroke()
   ctx.font = 'bold 50px "Microsoft YaHei",sans-serif'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
@@ -44,6 +76,7 @@ function districtLabel(name:string) {
   const map = new THREE.CanvasTexture(c)
   map.colorSpace = THREE.SRGBColorSpace
   const label = new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshBasicMaterial({map,transparent:true,depthWrite:false}))
+  label.renderOrder = 1
   label.name = name
   label.userData.district = true
   return label
@@ -74,35 +107,16 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
     const lots = neighborhood(nodes.values(),segments.values())
     if (!scene.value || !lots.length) return
     const matrix = new THREE.Matrix4()
-    function batch(name:string, geo:THREE.BufferGeometry, texture?: THREE.Texture) {
-      const mesh = new THREE.InstancedMesh(geo,new THREE.MeshStandardMaterial({map:texture,roughness:.94}),lots.length)
-      mesh.count = 0
-      mesh.name = name
-      group.add(mesh)
-      return (x:number,z:number,y:number,w:number,h:number,d:number,color:number)=>{
-        mesh.setMatrixAt(mesh.count,matrix.makeScale(w,h,d).setPosition(x,y,z))
-        mesh.setColorAt(mesh.count++,new THREE.Color(color))
-      }
+    const buildings = new THREE.InstancedMesh(new THREE.BoxGeometry(),buildingMaterial(),lots.length)
+    buildings.name = 'buildings'
+    group.add(buildings)
+    for (const [i,lot] of lots.entries()) {
+      const {x,y:z,width:w,depth:d,height:h} = lot
+      buildings.setMatrixAt(i,matrix.makeScale(w,h,d).setPosition(x,h/2,z))
     }
-    const box = () => new THREE.BoxGeometry(1,1,1)
-    const wall = batch('buildings',box(),facade())
-    const plot = batch('gardens',box())
-    const tree = batch('trees',new THREE.DodecahedronGeometry(.5))
-    const flat = batch('terraces',box())
-    const attic = batch('roofs',new THREE.CylinderGeometry(0,Math.SQRT1_2,1,4).rotateY(Math.PI/4))
-    const service = batch('rooftop',box())
+    // 优先在街区内部放置名称，避免由道路遍历顺序决定标签落点。
     const names = new Set<string>()
-    for (const lot of lots) {
-      const {x,y:z,width:w,depth:d,height:h,variant:i,district} = lot
-      const tint = [0xc7cfd6,0xdfd4be,0xc4b4a4,0xa9b9bf][i]
-      plot(x,z,.035,19,.07,18,0x536c5f)
-      wall(x,z,h/2,w,h,d,tint)
-      tree(x-7,z+7,2.3,4,5,4,[0x456e54,0x67895e,0x49755e,0x618063][i])
-      if(lot.pitched) attic(x,z,h+1.25,w+.7,2.6,d+.7,[0xb47459,0x87544b,0x697b8b,0x976c55][i])
-      else {
-        flat(x,z,h+.17,w+.4,.36,d+.4,0x8899a7)
-        service(x+1.5,z+1,h+.78,4,1.2,3,tint)
-      }
+    for (const {x,y:z,height:h,district} of lots.sort((a,b)=>a.centerDistance-b.centerDistance)) {
       const name = districtNames[district]
       if (names.size>=6 || names.has(name) || labels.some(l=>Math.hypot(x-l.position.x,z-l.position.z)<132)) continue
       const label = districtLabel(name)
@@ -119,14 +133,21 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
     if (show && segments.size) timer = setTimeout(()=>populate(nodes,segments),180)
   }
 
+  const projected = new THREE.Vector3()
   function update(camera:THREE.Camera|null) {
     if (!camera) return
     for (const label of labels) {
       const distance = label.position.distanceTo(camera.position)
       label.quaternion.copy(camera.quaternion)
-      label.visible = distance>65 && distance<1400
-      const width = Math.min(54,distance*.105)
-      label.scale.set(width,width*.3,1)
+      projected.copy(label.position).applyMatrix4(camera.matrixWorldInverse)
+      const depth = -projected.z
+      const width = Math.min(54,depth*.105)
+      projected.applyMatrix4(camera.projectionMatrix)
+      const scale = camera.projectionMatrix.elements
+      label.visible = distance>65 && distance<1400 && depth>0 &&
+        Math.abs(projected.x)+width*.5*scale[0]/depth<1 &&
+        Math.abs(projected.y)+width*.15*scale[5]/depth<1
+      if (label.visible) label.scale.set(width,width*.3,1)
     }
   }
   return {schedule,update,clear,group}

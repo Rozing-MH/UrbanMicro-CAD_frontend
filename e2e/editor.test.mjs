@@ -310,7 +310,7 @@ test('S04: timeline retains fractional steps across speed changes and pause', as
   assert.deepEqual(errors,[])
 })
 
-test('U01-U07: urban interchange and intersection templates', t => checkUrban(t, openEditor))
+test('U01-U08: urban interchange and intersection templates', t => checkUrban(t, openEditor))
 
 test('S04: Worker reset and start replay initial traffic', async t => {
   const {page,errors} = await openEditor(t,true,true)

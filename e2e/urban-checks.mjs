@@ -4,6 +4,10 @@ import {fileURLToPath} from 'node:url'
 
 export async function checkUrban(t, openEditor) {
   const {page,errors} = await openEditor(t,true,true)
+  page.on('console',msg=>{
+    if (/Shader Error|INVALID_OPERATION|VALIDATE_STATUS false/.test(msg.text())) errors.push(msg.text())
+  })
+  const previousCounts = {CLOVERLEAF:168,TURBINE:190,DIAMOND:178,BASIC_INTERSECTION:94}
   const sql = await readFile(new URL('../docs/开发设计文档/数据库设计文档.md',import.meta.url),'utf8')
   const dir = new URL('./.cache/urban/',import.meta.url)
   await mkdir(dir,{recursive:true})
@@ -76,6 +80,14 @@ export async function checkUrban(t, openEditor) {
     console.log(category,JSON.stringify(summary))
     await page.waitForFunction(()=>world.getObjectByName('buildings')?.count>0 &&
       world.getObjectByName('neighborhood').children.some(o=>o.userData.district))
+    const buildings = await page.evaluate(()=>{
+      const mesh = world.getObjectByName('buildings')
+      return {count:mesh.count,transparent:mesh.material.transparent,depthWrite:mesh.material.depthWrite}
+    })
+    console.log(category,'buildings',JSON.stringify(buildings))
+    assert.ok(buildings.count>=previousCounts[category]*1.8)
+    assert.equal(buildings.transparent,true)
+    assert.equal(buildings.depthWrite,false)
     assert.ok(summary.surfaces.every(([,count,parts])=>count>=53 && parts.includes('corner-curb')))
     await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL(category+'.png',dir))})
     if(category==='CLOVERLEAF'){
@@ -151,9 +163,17 @@ export async function checkUrban(t, openEditor) {
         return result
       })
       assert.deepEqual(released,[[false,'THROUGH','GREEN'],[true,'LEFT','GREEN']])
+      await page.evaluate(()=>{
+        viewCamera.position.set(92,64,116)
+        viewCamera.lookAt(0,0,0)
+      })
+      await page.waitForTimeout(120)
+      assert.ok(await page.evaluate(()=>world.getObjectByName('neighborhood').children.some(o=>o.visible && o.userData.district)))
+      await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('blocks.png',dir))})
       await page.getByLabel('街区背景').uncheck()
       await page.waitForFunction(()=>!world.getObjectByName('neighborhood'))
       await page.getByLabel('街区背景').check()
+      await page.waitForFunction(count=>world.getObjectByName('buildings')?.count===count,buildings.count)
       await page.evaluate(()=>{
         sim.setODMatrix({pairs:['n','s','e','w'].map((d,i)=>({
           fromNodeId:'n_ext_'+d,toNodeId:'n_ext_'+['s','n','w','e'][i],volumePerHour:2500,

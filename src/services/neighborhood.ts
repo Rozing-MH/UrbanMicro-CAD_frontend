@@ -1,9 +1,10 @@
 import type { Point2D, RoadNode, RoadSegment } from '@/types/road-network'
 import { distance, projectOnSegment } from './polylineGeometry'
 
-const spacing = 24
+const spacing = 18
 const clearance = 14
 const radius = 94
+const districtSize = 145
 export const districtNames = ['青禾里','云锦坊','滨河新城','松林苑','西庭里','星桥园区','东城里','新港街区']
 
 // 固定地块的伪随机样式不随重绘、撤销和工程重开漂移。
@@ -57,12 +58,13 @@ export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegm
   }
   const lots = []
   for (const [key,{x,y}] of cells) {
-    if (blocked.has(key) || sample(x,y,1)<.31) continue
-    const district = Math.floor(sample(Math.floor(x/145),Math.floor(y/145),2)*districtNames.length)
-    const floors = 2+Math.floor(sample(x,y,3)*(district%3===2?5:2))
-    lots.push({x,y,district, height:floors*3, width:10+sample(x,y,4)*5, depth:9+sample(x,y,5)*5,
-      pitched: floors<4 && sample(x,y,6)>.35, variant:Math.floor(sample(x,y,7)*4)})
-    if (lots.length===650) break
+    if (blocked.has(key) || sample(x,y,1)<.13) continue
+    const u = Math.floor(x/districtSize), v = Math.floor(y/districtSize)
+    const district = Math.floor(sample(u,v,2)*districtNames.length)
+    const centerDistance = Math.hypot(x-(u+.5)*districtSize,y-(v+.5)*districtSize)
+    const floors = 2+Math.floor(sample(x,y,3)*(district%3===2?8:4))
+    lots.push({x,y,district,centerDistance, height:floors*3, width:10+sample(x,y,4)*5, depth:9+sample(x,y,5)*5})
+    if (lots.length===1300) break
   }
   return lots
 }
