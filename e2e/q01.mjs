@@ -50,6 +50,7 @@ try {
   })
   await page.goto(server.resolvedUrls.local[0]+'e2e/q01.html')
   await page.waitForFunction(()=>window.q?.ready())
+  await page.waitForFunction(()=>q.ready() && q.cityReady())
   await page.evaluate(()=>q.fit())
   const settle = ()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
   async function resources(stage) {
@@ -164,6 +165,7 @@ try {
     if (i===4) project = savedWide
     await page.evaluate(()=>q.open())
     await page.waitForFunction(()=>q.ready())
+    await page.waitForFunction(()=>q.cityReady())
     await page.evaluate(()=>q.fit())
     const reopened = await resources('reopened'+i)
     if (i<4) assert.equal(reopened.geometries,idle.geometries)

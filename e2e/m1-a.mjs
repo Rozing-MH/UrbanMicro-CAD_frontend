@@ -53,13 +53,13 @@ function checkBlock({topologyData:t,ruleData:r}, pair, degree, wide, linked) {
 async function playback(page,shot) {
   const play = () => page.getByTitle('开始仿真').click()
   const sample = () => page.evaluate(() => {
-    const meshes = world.children.filter(o => o.isInstancedMesh && o.geometry.type === 'BoxGeometry')
+    const meshes = world.children.filter(o => o.isInstancedMesh && o.userData.vehicleBody)
     return [sim.currentTime,sim.vehicleCount,sim.getVehicleView()[0],
       meshes.reduce((sum,m) => sum+m.count,0),meshes.find(m => m.count)?.instanceMatrix.array[12]]
   })
   await play()
   await page.waitForFunction(() => sim.state === 'RUNNING' && sim.vehicleCount > 0 &&
-    world.children.some(o => o.isInstancedMesh && o.geometry.type === 'BoxGeometry' && o.count),
+    world.children.some(o => o.isInstancedMesh && o.userData.vehicleBody && o.count),
     null,{timeout:45000})
   const [time,,,count,x] = await sample()
   assert.ok(count > 0 && Number.isFinite(x))

@@ -168,6 +168,15 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     }
   }
 
+  // 默认需求从网络入口发车，避免直接在匝道口生成。闭合网络保留原入口。
+  const connected = new Set(Array.from(lanes.values()).flatMap(l => [...l.exits.keys()]))
+  const origins = new Map<string, DirectedLane[]>()
+  for (const [node, list] of starts) {
+    const sources = list.filter(l => !connected.has(l.id))
+    if (sources.length) origins.set(node, sources)
+  }
+  const defaultStarts = origins.size ? origins : starts
+
   // 只缓存显式 OD。入口占用随帧变化，保留各入口最短路供当次选择。
   const cache = new Map<string, RouteWaypoint[][] | DepartureFailure>()
   function candidates(from: string, to: string, type: VehicleType) {
@@ -195,22 +204,33 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
       return options.find(route => clear(route[0].laneId,route)) ?? 'BLOCKED'
     }
 
-    // 默认流量从每个有出向车道的节点抽样，随机选择合法入口、出口或在当前端点结束。
-    const entries = (starts.get(from) ?? []).filter(l => allows(l.id, type))
+    const entries = (defaultStarts.get(from) ?? starts.get(from) ?? []).filter(l => allows(l.id, type))
     if (!entries.length) return 'RESTRICTED'
     const free = entries.filter(l => clear(l.id))
     if (!free.length) return 'BLOCKED'
-    let lane = free[Math.floor(random() * free.length)]
-    const path: RouteWaypoint[] = [{ laneId: lane.id }]
-    const visited = new Set([from])
-    while (true) {
-      visited.add(lane.endNodeId)
-      const exits = [...lane.exits.keys()].filter(id => allows(id, type) && !visited.has(lanes.get(id)!.endNodeId))
-      const next = exits[Math.floor(random() * (exits.length + 1))]
-      if (!next) return clear(path[0].laneId,path) ? path : 'BLOCKED'
-      path.push({ laneId: next, connectorId: lane.exits.get(next)!.id })
-      lane = lanes.get(next)!
+    // 随机深搜至合法终点。遇到环时回溯，不能在仍有可走出口的中间口掷骰子下车。
+    const first = free[Math.floor(random() * free.length)]
+    const seen = new Set<string>()
+    function visit(lane: DirectedLane, connectorId?: string) {
+      seen.add(lane.id)
+      const exits = [...lane.exits.keys()].filter(id => allows(id, type))
+      return {lane, connectorId, exits, terminal: !exits.length}
     }
+    const stack = [visit(first)]
+    let loop: typeof stack | undefined
+    while (stack.length) {
+      const top = stack[stack.length-1]
+      if (top.terminal) break
+      if (!top.exits.length) {
+        loop ??= stack.slice()
+        stack.pop()
+        continue
+      }
+      const [id] = top.exits.splice(Math.floor(random()*top.exits.length),1)
+      if (!seen.has(id)) stack.push(visit(lanes.get(id)!,top.lane.exits.get(id)!.id))
+    }
+    const path = (stack.length ? stack : loop!).map(({lane,connectorId}) => ({laneId:lane.id, connectorId}))
+    return clear(first.id,path) ? path : 'BLOCKED'
   }
 
   function fromLane(id: string, destination: string, type: VehicleType) {
@@ -218,5 +238,5 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     return shortest(lanes.get(id)!, destination, type)?.path
   }
 
-  return { lanes, starts, restrictions, allows, plan, fromLane, guides }
+  return { lanes, starts, defaultStarts, restrictions, allows, plan, fromLane, guides }
 }

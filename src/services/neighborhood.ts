@@ -1,0 +1,62 @@
+import type { Point2D, RoadNode, RoadSegment } from '@/types/road-network'
+import { distance, projectOnSegment } from './polylineGeometry'
+
+const spacing = 24
+const clearance = 14
+const radius = 94
+export const districtNames = ['青禾里','云锦坊','滨河新城','松林苑','西庭里','星桥园区','东城里','新港街区']
+
+// 固定地块的伪随机样式不随重绘、撤销和工程重开漂移。
+function sample(x: number, y: number, seed: number) {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(seed, 1274126177)
+  h = Math.imul(h ^ h >>> 13, 1274126177)
+  return ((h ^ h >>> 16) >>> 0) / 4294967296
+}
+
+export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegment>) {
+  const cells = new Map<string,Point2D>()
+  const blocked = new Set<string>()
+  // 沿道路按段枚举小范围候选，避免扫描相距很远的两个路网之间的空白。
+  let budget = 800000
+  function stamp(a:Point2D, b:Point2D, width:number, road:boolean) {
+    const r = Math.max(road ? radius : 0, width+clearance)
+    const n = Math.max(1,Math.ceil(distance(a,b)/radius))
+    const dx = (b.x-a.x)/n, dy = (b.y-a.y)/n
+    const rx = Math.ceil((Math.abs(dx)+r)/spacing), ry = Math.ceil((Math.abs(dy)+r)/spacing)
+    // 输入异常或超大时整层退出，不用残缺的避让数据生成街区。
+    budget -= (2*rx+1)*(2*ry+1)*n
+    if (!(budget>=0)) return false
+    for (let k=0;k<n;k++) {
+      const x = a.x+(b.x-a.x)*k/n, y = a.y+(b.y-a.y)*k/n
+      for (let i=-rx;i<=rx;i++) for(let j=-ry;j<=ry;j++) {
+        const u = Math.floor(x/spacing)+i, v = Math.floor(y/spacing)+j
+        const key = u+','+v
+        if (blocked.has(key)) continue
+        const p = {x:(u+.5)*spacing,y:(v+.5)*spacing}
+        const d = distance(p,projectOnSegment(p,a,b))
+        if (d < width+clearance) blocked.add(key)
+        else if (road && d<=radius && cells.size < 5000) cells.set(key,p)
+      }
+    }
+    return true
+  }
+  for (const n of nodes) {
+    const r = n.polygonVertices.reduce((m,v)=>Math.max(m,distance(n.position,v)),0)
+    if (!stamp(n.position,n.position,r,false)) return []
+  }
+  for (const s of roads) {
+    for(let i=1;i<s.centerLine.length;i++) {
+      if (!stamp(s.centerLine[i-1],s.centerLine[i],s.profile.totalWidth/2,true)) return []
+    }
+  }
+  const lots = []
+  for (const [key,{x,y}] of cells) {
+    if (blocked.has(key) || sample(x,y,1)<.31) continue
+    const district = Math.floor(sample(Math.floor(x/145),Math.floor(y/145),2)*districtNames.length)
+    const floors = 2+Math.floor(sample(x,y,3)*(district%3===2?5:2))
+    lots.push({x,y,district, height:floors*3, width:10+sample(x,y,4)*5, depth:9+sample(x,y,5)*5,
+      pitched: floors<4 && sample(x,y,6)>.35, variant:Math.floor(sample(x,y,7)*4)})
+    if (lots.length===650) break
+  }
+  return lots
+}

@@ -47,6 +47,10 @@
           <input type="checkbox" :checked="editor.showGrid" @change="editor.toggleGrid()" />
           显示网格
         </label>
+        <label class="snap-toggle" title="显示示意建筑和区域名，不写入工程">
+          <input type="checkbox" :checked="editor.showNeighborhood" @change="editor.toggleNeighborhood()" />
+          街区背景
+        </label>
         <label class="snap-toggle" title="连续绘制 (Q)">
           <input type="checkbox" :checked="editor.continuousDrawing" @change="editor.toggleContinuousDrawing()" />
           连续绘制 (Q)

@@ -1,7 +1,9 @@
 import type { CrossSectionProfile, Point2D, RoadNode, RoadSegment, TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
 import { recalculateBoundary } from '@/services/topologyHealingService'
-import { sectionWidth } from '@/utils/roadProfiles'
+import { laneAnchors, sectionWidth } from '@/utils/roadProfiles'
+import { buildLaneMovements } from '@/services/laneMovements'
+import type { SceneRebuildResult } from './types'
 import { rebuildCurvedCenterLine } from '@/utils/roadGeometry'
 import type { SceneSerializer } from './scene-serializer'
 import { readProjectData } from './project-file'
@@ -85,6 +87,53 @@ function isSeedBoundary(n: RoadNode) {
     p.y === n.position.y + (i < 2 ? -dy : dy))
 }
 
+// 仅修正旧库空白交规的占位样例，不能按车道数推断用户道路的方向。
+function isTrafficSeed(topology: TopologyData, rules: Pick<RuleData,'ruleSets'>, category: string) {
+  const {segments, nodes} = topology
+  const cross = category === 'BASIC_INTERSECTION' && nodes.length === 1 && segments.length === 4 &&
+    segments.every(s => s.startNodeId === 'n1' && /^n_ext_[nsew]$/.test(s.endNodeId))
+  const interchange = ['DIAMOND','TURBINE','CLOVERLEAF'].includes(category) &&
+    nodes.length === 8 && segments.length === (category === 'CLOVERLEAF' ? 14 : 10) &&
+    segments.some(s => s.id === 's_rn_rs') && segments.some(s => /^s_(loop|ramp|semi)_/.test(s.id))
+  return (cross || interchange) && !topology.lanes?.length && !topology.laneArrows?.length && rules.ruleSets?.length &&
+    segments.every(s => (s.profile as OldProfile)?.sidewalkLeft && !s.length &&
+      s.profile.lanes.every(l => l.type === 'CAR' && l.direction === 'FORWARD')) &&
+    rules.ruleSets?.every(r => !r.laneConnectors?.length && !r.turnRestrictions?.length &&
+      !r.laneRestrictions?.length && !r.laneArrows?.length &&
+      (!r.trafficLight || (r.trafficLight.steps.length === 1 && !r.trafficLight.steps[0].greenLanes.length)))
+}
+
+function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
+  const {junctions} = buildLaneMovements(network, new Map(), new Map())
+  const anchors = new Map(Array.from(network.segments, ([id,s]) => [id, laneAnchors(s)]))
+  for (const set of ruleSets) {
+    const junction = junctions.get(set.nodeId)
+    if (!junction) continue
+    const incoming: string[] = []
+    for (const {lane: from} of junction.incoming.values()) {
+      for (const to of junction.outgoing.values()) {
+        if (from.segmentId === to.segmentId) continue
+        const a = network.segments.get(from.segmentId)!, b = network.segments.get(to.segmentId)!
+        // 只连接主线与主线、主线与匝道。禁止在同一口直接从匝道掉进另一条匝道。
+        if (a.profile.lanes.length === 1 && b.profile.lanes.length === 1) continue
+        set.laneConnectors.push({
+          id: 'link-' + from.id + '-' + to.id, fromLaneId: from.id, toLaneId: to.id,
+          fromAnchor: anchors.get(a.id)![from.index], toAnchor: anchors.get(b.id)![to.index],
+        })
+      }
+      incoming.push(from.id)
+    }
+    const light = set.trafficLight
+    if (light) {
+      const step = light.steps[0]
+      // 每个进口单独放行，避免相交左转冲突。
+      light.steps = incoming.map((id,i) => ({
+        ...step, id: light.id + ':step:' + i, greenLanes: [id], minGreenTime: 12, maxGreenTime: 12,
+      }))
+    }
+  }
+}
+
 /** 仅在副本上迁移模板。普通工程、文件及历史快照仍走各自的严格入口。 */
 export function readTemplateScene(data: unknown, name: string, category: string, serializer: SceneSerializer) {
   const snapshot = structuredClone(data) as TemplateData | undefined
@@ -94,7 +143,9 @@ export function readTemplateScene(data: unknown, name: string, category: string,
     throw new Error('模板缺少拓扑数据')
   }
   const auto = new Set<string>()
+  let trafficSeed = false
   try {
+    trafficSeed = !!isTrafficSeed(topologyData, ruleData, category)
     const nodes = new Map(topologyData.nodes.map(n => [n.id, n]))
     for (const n of topologyData.nodes as OldNode[]) {
       if (!n.polygonVertices && Array.isArray(n.boundary)) {
@@ -117,6 +168,14 @@ export function readTemplateScene(data: unknown, name: string, category: string,
         }
       }
       s.profile = migrateProfile(s.profile, 'profile-' + s.id, name)
+      if (trafficSeed) {
+        const lanes = s.profile.lanes
+        if (lanes.length === 2) lanes[1].direction = 'BACKWARD'
+        // 苜蓿叶环道与直连道互补；其余立交以对角匝道成对进出。
+        else if (category === 'CLOVERLEAF' ? s.id.startsWith('s_loop_') : /^s_(ramp|direct)_(nw|se)$/.test(s.id)) {
+          lanes[0].direction = 'BACKWARD'
+        }
+      }
       s.isCurved ??= !!s.controlPoint
     }
     const seen = new Set<string>()
@@ -141,5 +200,6 @@ export function readTemplateScene(data: unknown, name: string, category: string,
   const { scene } = readProjectData({ topologyData, ruleData }, serializer)
   const { nodes, segments } = scene.network
   for (const id of auto) nodes.get(id)!.polygonVertices = recalculateBoundary(id, nodes, segments)
+  if (trafficSeed) connectTrafficSeed(scene)
   return scene
 }

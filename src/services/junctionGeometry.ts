@@ -161,6 +161,31 @@ function fillet(a: Point2D, p: Point2D, b: Point2D, h: TangentHandleData, z: num
   })
 }
 
+// 沿两端道路的切向收边。曲线必须留在切口之间的扇区，且不允许反向三角形。
+function automaticCorner(center: Point2D, a: Point2D, b: Point2D, left: Arm, right: Arm) {
+  const handle = (p: Point2D, arm: Arm, side: number) => {
+    const d = Math.min(distance(a,b)*.46, distance(center,arm.section)*.52) * (arm.start ? 1 : -1)
+    const v = {x:-arm.section.ny*d, y:arm.section.nx*d}
+    // 环形匝道在切口前就可能转过径向。此时让控制点退回本侧径线，防止翻面。
+    if (side*((p.x-center.x)*v.y-(p.y-center.y)*v.x) <= 0) {
+      return {x:.65*p.x+.35*center.x,y:.65*p.y+.35*center.y}
+    }
+    return {x:p.x+v.x, y:p.y+v.y}
+  }
+  const c = handle(a,left,1), d = handle(b,right,-1)
+  const points = Array.from({length:11},(_,i) => {
+    const t = (i+1)/12, u = 1-t
+    return {
+      x: u**3*a.x+3*u*u*t*c.x+3*u*t*t*d.x+t**3*b.x,
+      y: u**3*a.y+3*u*u*t*c.y+3*u*t*t*d.y+t**3*b.y,
+      z: left.section.z*u+right.section.z*t,
+    }
+  })
+  const arc = [a,...points,b]
+  if (arc.slice(1).every((q,i) =>
+    (arc[i].x-center.x)*(q.y-center.y)-(arc[i].y-center.y)*(q.x-center.x) > 1e-5)) return points
+}
+
 export function junctionSurface(node: RoadNode, layout: JunctionLayout): MeshData | null {
   const vertices = node.polygonVertices
   if (!matchesLayout(node, layout) || !validFan(node.position, vertices)) return null
@@ -170,7 +195,11 @@ export function junctionSurface(node: RoadNode, layout: JunctionLayout): MeshDat
     const p = vertices[k+2], h = node.tangentHandles?.[k+2]
     ring.push({ ...vertices[k], z: arm.section.z }, { ...vertices[k+1], z: arm.section.z })
     if (h?.length) ring.push(...fillet(vertices[k+1], p, vertices[(k+3)%vertices.length], h, node.elevation))
-    else ring.push({ ...p, z: node.elevation })
+    else if (!node.tangentHandles?.length && distance(p,layout.vertices[k+2]) < 1e-6) {
+      const corner = automaticCorner(node.position, vertices[k+1],vertices[(k+3)%vertices.length],
+        arm,layout.arms[(i+1)%layout.arms.length])
+      ring.push(...(corner ?? [{ ...p, z: node.elevation }]))
+    } else ring.push({ ...p, z: node.elevation })
   }
   if (!validFan(node.position, ring) || !ring.every(p => Number.isFinite(p.z))) return null
   const points = [{ ...node.position, z: node.elevation }, ...ring]

@@ -38,10 +38,34 @@ function network() {
       })
     }
   }
-  return { node, road, connect, compile, topology }
+  return { node, road, connect, compile, topology, rules }
 }
 
 describe('S01 directed departure planning', () => {
+  it('U01 defaults to a network entrance and backtracks out of a cycle without changing explicit OD', () => {
+    const {node,road,connect,topology,rules} = network()
+    node('a',-100)
+    const b = node('b',0), c = node('c',100)
+    node('d',200)
+    road('in','a','b')
+    road('ramp','b','c')
+    road('back','c','b')
+    road('out','c','d')
+    connect(b,'in','ramp')
+    connect(c,'ramp','back')
+    connect(b,'back','ramp')
+    connect(c,'ramp','out')
+    const graph = buildRoutes(topology,rules)
+    expect([...graph.defaultStarts.keys()]).toEqual(['a'])
+    function route(random: number, to?: string) {
+      const path = graph.plan('a',to,'CAR',()=>true,()=>random)
+      if (typeof path==='string') throw Error(path)
+      return path.map(p=>graph.lanes.get(p.laneId)!.physicalId)
+    }
+    expect(route(0)).toEqual(['in','ramp','out'])
+    expect(route(.999)).toEqual(['in','ramp','out'])
+    expect(route(.999,'b')).toEqual(['in'])
+  })
   it('enforces manual arrows and bans even when given unfiltered connectors', () => {
     const {node, road, connect, compile, topology} = network()
     node('w',-10)

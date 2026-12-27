@@ -60,5 +60,8 @@ export function useGroundGrid(scene: Ref<THREE.Scene | null>) {
     }
   }
 
-  return { init, setVisible, dispose }
+  function setAxesVisible(visible: boolean) {
+    if (axis) axis.visible = visible
+  }
+  return { init, setVisible, setAxesVisible, dispose }
 }

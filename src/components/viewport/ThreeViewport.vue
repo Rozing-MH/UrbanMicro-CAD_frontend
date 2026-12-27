@@ -113,7 +113,8 @@
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, type Ref } from 'vue'
 import * as THREE from 'three'
 import { useThreeRenderer } from '@/composables/useThreeRenderer'
-import { useRoadRenderer, type LampState } from '@/composables/useRoadRenderer'
+import { useRoadRenderer } from '@/composables/useRoadRenderer'
+import { useNeighborhood } from '@/composables/useNeighborhood'
 import { VEHICLE_COLORS, useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRenderer'
 import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
@@ -278,6 +279,11 @@ const flightLines = useFlightLines(sceneRef)
 /** LOS badges — initialized in onMounted after scene is created */
 const losBadges = shallowRef<ReturnType<typeof useLOSBadges> | null>(null)
 const groundGrid = useGroundGrid(sceneRef)
+const neighborhood = useNeighborhood(sceneRef)
+function scheduleNeighborhood() {
+  neighborhood.schedule(roadStore.nodes,roadStore.segments,editorStore.showNeighborhood)
+}
+watch([() => roadStore.topologyVersion, () => editorStore.showNeighborhood],scheduleNeighborhood)
 
 function genId(): string {
   return Math.random().toString(36).slice(2, 11) + Date.now().toString(36)
@@ -2521,6 +2527,8 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
   for (const node of nodes.values()) {
     if (partial) for (const id of node.connectedSegmentIds) adjacent.add(id)
     roadRenderer.addNode(node)
+    const marker = roadRenderer.nodeMarkers.get(node.id)
+    if (marker) marker.visible = simStore.state==='IDLE'
     layouts.delete(node.id)
     const layout = junctionLayout(node, segments)
     let surface = layout && junctionSurface(node, layout)
@@ -2854,7 +2862,7 @@ function captureHeatmap() {
   const { scene, camera, renderer: webgl } = state
   const previous = evaluationStore.evalMode
   const hidden = [...scene.children.filter(o => o.userData.simVehicle || o.name === 'flightLines'),
-    ...roadRenderer.trafficLightGroups.values()].filter(o => o.visible)
+    ...roadRenderer.trafficLightGroups.values(),neighborhood.group].filter(o => o.visible)
   try {
     for (const object of hidden) object.visible = false
     let mode = previous
@@ -2980,6 +2988,8 @@ watch(
 watch(
   () => simStore.state,
   (newState) => {
+    for (const marker of roadRenderer.nodeMarkers.values()) marker.visible = newState==='IDLE'
+    groundGrid.setAxesVisible(newState==='IDLE')
     if (newState === 'IDLE') {
       updateTrafficLightRender()
       vehicleRenderer.clear()
@@ -2990,37 +3000,22 @@ watch(
 )
 
 /** Sync traffic light 3D models with store data */
-function updateTrafficLightRender(): void {
-  // Remove lights for nodes that no longer have TRAFFIC_LIGHT controlMode
-  for (const [nodeId] of roadRenderer.trafficLightGroups) {
-    const node = roadStore.getNode(nodeId)
-    if (!node || node.controlMode !== 'TRAFFIC_LIGHT') {
-      roadRenderer.removeTrafficLight(nodeId)
+function updateTrafficLightRender(refresh = true): void {
+  const models = roadRenderer.signals
+  if (refresh) {
+    const live = new Set(Array.from(trafficRuleStore.trafficLights.values(), l=>l.nodeId))
+    for (const id of models.groups.keys()) {
+      if (!live.has(id) || roadStore.getNode(id)?.controlMode !== 'TRAFFIC_LIGHT') models.remove(id)
     }
   }
-  // Add/update lights for TRAFFIC_LIGHT nodes
   for (const light of trafficRuleStore.trafficLights.values()) {
     const node = roadStore.getNode(light.nodeId)
     if (!node || node.controlMode !== 'TRAFFIC_LIGHT') continue
-    // 灯杆放在第一条路臂的外侧，避开行车区与路口中心。
-    const arm = roadRenderer.layouts.get(node.id)?.arms[0]
-    const s = arm?.section
-    const lateral = arm ? (arm.start ? 1 : -1)*(arm.width+.32) : 0
-    const position = s ? { x:s.x+s.nx*lateral, y:s.y+s.ny*lateral } : node.position
-    const elevation = s?.z ?? node.elevation
-    const group = roadRenderer.trafficLightGroups.get(light.nodeId)
-    if (group) {
-      group.position.set(position.x, elevation, position.y)
-    } else {
-      roadRenderer.addTrafficLight(light.nodeId, position, elevation)
-    }
-    // 每节点一组灯，显示当前步阶的相位。暂停保留运行帧，重置恢复编辑预览。
+    if (refresh) models.rebuild(node, roadRenderer.layouts.get(node.id), roadStore.segments,
+      trafficRuleStore.movements.junctions.get(node.id))
     const frame = simStore.signals.get(light.nodeId)
     const step = light.steps[frame?.stepIndex ?? light.currentStepIndex]
-    const phase = step?.greenLanes.length ? frame?.phase ?? 'GREEN' : 'ALL_RED'
-    const lampStates: LampState[] = phase === 'GREEN' ? ['OFF','OFF','GREEN']
-      : phase === 'YELLOW' ? ['OFF','YELLOW','OFF'] : ['RED','OFF','OFF']
-    roadRenderer.updateTrafficLightLamps(light.nodeId, lampStates)
+    models.updates.get(node.id)?.(step?.greenLanes ?? [],frame?.phase ?? 'GREEN')
   }
 }
 
@@ -3061,6 +3056,7 @@ onMounted(() => {
   // renderer.state.value is already set by the composable's own onMounted
   vehicleRenderer.init()
   groundGrid.init()
+  scheduleNeighborhood()
   groundGrid.setVisible(editorStore.showGrid)
   cameraControls.attach()
   // Initialize LOS badges (CSS2DRenderer already in useThreeRenderer's render loop)
@@ -3085,6 +3081,7 @@ onMounted(() => {
   // 初次打开或另存重开时，工程加载完成后才挂载视口，之前发出的重建事件无法收到。
   void onMeshRebuildNeeded()
   renderer.startRenderLoop(() => {
+    neighborhood.update(cameraRef.value)
     positionCurveGuide()
     if (simStore.state === 'RUNNING') {
       if (!simTickInFlight) {
@@ -3094,7 +3091,7 @@ onMounted(() => {
           // 只读取已发布的批次，避免共享缓冲写入中途读到新位置和旧车数。
           const { paths, ids } = vehiclePaths.value
           vehicleRenderer.updateFromBuffer(simStore.getVehicleView(), frame.vehicleCount, paths, ids)
-          updateTrafficLightRender()
+          updateTrafficLightRender(false)
         }).catch((error: unknown) => {
           editorStore.setError(error instanceof Error ? '仿真暂停：' + error.message : '仿真计算失败，已暂停')
         }).finally(() => {
@@ -3172,6 +3169,7 @@ onBeforeUnmount(() => {
   decalRenderer.dispose()
   roadRenderer.dispose()
   groundGrid.dispose()
+  neighborhood.clear()
   cameraControls.detach()
   gizmoControls.dispose()
   heatmap.dispose()

@@ -1,3 +1,4 @@
+import { checkUrban } from './urban-checks.mjs'
 import { checkCorridorViews, checkReverseFlight, checkSignalViews } from './e02-checks.mjs'
 import { checkMetrics } from './e01-checks.mjs'
 import { checkReplay, checkWorkerReset } from './s04-checks.mjs'
@@ -38,7 +39,7 @@ Scene.prototype.onBeforeRender = function (_, scene, camera) {
 // Observe the actual transform submitted to Three, including cleared instances on reset.
 const setMatrix = InstancedMesh.prototype.setMatrixAt
 InstancedMesh.prototype.setMatrixAt = function (index, matrix) {
-  if (index === 0 && this.geometry.type === 'BoxGeometry') {
+  if (index === 0 && this.userData.vehicleBody) {
     window.carMesh = this
     window.carX = matrix.elements[12]
     window.onCarMatrix?.(matrix)
@@ -309,6 +310,8 @@ test('S04: timeline retains fractional steps across speed changes and pause', as
   assert.deepEqual(errors,[])
 })
 
+test('U01-U04: urban interchange and intersection templates', t => checkUrban(t, openEditor))
+
 test('S04: Worker reset and start replay initial traffic', async t => {
   const {page,errors} = await openEditor(t,true,true)
   await checkWorkerReset(page)
@@ -355,9 +358,12 @@ test('S03: a drawn junction renders the Worker head along the edited guide and u
         guideErrors.push(best)
       }
     }
-    window.lamps = () => world.children.find(g=>g.userData.nodeId===light.nodeId &&
-      g.children.some(l=>l.userData.isLamp))?.children.filter(l=>l.userData.isLamp)
-      .map(l=>l.material.color.getHex())
+    window.lamps = () => {
+      const bulbs = world.getObjectByName('signal-lenses')
+      const head = bulbs?.userData.heads.find(h=>h.laneId===from)
+      return head?.lamps.map(({start})=>bulbs.material.color.clone()
+        .fromBufferAttribute(bulbs.geometry.attributes.color,start).getHex())
+    }
   })
   await key('l')
   await page.evaluate(()=>{

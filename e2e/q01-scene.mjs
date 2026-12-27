@@ -105,13 +105,14 @@ Scene.prototype.onAfterRender = function (webgl,world,view) {
     for (const m of scene.children) {
       if (m.name==='heatmap') heat++
       if (m.name==='flightLines') lines = m.children.length
-      if (m.userData.simVehicle && m.geometry.type==='BoxGeometry') cars += m.count
+      if (m.userData.vehicleBody) cars += m.count
     }
     frames.push({now,time:sim.currentTime,cars,active:sim.vehicleCount,heat,lines,calls:webgl.info.render.calls})
   }
 }
 createApp(App).use(pinia).use(router).mount('#app')
 window.q = {
+  cityReady:()=>scene.getObjectByName('buildings')?.count>0,
   sample:grid(),sim,editor,frames,ticks,upgrades,
   save:()=>useProjectStore(pinia).saveProject(),
   open:()=>router.push('/sample'),

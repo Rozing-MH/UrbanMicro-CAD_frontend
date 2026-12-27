@@ -76,7 +76,7 @@ export function useRoadFurniture() {
   }
 
   function addCorners(surface: THREE.Mesh, layout: JunctionLayout, roads: Map<string,RoadSegment>) {
-    const {walks,curbs} = junctionWalks(layout,surface.geometry,roads)
+    const {walks,curbs,edges} = junctionWalks(layout,surface.geometry,roads)
     function add(name: string, points: number[], color: number) {
       if (!points.length) return
       const geo = new THREE.BufferGeometry()
@@ -88,6 +88,7 @@ export function useRoadFurniture() {
     }
     add('corner-sidewalk',walks,0xb2b4b4)
     add('corner-curb',curbs,0xe3ded1)
+    if (edges.length) return new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(edges,3))
   }
 
   function rebuild(scene: THREE.Scene, seg: RoadSegment, sections: RoadSection[], roads: Map<string,RoadSegment>) {

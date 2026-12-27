@@ -1,4 +1,5 @@
 import { sectionInterval, type RoadSection } from '@/services/roadElevation'
+import { vehicleGeometry } from '@/utils/vehicleGeometry'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Ref } from 'vue'
@@ -30,7 +31,8 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
   // 每种车型仅生成一套轮组，与车身共用实例变换，轮底在局部 y = -0.7 m。
   function createWheels(type: typeof VEHICLE_TYPES[number], body: THREE.InstancedMesh): THREE.InstancedMesh {
     const { width, length } = VEHICLE_SPECS[type]
-    const tire = new THREE.CylinderGeometry(0.3, 0.3, 0.2, 12).rotateZ(Math.PI / 2)
+    const tire = type === 'BIKE' ? new THREE.TorusGeometry(.271,.029,6,16).rotateY(Math.PI/2)
+      : new THREE.CylinderGeometry(0.3, 0.3, 0.2, 12).rotateZ(Math.PI / 2)
     const parts = []
     for (const x of type === 'BIKE' ? [0] : [0.1 - width / 2, width / 2 - 0.1]) {
       for (const z of [-length * 0.34, length * 0.34]) parts.push(tire.clone().translate(x, -0.4, z))
@@ -46,19 +48,16 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
     return mesh
   }
 
-  function createVehicleMesh(type: string, maxCount: number): THREE.InstancedMesh {
-    const spec = VEHICLE_SPECS[type as keyof typeof VEHICLE_SPECS]
-    const geo = new THREE.BoxGeometry(
-      spec?.width ?? 1.8,
-      1.1,
-      spec?.length ?? 4.5,
-    ).translate(0, 0.15, 0)
+  function createVehicleMesh(type: typeof VEHICLE_TYPES[number], maxCount: number): THREE.InstancedMesh {
+    const geo = vehicleGeometry(type,VEHICLE_COLORS[type])
     const mat = new THREE.MeshStandardMaterial({
-      color: VEHICLE_COLORS[type] ?? 0xffffff,
+      vertexColors: true,
       roughness: 0.4,
       metalness: 0.2,
     })
     const mesh = new THREE.InstancedMesh(geo, mat, maxCount)
+    mesh.name = 'body-' + type
+    mesh.userData.vehicleBody = true
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
     mesh.count = 0
     mesh.frustumCulled = false

@@ -190,7 +190,7 @@ function spawnVehicles(traffic: TrafficStep, dt: number): void {
   const pairs = ctx.odMatrix.pairs
   if (!pairs.length) {
     const probability = -Math.expm1(-DEFAULT_FLOW_PER_HOUR * dt / 3600)
-    for (const from of routes.starts.keys()) {
+    for (const from of routes.defaultStarts.keys()) {
       if (ctx.random() < probability) attemptDeparture(traffic,from)
     }
     return

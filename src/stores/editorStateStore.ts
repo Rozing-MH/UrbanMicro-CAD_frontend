@@ -63,6 +63,7 @@ export const useEditorStateStore = defineStore('editorState', () => {
   const snapToRoad = ref(true)
   const gridSize = ref(1)
   const showGrid = ref(true)
+  const showNeighborhood = ref(true)
   const showMeasurements = ref(false)
   const showNodeIds = ref(false)
   const continuousDrawing = ref(true)
@@ -165,6 +166,10 @@ export const useEditorStateStore = defineStore('editorState', () => {
     showGrid.value = !showGrid.value
   }
 
+  function toggleNeighborhood(): void {
+    showNeighborhood.value = !showNeighborhood.value
+  }
+
   function updateHistoryState(pointer: number, length: number): void {
     historyPointer.value = pointer
     historyLength.value = length
@@ -183,7 +188,7 @@ export const useEditorStateStore = defineStore('editorState', () => {
     setActiveTool, setViewMode, updateCamera, setZoom, setPanelState,
     setLoading, showNotification, dismissNotification, setError, clearError,
     toggleSnap, toggleRoadSnap, setGridSize, setActiveProfile,
-    toggleContinuousDrawing, toggleGrid,
+    toggleContinuousDrawing, toggleGrid, showNeighborhood, toggleNeighborhood,
     updateHistoryState, setHistorySession,
   }
 })

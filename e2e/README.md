@@ -2,6 +2,12 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U01–U04 路口、行车和街景
+
+在 Frontend 执行 `npm.cmd test -- --no-cache simulationRoutes urbanScene` 和 `node --test --test-name-pattern "U01|G03|G04|S01|S03" e2e/editor.test.mjs`。[浏览器用例](urban-checks.mjs)从数据库设计读取三种立交和标准十字，拦截模板接口后使用真实编辑器和 Worker。检查四个端点之间的 12 个起终点方向、默认路线终点、切口曲面、路缘和灯组。苜蓿叶用一辆小车从北侧主线进入东北直连匝道、驶回东侧反向主线，核对引导帧和到达数。标准十字启停街区背景，运行后暂停，检查 4 个进口各一对灯与当前步阶一致。视口截图在 e2e/.cache/urban。
+
+真实模板存取另跑 P03 和 M1-A。性能验证运行 `node e2e/q01.mjs`，等待街区生成后采样。车身观察点使用 vehicleBody，排除轮组、背景与其他实例。
+
 ## Q02 双版本部署与恢复
 
 按[根说明](../README.md)导出两仓当前版本和 E03 前的回退组合（前端 a5e9900、后端 4f988f1）并构建。进入导出目录，保证 127.0.0.1:5177 可用，命令逐条执行，非零即停。PG_BIN 需含 initdb、pg_ctl、psql、createdb、pg_dump 和 pg_restore。路径按本机安装调整。
