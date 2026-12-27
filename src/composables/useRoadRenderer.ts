@@ -2,7 +2,7 @@ import { useRoadFurniture } from './useRoadFurniture'
 import { guideLines, junctionDividers, stopLine, type MarkingOverrides } from '@/utils/junctionMarkings'
 import { clippedSections, type JunctionLayout } from '@/services/junctionGeometry'
 import * as THREE from 'three'
-import { type Ref } from 'vue'
+import { shallowReactive, type Ref } from 'vue'
 import type { RoadSegment, RoadNode, MeshData, Point2D } from '@/types/road-network'
 import { roadSections, type RoadSection } from '@/services/roadElevation'
 import { triangulatePolygon, triangulateRibbon } from '@/adapters/DelaunayTriangulator'
@@ -22,7 +22,8 @@ export function useRoadRenderer(
   hasCrosswalk: (nodeId: string, segmentId: string) => boolean,
 ) {
   const furniture = useRoadFurniture()
-  const layouts = new Map<string, JunctionLayout>()
+  // 调整相邻道路也会改变匝道切口，让缓存的车辆断面随布局失效。
+  const layouts = shallowReactive(new Map<string, JunctionLayout>())
   const getSections = (seg: RoadSegment) => clippedSections(seg, layouts)
   const segmentMeshes: Map<string, THREE.Mesh> = new Map()
   /** 每条路段的默认车道标线 mesh（由断面派生，不进入 store） */

@@ -37,7 +37,11 @@ export function transitionWalks(fork: Transition, median: number) {
         strip(edges,({point})=>[point(edge-.15,.035),point(edge,.035)])
       }
       if (a.t>=.7) {
-        const nose = ({t}:Row) => (t-.7)/.3
+        // 在导流鼻与匝道内缘相切，避免白线在护栏端头折向。
+        const nose = ({t}:Row) => {
+          const u = (t-.7)/.3
+          return u*(2-u)
+        }
         strip(edges,row=>{
           const d = edge+(row.inner-edge)*nose(row)
           return [row.point(d,.035),row.point(d+.15,.035)]

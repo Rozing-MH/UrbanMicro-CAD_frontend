@@ -2,7 +2,7 @@ import type { MeshData, Point2D, RoadNode, RoadSegment, TangentHandleData } from
 import { cutAt, roadSections, type RoadSection } from './roadElevation'
 import { distance } from './polylineGeometry'
 import { computeDefaultTangentHandles } from './tangentHandleService'
-import { transitionLayout, transitionSurface, type Transition } from './rampTransition'
+import { rampGrade, transitionLayout, transitionSurface, type Transition } from './rampTransition'
 
 interface Arm {
   id: string
@@ -124,11 +124,25 @@ export function rebaseJunction(
   return result
 }
 
-export function clippedSections(seg: RoadSegment, cuts: Map<string, JunctionLayout>): RoadSection[] | undefined {
+type Layouts = ReadonlyMap<string, JunctionLayout | null>
+
+// 车头和轨迹按全段里程采样，铺装、标线和护栏再裁去节点内的部分。
+export function travelSections(seg: RoadSegment, cuts: Layouts): RoadSection[] {
+  const full = roadSections(seg.centerLine, seg.elevation ?? {startZ:0,endZ:0})
+  const a = cuts.get(seg.startNodeId), b = cuts.get(seg.endNodeId)
+  const levelStart = !!a?.transition?.branches.some(p=>p.id===seg.id)
+  const levelEnd = !!b?.transition?.branches.some(p=>p.id===seg.id)
+  if (!levelStart && !levelEnd) return full
+  const from = a?.arms.find(p=>p.id===seg.id)?.section ?? full[0]
+  const to = b?.arms.find(p=>p.id===seg.id)?.section ?? full.at(-1)!
+  return rampGrade(full,from,to,levelStart,levelEnd)
+}
+
+export function clippedSections(seg: RoadSegment, cuts: Layouts): RoadSection[] | undefined {
   const from = cuts.get(seg.startNodeId)?.arms.find(a => a.id === seg.id)?.section
   const to = cuts.get(seg.endNodeId)?.arms.find(a => a.id === seg.id)?.section
   if (!from && !to) return
-  const full = roadSections(seg.centerLine, seg.elevation)
+  const full = travelSections(seg,cuts)
   const start = from ?? full[0], end = to ?? full[full.length-1]
   const inner = full.filter(s => s.arc > start.arc+1e-6 && s.arc < end.arc-1e-6)
   return [start, ...inner, end].map(s => ({ ...s, arc: s.arc - start.arc }))

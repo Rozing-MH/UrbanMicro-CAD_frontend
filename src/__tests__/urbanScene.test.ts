@@ -4,7 +4,7 @@ import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { vehicleGeometry } from '@/utils/vehicleGeometry'
 import { neighborhood } from '@/services/neighborhood'
 import { distance,projectOnPolyline } from '@/services/polylineGeometry'
-import { junctionLayout,junctionSurface } from '@/services/junctionGeometry'
+import { clippedSections,junctionLayout,junctionSurface } from '@/services/junctionGeometry'
 
 const roads: RoadSegment[] = [{id:'main',startNodeId:'hub',endNodeId:'a',
   profile:DEFAULT_PROFILE,centerLine:[{x:0,y:0},{x:160,y:0}],
@@ -28,6 +28,38 @@ it('U02 smooths a sloped narrow entrance while keeping both cuts and upward face
   for(const [i,arm] of layout.arms.entries()) for(const v of layout.vertices.slice(i*3,i*3+2)) {
     expect(p.some((x,k)=>k%3===0 && x===Math.fround(v.x) && p[k+1]===Math.fround(arm.section.z) &&
       p[k+2]===Math.fround(v.y))).toBe(true)
+  }
+})
+
+it.each([0,6,-6])('U18 keeps the shared fork level and eases both ramp directions, rise=%s',rise=>{
+  const ramps = [-1,1].map(side=>{
+    const centerLine = [0,24,26,28,60,90,130].map(x=>({x,y:x ? side*7.55 : 0}))
+    const s = {...roads[1],id:'branch'+side,centerLine,
+      elevation:{...roads[1].elevation,startZ:6,endZ:6+rise}}
+    return side<0 ? s : {...s,centerLine:centerLine.reverse(),startNodeId:'c',endNodeId:hub.id,
+      elevation:{...s.elevation,startZ:6+rise,endZ:6}}
+  })
+  const main = {...roads[0],elevation:{...roads[0].elevation,startZ:6,endZ:6}}
+  const entry = {...main,id:'entry',centerLine:[hub.position,{x:-160,y:0}]}
+  const segments = new Map([main,entry,...ramps].map(s=>[s.id,s]))
+  const node = {...hub,elevation:6,connectedSegmentIds:[...segments.keys()]}
+  const layout = junctionLayout(node,segments)!
+  expect(layout.transition).toBeDefined()
+  const mesh = junctionSurface({...node,polygonVertices:layout.vertices},layout)!
+  expect(mesh.positions.every((v,k)=>k%3!==1 || v===6)).toBe(true)
+  for (const s of ramps) {
+    const rows = clippedSections(s,new Map([[hub.id,layout]]))!
+    if (s.endNodeId===hub.id) rows.reverse()
+    expect(rows[0].z).toBe(6)
+    expect(rows.at(-1)!.z).toBe(6+rise)
+    let prev = 0
+    for (const [i,b] of rows.slice(1).entries()) {
+      const a = rows[i]
+      const grade = (b.z-a.z)/Math.abs(b.arc-a.arc)
+      expect(grade*rise).toBeGreaterThanOrEqual(0)
+      expect(Math.abs(grade-prev)).toBeLessThan(.006)
+      prev = grade
+    }
   }
 })
 

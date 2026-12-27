@@ -8,11 +8,13 @@ async function inspect(count) {
   const { junctionLayout } = await import('/src/services/junctionGeometry.ts')
   const { topology, rules:input } = rules.simulationInput(sim.odMatrix,sim.vehicleMix)
   const graph = buildRoutes(topology,input)
+  const {flightSampler}=await import('/src/services/flightLineService.ts')
+  const flights=flightSampler(topology,graph)
   const { validateRules,createValidationContext } = await import('/src/services/ruleValidation.ts')
   const {issues}=validateRules(createValidationContext())
   if(issues.length) throw Error('template rules: '+JSON.stringify(issues.slice(0,3)))
   const junctions = world.children.filter(o=>o.userData.isIntersection)
-  let tapers=0, paths=0, elevated=0
+  let tapers=0, paths=0, elevated=0, rampCuts=0, maxGrade=0
   const piers=[]
   for(const s of road.segments.values()) {
     if(s.profile.lanes.length!==1) {
@@ -26,10 +28,45 @@ async function inspect(count) {
   for(const n of road.nodes.values()){
     const layout = junctionLayout(n,road.segments)
     if(!layout) continue
-    const divider=junctions.find(o=>o.userData.nodeId===n.id)?.getObjectByName('lane-divider')
+    const surface=junctions.find(o=>o.userData.nodeId===n.id)
+    const divider=surface?.getObjectByName('lane-divider')
     if(layout.transition) {
       tapers++
-      const {entry,through}=layout.transition
+      const {entry,through,branches}=layout.transition
+      for(const mesh of [surface,surface.getObjectByName('corner-edge')]){
+        const pos=mesh.geometry.attributes.position
+        const z=n.elevation+(mesh===surface?0:.035)
+        for(let i=0;i<pos.count;i++) if(Math.abs(pos.getY(i)-z)>.001) throw Error('fork height '+n.id)
+      }
+      for(const arm of branches){
+        const pos=world.children.find(o=>o.userData.segmentId===arm.id && !o.userData.isRoadMarking)
+          .geometry.attributes.position
+        const step=arm.start?2:-2, first=arm.start?0:pos.count-2
+        const lane=[...graph.lanes.values()].find(l=>topology.lanes[l.bufferIndex].segmentId===arm.id)
+        const sign=Math.sign(pos.getY(arm.start?pos.count-2:0)-n.elevation)
+        const x=i=>(pos.getX(i)+pos.getX(i+1))/2
+        const y=i=>(pos.getZ(i)+pos.getZ(i+1))/2
+        let grade=0, arc=arm.section.arc
+        for(let k=first;k>=0 && k<pos.count;k+=step){
+          const z=pos.getY(k)
+          if(Math.abs(pos.getY(k+1)-z)>.001) throw Error('banked ramp '+arm.id)
+          if(k===first){
+            if(Math.abs(z-n.elevation)>.001) throw Error('ramp step '+arm.id)
+            continue
+          }
+          const prev=k-step
+          const span=Math.hypot(x(k)-x(prev),y(k)-y(prev))
+          const slope=sign*(z-pos.getY(prev))/span
+          if(!(slope>=-.001 && Math.abs(slope-grade)<.01)) throw Error('ramp kink '+arm.id+' '+slope)
+          arc+=arm.start?span:-span
+          const progress=lane.reverse?1-arc/lane.length:arc/lane.length
+          const sample=flights.record({currentLaneId:lane.id,progress,lateralOffset:0},undefined,false)
+          if(Math.abs(sample.z-z)>.001) throw Error('ramp trace '+arm.id)
+          grade=slope
+          maxGrade=Math.max(maxGrade,slope)
+        }
+        rampCuts++
+      }
       const a=entry.section, b=through.section, length=Math.hypot(b.x-a.x,b.y-a.y)
       const p=divider?.geometry.attributes.position
       const offsets=new Set()
@@ -43,14 +80,14 @@ async function inspect(count) {
     if(n.id==='n1' && count>2 && !divider) throw Error('missing crossing guides')
     if(n.elevation<=0) continue
     elevated++
-    const surface = junctions.find(o=>o.userData.nodeId===n.id)
     const rails = surface.children.filter(c=>c.name==='parapet')
     if(rails.length!==layout.arms.length) throw Error('missing rails '+n.id)
     for(const [i,rail] of rails.entries()){
       const p=rail.geometry.attributes.position
-      for(const [j,k] of [[3*i+1,1],[(3*i+3)%layout.vertices.length,6]]){
+      for(const [j,k] of [[3*i+1,0],[(3*i+3)%layout.vertices.length,7]]){
         const v=layout.vertices[j]
-        if(Math.hypot(v.x-p.getX(k),v.y-p.getZ(k))>.001) throw Error('rail gap '+n.id)
+        if(Math.hypot(v.x-p.getX(k),v.y-p.getZ(k))>.001 ||
+          Math.abs(layout.arms[Math.floor(j/3)].section.z-p.getY(k))>.001) throw Error('rail gap '+n.id)
       }
     }
   }
@@ -60,7 +97,7 @@ async function inspect(count) {
     if(typeof path==='string') throw Error(from+' to '+to+': '+path)
     paths++
   }
-  return {paths,tapers,elevated,piers}
+  return {paths,tapers,elevated,piers,rampCuts,maxGrade}
 }
 
 // 按切口裁过的路段检查整幅投影。半米一站，半幅外再计两道护栏和半站的采样余量。
@@ -147,6 +184,8 @@ await runProjectTest(async(page,base,sql)=>{
       }
       assert.equal(result.paths,12)
       assert.equal(result.tapers,expected)
+      assert.equal(result.rampCuts,2*expected)
+      assert.ok(result.maxGrade<=.08,'template ramp grade '+result.maxGrade)
       if(expected) assert.ok(result.elevated && result.piers.every(x=>x>0))
       await page.getByTitle('仿真参数').click()
       assert.equal(await page.locator('.flow nav button').count(),4)
@@ -190,6 +229,17 @@ await runProjectTest(async(page,base,sql)=>{
             const old=world.onAfterRender
             world.onAfterRender=function(renderer,scene,camera){
               world.onAfterRender=old
+              camera.position.set(56,8.5,16.55)
+              camera.lookAt(30,6,14.65)
+              resolve()
+            }
+          }))
+          await page.waitForTimeout(150)
+          await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/u09/ramp-grade.png',import.meta.url))})
+          await page.evaluate(()=>new Promise(resolve=>{
+            const old=world.onAfterRender
+            world.onAfterRender=function(renderer,scene,camera){
+              world.onAfterRender=old
               const {x,y}=road.nodes.get('n_re').position
               camera.position.set(x-66,17,y+42)
               camera.lookAt(x-8,5,y)
@@ -227,6 +277,7 @@ await runProjectTest(async(page,base,sql)=>{
       await page.evaluate(async()=>{await projectStore.saveProject();await projectStore.loadProject(projectStore.currentProject.id)})
       await page.waitForFunction(()=>!projectStore.isDirty && [...road.segments.values()].every(s=>s.meshData))
       const after=await page.evaluate(()=>readScene())
+      if(expected) assert.deepEqual(await page.evaluate(inspect,n),result)
       assert.deepEqual(after.topologyData,before.topologyData)
       assert.deepEqual(after.ruleData,before.ruleData)
       page.once('dialog',d=>d.accept())

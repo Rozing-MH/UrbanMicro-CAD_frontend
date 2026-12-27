@@ -114,9 +114,10 @@ export function shapeInterchange(data: TopologyData, rules: Pick<RuleData,'ruleS
   }
   for (const n of arms) {
     const point = (r: number) => ({x:Math.sign(n.position.x)*r,y:Math.sign(n.position.y)*r})
-    if (!diamond || n.position.x) n.position = point(diamond ? 175 : turbine ? 412 : 192)
+    // 涡轮最高层爬升 18 m。扣除水平分合流区和两端竖曲线后，保留足够坡长。
+    if (!diamond || n.position.x) n.position = point(diamond ? 175 : turbine ? 430 : 192)
     if (diamond) continue
-    const inside = {...n,id:n.id+'_inner',position:point(clover ? 25 : 320),polygonVertices:[]}
+    const inside = {...n,id:n.id+'_inner',position:point(clover ? 25 : 352),polygonVertices:[]}
     nodes.set(inside.id,inside)
     data.nodes.push(inside)
     rules.ruleSets.push({nodeId:inside.id,nodeControlMode:'YIELD',trafficLight:null,crosswalkEnabled:false,

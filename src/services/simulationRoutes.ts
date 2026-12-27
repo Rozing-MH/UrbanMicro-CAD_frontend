@@ -261,5 +261,5 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     return shortest(lanes.get(id)!, destination, type)?.path
   }
 
-  return { lanes, starts, defaultStarts, restrictions, allows, plan, fromLane, guides, yielding }
+  return { lanes, starts, defaultStarts, restrictions, allows, plan, fromLane, guides, yielding, cuts }
 }

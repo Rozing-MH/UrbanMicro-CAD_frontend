@@ -19,7 +19,8 @@ export function transitionLayout(node: RoadNode, roads: Map<string,RoadSegment>,
   const main = paths.filter(p=>(roads.get(p.id)?.profile?.lanes?.length ?? 0) >= 2)
   const ramps = paths.filter(p=>roads.get(p.id)?.profile?.lanes?.length === 1 && p.sections.length >= 7)
   if (main.length !== 2 || ramps.length !== 2 || main[0].width !== main[1].width) return
-  const branches = ramps.map(p => ({...p,section:p.sections.at(p.start ? 2 : -3)!}))
+  // 导流鼻之前仍是同一块桥面。切口沿用平面位置和原里程，独立匝道从这里起坡。
+  const branches = ramps.map(p => ({...p,section:{...p.sections.at(p.start ? 2 : -3)!,z:node.elevation}}))
   const origin = node.position
   const s = branches[0].section, sign = branches[0].start ? 1 : -1
   const dx = sign*s.ny, dy = -sign*s.nx
@@ -54,6 +55,36 @@ export function transitionLayout(node: RoadNode, roads: Map<string,RoadSegment>,
   return {arms,vertices,transition:{entry,through,branches,edge:end}}
 }
 
+/** 保留原里程，分合流端以零坡进出，另一端若接普通切口则保留原纵坡。
+ * 两段抛物线之间匀坡，按坡度曲线下的面积反算中段坡度，避免过冲。 */
+export function rampGrade(full: RoadSection[], from: RoadSection, to: RoadSection,
+  levelStart: boolean, levelEnd: boolean): RoadSection[] {
+  const length = to.arc-from.arc
+  if (length < 1e-6 || from.z===to.z) return full
+  const ease = Math.min(12,length/4)
+  const grade = (full.at(-1)!.z-full[0].z)/full.at(-1)!.arc
+  const start = levelStart ? 0 : grade, end = levelEnd ? 0 : grade
+  const cruise = (to.z-from.z-(start+end)*ease/2)/(length-ease)
+  function height(arc: number) {
+    const x = arc-from.arc, y = to.arc-arc
+    if (x<=0) return from.z+start*x
+    if (y<=0) return to.z-end*y
+    if (x<ease) return from.z+start*x+(cruise-start)*x*x/(2*ease)
+    if (y<ease) return to.z-end*y-(cruise-end)*y*y/(2*ease)
+    return from.z+(start-cruise)*ease/2+cruise*x
+  }
+  // 长直段可能只有两个采样点。只在竖曲线上加密，同步插值两侧边界。
+  const rows = [...full]
+  const count = 24
+  for (let i=0;i<=count;i++) {
+    const d = ease*i/count
+    for (const arc of [from.arc+d,to.arc-d]) {
+      if (!full.some(s=>Math.abs(s.arc-arc)<1e-5)) rows.push(cutAt(full,arc))
+    }
+  }
+  return rows.sort((a,b)=>a.arc-b.arc).map(s=>({...s,z:height(s.arc)}))
+}
+
 const intervals = 40
 export function transitionRows(fork: Transition, side: number) {
   const a = fork.entry.section, b = fork.through.section
@@ -67,16 +98,14 @@ export function transitionRows(fork: Transition, side: number) {
     const outer = half+(full-half)*f
     const inner = outer-2*branch.width*f
     const border = outer-(half-edge)*(1-f)
-    const height = (branch.section.z-a.z)*t**3
     function point(d: number,lift=0) {
-      const z = !t ? 0 : height*Math.min(1,Math.max(0,(d-half)/(inner-half)))
-      return [a.x+(b.x-a.x)*t+nx*d,a.z+z+lift,a.y+(b.y-a.y)*t+ny*d]
+      return [a.x+(b.x-a.x)*t+nx*d,a.z+lift,a.y+(b.y-a.y)*t+ny*d]
     }
     return {point,outer,inner,border,t}
   })
 }
 
-// 两侧分别铺设渐变带。主线保持水平，匝道纵坡只作用于外侧，四个端口全宽共边。
+// 两侧分别铺设渐变带，四个端口全宽共面。
 export function transitionSurface(fork: Transition): MeshData {
   const positions: number[] = [], indices: number[] = [], uvs: number[] = []
   for (const side of [-1,1]) {

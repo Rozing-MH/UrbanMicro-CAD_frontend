@@ -120,7 +120,7 @@ import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
 import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
 import { connectorControls, lanePort } from '@/services/connectorGuide'
-import { junctionLayout, junctionSurface, junctionHandles, matchesLayout } from '@/services/junctionGeometry'
+import { junctionLayout, junctionSurface, junctionHandles, matchesLayout, travelSections } from '@/services/junctionGeometry'
 import { heatScales, useHeatmap } from '@/composables/useHeatmap'
 import { useFlightLines } from '@/composables/useFlightLines'
 import { LOS_COLORS } from '@/types/evaluation'
@@ -261,7 +261,7 @@ const vehiclePaths = computed(() => {
       const segment = roadStore.getSegment(lane.segmentId)
       if (!segment) continue
       path = {
-        sections: roadSections(segment.centerLine, segment.elevation),
+        sections: travelSections(segment,roadRenderer.layouts),
         centers: laneLayout(segment.profile).centers,
       }
       bySegment.set(segment.id, path)

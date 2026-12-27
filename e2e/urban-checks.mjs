@@ -45,6 +45,7 @@ export async function checkUrban(t, openEditor) {
             if (guide.length<37 || Math.cos(a.heading-b.heading)<.999) throw Error('sharp turn '+link.id)
             for (let j=0;j<=20;j++) {
               const q = guide.sample(j/20)
+              if (Math.abs(q.z-n.elevation)>.001 || Math.abs(q.pitch)>.001) throw Error('fork guide height '+link.id)
               const d = (q.y-n.position.y)*Math.cos(q.heading)-(q.x-n.position.x)*Math.sin(q.heading)
               if (d<1) throw Error('median crossing '+link.id)
             }

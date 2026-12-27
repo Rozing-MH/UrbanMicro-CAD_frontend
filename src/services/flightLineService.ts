@@ -1,7 +1,8 @@
 import type { TopologyData } from '@/types/road-network'
 import type { FlightPlan, FlightPoint, FlightUpdate, SimVehicle, VehicleType } from '@/types/simulation'
 import { laneLayout } from '@/utils/roadProfiles'
-import { cutAt, roadSections } from './roadElevation'
+import { cutAt } from './roadElevation'
+import { travelSections } from './junctionGeometry'
 import type { buildRoutes, DirectedLane } from './simulationRoutes'
 
 type Routes = ReturnType<typeof buildRoutes>
@@ -22,7 +23,7 @@ export function guidance(routes: Routes, lane: DirectedLane, arc: number, entry?
 
 export function flightSampler(topology: TopologyData, routes: Routes) {
   const roads = new Map(topology.segments.map(s => [s.id, {
-    sections: roadSections(s.centerLine, s.elevation ?? { startZ: 0, endZ: 0 }),
+    sections: travelSections(s,routes.cuts),
     offsets: laneLayout(s.profile).centers,
   }]))
   const pending = new Map<string, FlightUpdate['samples']>()
