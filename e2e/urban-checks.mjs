@@ -83,11 +83,13 @@ export async function checkUrban(t, openEditor) {
       world.getObjectByName('neighborhood').children.some(o=>o.userData.district))
     const buildings = await page.evaluate(()=>{
       const mesh = world.getObjectByName('buildings')
-      return {count:mesh.count,transparent:mesh.material.transparent,depthWrite:mesh.material.depthWrite}
+      return {count:mesh.count,transparent:mesh.material.transparent,depthWrite:mesh.material.depthWrite,
+        shadows:world.getObjectByName('building-shadows').count}
     })
     console.log(category,'buildings',JSON.stringify(buildings))
     assert.ok(buildings.count>=previousCounts[category]*1.8)
     assert.equal(buildings.transparent,true)
+    assert.equal(buildings.shadows,buildings.count)
     assert.equal(buildings.depthWrite,false)
     const crests=summary.surfaces.filter(([id])=>/^s_semi_.._[ab]$/.test(id))
     assert.equal(crests.length,category==='TURBINE'?8:0)
@@ -95,6 +97,14 @@ export async function checkUrban(t, openEditor) {
     assert.ok(summary.surfaces.filter(s=>!crests.includes(s)).every(([,count,parts])=>count>=53 && parts.includes('corner-curb')))
     await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL(category+'.png',dir))})
     if(category==='CLOVERLEAF'){
+      await page.keyboard.press('F7')
+      await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('ground.png',dir))})
+      await page.evaluate(()=>{
+        viewCamera.position.set(87,19,136)
+        viewCamera.lookAt(12,2,45)
+      })
+      await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('street.png',dir))})
+      await page.keyboard.press('F7')
       assert.ok(summary.surfaces.every(([,count,parts])=>count===328 && parts.includes('corner-edge')))
       const trace = await page.evaluate(async ()=>{
         const {getSimulationWorker} = await import('/src/workers/index.ts')

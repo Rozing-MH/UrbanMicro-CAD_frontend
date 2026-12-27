@@ -727,6 +727,39 @@ test('R02: snap in screen pixels, approach endpoint along road, F6 and mid-road 
   assert.deepEqual(errors, [])
 })
 
+test('U19: textured ground continues beyond the old board when the grid is off', async t => {
+  const {page,key,errors} = await drawingFixture(t)
+  await key('v')
+  const sample = height => page.evaluate(h=>new Promise(resolve=>{
+    viewCamera.position.set(12000,h,-16000)
+    viewCamera.lookAt(12000,0,-16000)
+    const previous=world.onAfterRender
+    world.onAfterRender=renderer=>{
+      world.onAfterRender=previous
+      const gl=renderer.getContext(), n=192
+      const data=new Uint8Array(n*n*4)
+      gl.readPixels((gl.drawingBufferWidth-n)>>1,(gl.drawingBufferHeight-n)>>1,n,n,gl.RGBA,gl.UNSIGNED_BYTE,data)
+      const blue=new Set()
+      let total=0
+      for(let i=2;i<data.length;i+=4){
+        blue.add(data[i])
+        total+=data[i]
+      }
+      resolve({tones:blue.size,mean:total/(n*n)})
+    }
+  }),height)
+  const grid = await sample(150)
+  await key('F7')
+  const bare = await sample(150)
+  assert.ok(grid.mean>bare.mean+.5)
+  for (const patch of [bare,await sample(2000)]) {
+    assert.ok(patch.tones>=6 && patch.mean>55,JSON.stringify(patch))
+  }
+  await page.getByLabel('显示网格').check()
+  assert.deepEqual(await sample(150),grid)
+  assert.deepEqual(errors,[])
+})
+
 test('R02: grid toggles after zoom and no secondary snap near a road or node', async t => {
   const {page, move, click, key, snap, end, segments, errors} = await drawingFixture(t)
   await click(-70, 0)
@@ -741,7 +774,7 @@ test('R02: grid toggles after zoom and no secondary snap near a road or node', a
   assert.match(await snap(), /地面落点/)
   await key('F5')
   await key('F7')
-  assert.equal(await page.evaluate(() => world.children.find(o => o.type === 'GridHelper').visible), false)
+  assert.equal(await page.evaluate(() => world.getObjectByName('ground').material.uniforms.showGrid.value), false)
   await key('F7')
   await key('F6')
   await click(70, 1)
@@ -2707,7 +2740,8 @@ test('G04 D39: viewport releases geometry, material and texture on exit', async 
   await key('Control+s')
   await page.waitForFunction(() => !document.querySelector('.dirty-dot'))
   await page.evaluate(() => {
-    const objects = new Set()
+    const ground = world.getObjectByName('ground')
+    const objects = new Set([ground.geometry,ground.material,ground.material.uniforms.grain.value])
     world.traverse(o => {
       if (o.isMesh && (o.userData.segmentId || o.userData.isIntersection || o.parent?.userData.isIntersection || o.parent?.name.startsWith('section:') || o.parent?.parent?.name === 'pier')) {
         objects.add(o.geometry)

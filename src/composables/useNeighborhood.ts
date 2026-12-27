@@ -82,6 +82,32 @@ function districtLabel(name:string) {
   return label
 }
 
+// 楼脚接触阴影随街区显隐。整批共用一次绘制，避开实时阴影贴图的覆盖范围限制。
+function buildingShadows(count: number) {
+  const material = new THREE.ShaderMaterial({
+    transparent:true, depthWrite:false,
+    vertexShader:`
+      varying vec2 footprint;
+      void main() {
+        footprint = uv*2.-1.;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position,1.);
+      }
+    `,
+    fragmentShader:`
+      varying vec2 footprint;
+      void main() {
+        vec2 edge = smoothstep(vec2(.38),vec2(1.),abs(footprint));
+        gl_FragColor = vec4(.002,.005,.011,.52*(1.-edge.x)*(1.-edge.y));
+        #include <colorspace_fragment>
+      }
+    `,
+  })
+  const shadows = new THREE.InstancedMesh(new THREE.PlaneGeometry().rotateX(-Math.PI/2),material,count)
+  shadows.name = 'building-shadows'
+  shadows.renderOrder = -1
+  return shadows
+}
+
 export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
   const group = new THREE.Group()
   group.name = 'neighborhood'
@@ -109,10 +135,12 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
     const matrix = new THREE.Matrix4()
     const buildings = new THREE.InstancedMesh(new THREE.BoxGeometry(),buildingMaterial(),lots.length)
     buildings.name = 'buildings'
-    group.add(buildings)
+    const shadows = buildingShadows(lots.length)
+    group.add(shadows,buildings)
     for (const [i,lot] of lots.entries()) {
       const {x,y:z,width:w,depth:d,height:h} = lot
       buildings.setMatrixAt(i,matrix.makeScale(w,h,d).setPosition(x,h/2,z))
+      shadows.setMatrixAt(i,matrix.makeScale(w+8,1,d+8).setPosition(x,0,z))
     }
     // 优先在街区内部放置名称，避免由道路遍历顺序决定标签落点。
     const names = new Set<string>()

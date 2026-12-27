@@ -2,6 +2,10 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U19 地面、网格和街区
+
+执行 `node --test --test-name-pattern "U19|U01|R02|G01|G04|E02" e2e/editor.test.mjs`。在原底板外读取 WebGL 像素，按 F7 关闭网格，拉远并用工具栏恢复。核对街区阴影、吸附、桥隧、热力图与资源释放。截图位于 `e2e/.cache/urban/` 的 CLOVERLEAF.png、ground.png 和 street.png。
+
 ## U18 分合流匝道纵坡
 
 执行 `npm.cmd test -- --no-cache urbanScene` 和 `node --test --test-name-pattern "U01|G02|G03|G04|S04" e2e/editor.test.mjs`。再按 U09 的环境运行 `node e2e/u09.mjs` 和 `node e2e/p03.mjs`，两者串行。检查节点和边线高度、护栏底部、匝道两缘、正反向纵坡、车辆引导及轨迹。样例局部坡度不高于 8%，相邻采样坡度变化小于 1 个百分点。重开后复测，六车道苜蓿叶东侧内环近景输出到 `e2e/.cache/u09/ramp-grade.png`。

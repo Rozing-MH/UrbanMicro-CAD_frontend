@@ -22,7 +22,7 @@ export function useThreeRenderer(container: Ref<HTMLElement | null>) {
     if (!el) throw new Error('Container element not ready')
 
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(0x1a1a2e)
+    scene.background = new THREE.Color(0x1a202b)
 
     const camera = new THREE.PerspectiveCamera(60, el.clientWidth / el.clientHeight, 0.1, 10000)
     camera.position.set(0, 200, 200)
