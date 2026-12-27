@@ -17,7 +17,7 @@ export function vehicleRule(allowedVehicleTypes: string[]) {
   return { allowedVehicleTypes, isBusOnly: allowedVehicleTypes.length === 1 && allowedVehicleTypes[0] === 'BUS' }
 }
 
-/** 和断面标线共用正偏移侧边界。无手动规则时由当前断面推导，不写入工程。 */
+/** 和断面标线共用车道索引递增一侧的边界。无手动规则时由当前断面推导，不写入工程。 */
 export function defaultRestriction(lane: Lane, profile: CrossSectionProfile): LaneRestriction {
   const next = profile.lanes[lane.index + 1]
   const marking = !next ? 'SOLID_WHITE'

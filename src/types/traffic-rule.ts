@@ -19,6 +19,7 @@ export interface SensorBinding {
 
 export interface SignalStep {
   id: string
+  movement?: 'ALL' | 'LEFT' | 'THROUGH'
   greenLanes: string[]        // lane IDs that are green
   minGreenTime: number        // seconds
   maxGreenTime: number        // seconds

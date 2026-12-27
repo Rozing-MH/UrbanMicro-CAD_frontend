@@ -1,6 +1,11 @@
 import type { Lane, RoadNode, RoadSegment } from '@/types/road-network'
 import type { SignalStep } from '@/types/traffic-rule'
 import { laneEnds, outward, type Junction } from './laneMovements'
+import { laneLayout } from '@/utils/roadProfiles'
+
+export function allowsMovement(step: SignalStep, left: boolean) {
+  return !step.movement || step.movement === 'ALL' || step.movement === (left ? 'LEFT' : 'THROUGH')
+}
 
 export const timings = [
   { key: 'minGreenTime', label: '最小绿灯', min: 5, max: 120, step: 1 },
@@ -48,13 +53,20 @@ export function signalConflicts(nodeId: string, segments: Map<string, RoadSegmen
   for (const { lane } of junction.incoming.values()) lanes.set(lane.id, lane)
   const ports = [...lanes.values()].map(lane => {
     const segment = segments.get(lane.segmentId)!
+    const offset = laneLayout(segment.profile).centers[lane.index]
     return { id: lane.id, angle: outward(segment, nodeId), segment: segment.id,
-      offset: segment.startNodeId === nodeId ? lane.index : -lane.index }
+      offset: segment.startNodeId === nodeId ? offset : -offset }
   }).sort((a,b) => a.angle - b.angle || a.segment.localeCompare(b.segment) || a.offset - b.offset)
   const rank = new Map(ports.map((p,i) => [p.id, i]))
-  return (a: string, b: string) => {
-    for (const x of junction.incoming.get(a)?.exits ?? []) {
-      for (const y of junction.incoming.get(b)?.exits ?? []) {
+  function exits(id: string, step?: SignalStep) {
+    const row = junction.incoming.get(id)
+    if (!step || !step.movement || step.movement === 'ALL') return row?.exits ?? []
+    return row?.movements.filter(m => !m.banned && !m.excluded &&
+      allowsMovement(step,m.direction === 'LEFT' || m.direction === 'U_TURN')).map(m => m.link.toLaneId) ?? []
+  }
+  return (a: string, b: string, step?: SignalStep) => {
+    for (const x of exits(a,step)) {
+      for (const y of exits(b,step)) {
         if (x === y) return `汇入同一出口 ${x}`
         if (x === b || y === a) return '共用双向车道'
         const left = Math.min(rank.get(a)!, rank.get(x)!)

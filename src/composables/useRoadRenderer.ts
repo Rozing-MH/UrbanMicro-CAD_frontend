@@ -311,7 +311,7 @@ export function useRoadRenderer(
       surface.add(mesh)
     }
     add('corner-edge',furniture.addCorners(surface,layout,segments))
-    add('guide',guideLines(node,layout,segments))
+    if (!layout.transition) add('guide',guideLines(node,layout,segments))
     if (node.controlMode !== 'TRAFFIC_LIGHT') return
     for (const arm of layout.arms) {
       const seg = segments.get(arm.id)!

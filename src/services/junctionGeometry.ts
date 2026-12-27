@@ -2,6 +2,7 @@ import type { MeshData, Point2D, RoadNode, RoadSegment, TangentHandleData } from
 import { cutAt, roadSections, type RoadSection } from './roadElevation'
 import { distance } from './polylineGeometry'
 import { computeDefaultTangentHandles } from './tangentHandleService'
+import { transitionLayout, transitionSurface, type Transition } from './rampTransition'
 
 interface Arm {
   id: string
@@ -11,6 +12,7 @@ interface Arm {
   width: number
 }
 export interface JunctionLayout {
+  transition?: Transition
   arms: Arm[]
   vertices: Point2D[]
 }
@@ -35,6 +37,8 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
     const heading = start ? Math.atan2(-end.nx, end.ny) : Math.atan2(end.nx, -end.ny)
     paths.push({ id, start, sections, length, heading, width: (seg.profile?.totalWidth ?? 8) / 2 })
   }
+  const fork = transitionLayout(node,segments,paths)
+  if (fork && validFan(node.position,fork.vertices)) return fork
   const first = paths[0].heading
   paths.sort((a, b) => gap(first, a.heading) - gap(first, b.heading))
   const n = paths.length
@@ -189,6 +193,7 @@ function automaticCorner(center: Point2D, a: Point2D, b: Point2D, left: Arm, rig
 export function junctionSurface(node: RoadNode, layout: JunctionLayout): MeshData | null {
   const vertices = node.polygonVertices
   if (!matchesLayout(node, layout) || !validFan(node.position, vertices)) return null
+  if (layout.transition) return transitionSurface(layout.transition)
   const ring = []
   for (const [i, arm] of layout.arms.entries()) {
     const k = i*3

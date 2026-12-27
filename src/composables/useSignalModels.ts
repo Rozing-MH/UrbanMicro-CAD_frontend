@@ -7,6 +7,8 @@ import type { SignalFrame } from '@/types/simulation'
 import { laneLayout } from '@/utils/roadProfiles'
 import { coloredParts } from '@/utils/modelGeometry'
 import { roadSections } from '@/services/roadElevation'
+import type { SignalStep } from '@/types/traffic-rule'
+import { allowsMovement } from '@/services/signalPlan'
 
 const colors = [0xff2222,0xffdd00,0x00ee44].map(c=>new THREE.Color(c))
 const off = new THREE.Color(0x29343a)
@@ -20,7 +22,7 @@ export function useSignalModels(scene: Ref<THREE.Scene | null>) {
   const cache = new Map<string,{layout:JunctionLayout; directions:string}>()
   const frameMaterial = new THREE.MeshStandardMaterial({vertexColors:true})
   const lensMaterial = new THREE.MeshBasicMaterial({vertexColors:true})
-  const updates = new Map<string,(green: string[],phase: SignalFrame['phase'])=>void>()
+  const updates = new Map<string,(step: SignalStep | undefined,phase: SignalFrame['phase'])=>void>()
 
   function remove(id: string) {
     const group = groups.get(id)
@@ -88,9 +90,10 @@ export function useSignalModels(scene: Ref<THREE.Scene | null>) {
     groups.set(node.id,group)
     if (layout) cache.set(node.id,{layout,directions})
     const rgb = bulbs.geometry.attributes.color
-    updates.set(node.id,(green,phase)=>{
+    updates.set(node.id,(step,phase)=>{
       for (const head of heads) {
-        const active = phase==='ALL_RED' || !green.includes(head.laneId) ? 0 : phase==='YELLOW' ? 1 : 2
+        const active = phase==='ALL_RED' || !step?.greenLanes.includes(head.laneId) || !allowsMovement(step,head.left)
+          ? 0 : phase==='YELLOW' ? 1 : 2
         if (head.active===active) continue
         head.active = active
         head.lamps.forEach(({start,count},i)=>{

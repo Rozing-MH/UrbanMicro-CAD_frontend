@@ -17,6 +17,36 @@ export async function checkUrban(t, openEditor) {
       const {topology,rules:input} = rules.simulationInput(sim.odMatrix,sim.vehicleMix)
       const graph = buildRoutes(topology,input)
       const paths = []
+      const {laneLayout} = await import('/src/utils/roadProfiles.ts')
+      const {junctionLayout,junctionSurface} = await import('/src/services/junctionGeometry.ts')
+      let tapers = 0
+      for (const n of road.nodes.values()) {
+        const layout = junctionLayout(n,road.segments)
+        if (!layout?.transition) continue
+        tapers++
+        const mesh = junctionSurface(n,layout), p = mesh.positions
+        for(let i=0;i<mesh.indices.length;i+=3) {
+          const [a,b,c] = mesh.indices.slice(i,i+3).map(k=>k*3)
+          if (!((p[b+2]-p[a+2])*(p[c]-p[a]) > (p[b]-p[a])*(p[c+2]-p[a+2]))) throw Error('flipped '+n.id)
+        }
+        for (const [i,arm] of layout.arms.entries()) for (const v of layout.vertices.slice(i*3,i*3+2)) {
+          if (!p.some((x,k)=>k%3===0 && x===Math.fround(v.x) && p[k+1]===Math.fround(arm.section.z) &&
+            p[k+2]===Math.fround(v.y))) throw Error('open seam '+n.id)
+        }
+        for (const lane of graph.lanes.values()) {
+          if (lane.endNodeId!==n.id) continue
+          for (const link of lane.exits.values()) {
+            const guide = graph.guides.get(link.id)
+            const a = guide.sample(0), b = guide.sample(1)
+            if (guide.length<37 || Math.cos(a.heading-b.heading)<.999) throw Error('sharp turn '+link.id)
+            for (let j=0;j<=20;j++) {
+              const q = guide.sample(j/20)
+              const d = (q.y-n.position.y)*Math.cos(q.heading)-(q.x-n.position.x)*Math.sin(q.heading)
+              if (d<1) throw Error('median crossing '+link.id)
+            }
+          }
+        }
+      }
       for (const from of graph.defaultStarts.keys()) for (const to of graph.defaultStarts.keys()) {
         if (from===to) continue
         const path = graph.plan(from,to,'CAR',()=>true,()=>0)
@@ -26,6 +56,8 @@ export async function checkUrban(t, openEditor) {
       }
       for(const seg of road.segments.values()) {
         if(seg.profile.lanes.length!==2) continue
+        const {centers} = laneLayout(seg.profile)
+        if(seg.profile.lanes.some((l,i)=>centers[i]*(l.direction==='FORWARD'?1:-1)<=0)) throw Error('left traffic '+seg.id)
         if(new Set(seg.profile.lanes.map(l=>l.direction)).size!==2) throw Error('one-way '+seg.id)
       }
       for(const from of graph.defaultStarts.keys()) for(let i=0;i<12;i++){
@@ -36,17 +68,18 @@ export async function checkUrban(t, openEditor) {
         paths.push(path.length)
       }
       const junctions = world.children.filter(o=>o.userData.isIntersection)
-      return {sources:graph.defaultStarts.size,min:Math.min(...paths),links:rules.laneConnectors.size,
+      return {tapers,sources:graph.defaultStarts.size,min:Math.min(...paths),links:rules.laneConnectors.size,
         surfaces:junctions.map(o=>[o.userData.nodeId,o.geometry.attributes.position.count,o.children.map(c=>c.name)]),
         steps:[...rules.trafficLights.values()].map(l=>l.steps.length)}
     })
+    assert.equal(summary.tapers,category==='DIAMOND'?2:category==='BASIC_INTERSECTION'?0:8)
     console.log(category,JSON.stringify(summary))
     await page.waitForFunction(()=>world.getObjectByName('buildings')?.count>0 &&
       world.getObjectByName('neighborhood').children.some(o=>o.userData.district))
     assert.ok(summary.surfaces.every(([,count,parts])=>count>=53 && parts.includes('corner-curb')))
     await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL(category+'.png',dir))})
     if(category==='CLOVERLEAF'){
-      assert.ok(summary.surfaces.every(([,count,parts])=>count===79 && parts.includes('corner-edge')))
+      assert.ok(summary.surfaces.every(([,count,parts])=>count===328 && parts.includes('corner-edge')))
       const trace = await page.evaluate(async ()=>{
         const {getSimulationWorker} = await import('/src/workers/index.ts')
         const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s} =
@@ -84,6 +117,40 @@ export async function checkUrban(t, openEditor) {
       await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('ramp.png',dir))})
     }
     if(category==='BASIC_INTERSECTION'){
+      // 同一条进口的相同初始位置，唯一差异为 OD。观察停止与进入导向曲线时的实际相位。
+      const released = await page.evaluate(async ()=>{
+        const {getSimulationWorker} = await import('/src/workers/index.ts')
+        const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s} =
+          await import('/src/types/simulation.ts')
+        const worker = getSimulationWorker(), result = []
+        const mix = {ratios:[{type:'CAR',ratio:1}]}
+        for (const left of [false,true]) {
+          const {topology,rules:input} = JSON.parse(JSON.stringify(rules.simulationInput(sim.odMatrix,mix)))
+          const light = input.ruleSets.find(r=>r.trafficLight).trafficLight
+          const laneIndex = topology.lanes.findIndex(l=>l.id===light.steps[0].greenLanes[0])
+          const seg = topology.segments.find(r=>r.id===topology.lanes[laneIndex].segmentId)
+          const {turnAt} = await import('/src/services/laneMovements.ts')
+          const toNodeId = topology.segments.find(r=>turnAt('n1',seg,r)===(left?'LEFT':'STRAIGHT')).endNodeId
+          const od = {pairs:[{fromNodeId:seg.endNodeId,toNodeId,volumePerHour:0}]}
+          await worker.init(topology,input,od,DEFAULT_IDM,DEFAULT_MOBIL,mix,new ArrayBuffer(MAX_VEHICLES*stride*4),
+            1972,[{laneIndex,reverse:true,type:'CAR',speed:6,progress:.6,toNodeId}])
+          await worker.start()
+          let stopped = false
+          for(let i=0;i<320;i++){
+            const f = await worker.tick(.1)
+            if(!f.vehicleCount) throw Error('missing vehicle')
+            if(f.vehicleData[s.speed]<.1 && f.signals[0].stepIndex===0) stopped = true
+            if(f.vehicleData[s.guided]){
+              const frame = f.signals[0]
+              result.push([stopped,light.steps[frame.stepIndex].movement,frame.phase])
+              break
+            }
+          }
+          await worker.reset()
+        }
+        return result
+      })
+      assert.deepEqual(released,[[false,'THROUGH','GREEN'],[true,'LEFT','GREEN']])
       await page.getByLabel('街区背景').uncheck()
       await page.waitForFunction(()=>!world.getObjectByName('neighborhood'))
       await page.getByLabel('街区背景').check()
@@ -98,15 +165,16 @@ export async function checkUrban(t, openEditor) {
       })
       const controls = page.locator('.controls .ctrl-btn')
       await controls.first().click()
-      await page.waitForFunction(()=>sim.currentTime>19 && world.getObjectByName('body-CAR').count>=4)
+      await page.waitForFunction(()=>sim.currentTime>21 && world.getObjectByName('body-CAR').count>=4)
       await controls.nth(1).click()
       await page.waitForFunction(()=>sim.state==='PAUSED')
       const lamps = await page.evaluate(()=>{
         const heads = world.getObjectByName('signal-lenses').userData.heads
         const [frame] = sim.signals.values(), [light] = rules.trafficLights.values()
-        const lanes = light.steps[frame.stepIndex].greenLanes
+        const {greenLanes:lanes,movement} = light.steps[frame.stepIndex]
+        if (movement!=='LEFT' || frame.phase!=='GREEN') throw Error(JSON.stringify(frame))
         return [new Set(heads.map(h=>h.arm)).size,heads.filter(h=>h.left).length,
-          heads.filter(h=>!h.left).length,heads.every(h=>h.active===(lanes.includes(h.laneId)?2:0))]
+          heads.filter(h=>!h.left).length,heads.every(h=>h.active===(lanes.includes(h.laneId) && h.left?2:0))]
       })
       assert.deepEqual(lamps,[4,4,4,true])
       await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('traffic.png',dir))})

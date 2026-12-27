@@ -286,6 +286,21 @@ describe('checkSignalPhaseConflicts', () => {
     expect(conflicts()[0].message).toContain('汇入同一出口')
   })
 
+  it('U06 filters crossing movements and permits disjoint steps on one lane', () => {
+    const {ctx,light,conflicts} = cross()
+    const through = light.steps[0]
+    through.movement = 'THROUGH'
+    expect(conflicts()).toHaveLength(1)
+    through.greenLanes = ['w-in']
+    ctx.laneConnectors.set('wn',makeLaneConnector('wn','w-in','n-out'))
+    light.steps.push({...through,id:'left',movement:'LEFT',greenLanes:['w-in','n-in']})
+    const duplicates = () => validateRules(ctx).issues.filter(i=>i.checkId==='SIGNAL_DUPLICATE_GREEN_LANE')
+    expect(conflicts()).toEqual([])
+    expect(duplicates()).toEqual([])
+    through.movement = 'ALL'
+    expect(duplicates()).toHaveLength(1)
+  })
+
   it('T03 checks inbound sensors, timing, missing or duplicate bindings and empty steps', () => {
     const { ctx, light } = cross()
     light.strategy = 'ACTUATED'

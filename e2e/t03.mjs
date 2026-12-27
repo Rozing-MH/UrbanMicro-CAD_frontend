@@ -75,6 +75,12 @@ await runRuleTest('T03 两相位信号', async (page, {key,click,ready,save,curr
   await replay()
   await verify()
 
+  await change(()=>steps.first().getByLabel('放行方向').selectOption('THROUGH'))
+  await change(()=>steps.last().getByLabel('放行方向').selectOption('LEFT'))
+  await change(()=>steps.last().locator('.lane-chip[data-lane="'+lanes[0]+'"]').click())
+  const directional = await read()
+  assert.deepEqual(directional.steps.map(s=>s.movement),['THROUGH','LEFT'])
+  assert.deepEqual(directional.steps[1].greenLanes,[lanes[1],lanes[0]])
   await change(()=>strategy.selectOption('ACTUATED'))
   await change(()=>page.getByRole('button',{name:'添加传感器'}).click())
   await change(()=>sensors.locator('select').selectOption(lanes[1]))
@@ -87,9 +93,11 @@ await runRuleTest('T03 两相位信号', async (page, {key,click,ready,save,curr
   const sensorId = actuated.sensors[0].id
   assert.deepEqual(actuated,{...fixed,strategy:'SENSOR_ACTUATED',
     sensors:[{id:sensorId,laneId:lanes[1],detectionZoneLength:12.5}],
-    steps:fixed.steps.map((step,i)=>({...step,sensorBindings:[{sensorId,extensionSeconds:i+4}]}))})
+    steps:directional.steps.map((step,i)=>({...step,sensorBindings:[{sensorId,extensionSeconds:i+4}]}))})
   await replay()
   await verify()
+  assert.equal(await steps.first().getByLabel('放行方向').inputValue(),'THROUGH')
+  assert.equal(await steps.last().getByLabel('放行方向').inputValue(),'LEFT')
   assert.equal(await sensors.locator('select').inputValue(),lanes[1])
   assert.equal(await sensors.getByLabel('检测长度').inputValue(),'12.5')
   for (let i=0;i<2;i++) assert.equal(await steps.nth(i).getByLabel('延长').inputValue(),String(i+4))

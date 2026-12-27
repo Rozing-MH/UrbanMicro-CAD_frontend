@@ -141,6 +141,7 @@ function checkRules(scene: SceneRebuildResult): void {
       Array.isArray(light.sensors) && Array.isArray(light.steps), '信号灯')
     for (const sensor of light.sensors) check(id(sensor.id) && lanes.has(sensor.laneId), '传感器')
     for (const step of light.steps) {
+      check(step.movement === undefined || ['ALL','LEFT','THROUGH'].includes(step.movement), '信号放行方向')
       check(Array.isArray(step.greenLanes) && step.greenLanes.every(l => lanes.has(l)) &&
         Array.isArray(step.sensorBindings) && step.sensorBindings.every(b => light.sensors.some(s => s.id === b.sensorId)), '信号相位')
     }

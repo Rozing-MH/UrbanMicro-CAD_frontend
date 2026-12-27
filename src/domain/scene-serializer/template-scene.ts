@@ -2,9 +2,9 @@ import type { CrossSectionProfile, Point2D, RoadNode, RoadSegment, TopologyData 
 import type { RuleData } from '@/types/traffic-rule'
 import { recalculateBoundary } from '@/services/topologyHealingService'
 import { laneAnchors, sectionWidth } from '@/utils/roadProfiles'
-import { buildLaneMovements } from '@/services/laneMovements'
+import { buildLaneMovements, turnAt } from '@/services/laneMovements'
 import type { SceneRebuildResult } from './types'
-import { rebuildCurvedCenterLine } from '@/utils/roadGeometry'
+import { shapeInterchange } from './interchange'
 import type { SceneSerializer } from './scene-serializer'
 import { readProjectData } from './project-file'
 
@@ -45,34 +45,6 @@ export function sectionFromTemplate(data: unknown, id: string, name: string) {
   if (!Array.isArray(segments) || segments.length !== 2 ||
     !segments.every(s => /^n_ext_[ns]$/.test(s?.endNodeId) && (s.profile as OldProfile)?.sidewalkLeft)) return null
   return migrateProfile(segments[0].profile, 'template-' + id, name)
-}
-
-// §7 种子将环形、半定向与直连匝道都写成三点直线。只识别原始占位坐标，
-// 保留每条路的 ID、两端、车道和高程。已编辑的曲线及普通工程不进入此分支。
-function expandSeedRamp(s: RoadSegment, category: string) {
-  const loop = category === 'CLOVERLEAF' && /^s_loop_[ns][ew]$/.test(s.id)
-  const semi = category === 'TURBINE' && /^s_semi_[ns][ew]$/.test(s.id)
-  if ((!loop && !semi) || s.controlPoint || s.length != null || s.centerLine?.length !== 3) return
-  const [a, m, b] = s.centerLine
-  if (a.x !== 0 || b.y !== 0 || Math.abs(a.y) !== 100 || Math.abs(b.x) !== 100 ||
-    m.x !== b.x / 2 || m.y !== a.y / 2) return
-  s.isCurved = true
-  if (semi) {
-    s.controlPoint = { x: b.x * .9, y: a.y * .9 }
-    s.centerLine = rebuildCurvedCenterLine(s, a, b)
-    return
-  }
-  // 以象限内 (65,65) 为圆心取长弧，镜像到四个象限，与直连臂分开。
-  const c = 65
-  const radius = Math.hypot(c, 100 - c)
-  const start = Math.atan2(100 - c, -c)
-  const sweep = start - Math.atan2(-c, 100 - c)
-  s.centerLine = Array.from({ length: 49 }, (_, i) => {
-    if (i === 0) return a
-    if (i === 48) return b
-    const angle = start - sweep * i / 48
-    return { x: Math.sign(b.x) * (c + radius * Math.cos(angle)), y: Math.sign(a.y) * (c + radius * Math.sin(angle)) }
-  })
 }
 
 // 旧种子的路口与端点是以节点为中心的固定矩形。保留手调顶点、切线和新版 polygonVertices。
@@ -116,6 +88,8 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
         const a = network.segments.get(from.segmentId)!, b = network.segments.get(to.segmentId)!
         // 只连接主线与主线、主线与匝道。禁止在同一口直接从匝道掉进另一条匝道。
         if (a.profile.lanes.length === 1 && b.profile.lanes.length === 1) continue
+        // 分流只从同向主线驶出，汇流只进同向主线。菱形地面信控口允许转向。
+        if (!set.trafficLight && turnAt(set.nodeId,a,b) !== 'STRAIGHT') continue
         set.laneConnectors.push({
           id: 'link-' + from.id + '-' + to.id, fromLaneId: from.id, toLaneId: to.id,
           fromAnchor: anchors.get(a.id)![from.index], toAnchor: anchors.get(b.id)![to.index],
@@ -126,10 +100,21 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
     const light = set.trafficLight
     if (light) {
       const step = light.steps[0]
-      // 每个进口单独放行，避免相交左转冲突。
-      light.steps = incoming.map((id,i) => ({
-        ...step, id: light.id + ':step:' + i, greenLanes: [id], minGreenTime: 12, maxGreenTime: 12,
-      }))
+      if (set.nodeId === 'n1' && incoming.length === 4) {
+        const vertical = (id: string) => {
+          const lane = network.lanes.get(id)!
+          return /^n_ext_[ns]$/.test(network.segments.get(lane.segmentId)!.endNodeId)
+        }
+        const axes = [incoming.filter(vertical),incoming.filter(id=>!vertical(id))]
+        light.steps = axes.flatMap((greenLanes,i) => (['THROUGH','LEFT'] as const).map(movement => ({
+          ...step, id: light.id + ':step:' + i + ':' + movement, greenLanes, movement,
+          minGreenTime: movement === 'LEFT' ? 9 : 15, maxGreenTime: movement === 'LEFT' ? 9 : 15,
+        })))
+      } else {
+        light.steps = incoming.map((id,i) => ({
+          ...step, id: light.id + ':step:' + i, greenLanes: [id], minGreenTime: 12, maxGreenTime: 12,
+        }))
+      }
     }
   }
 }
@@ -157,7 +142,6 @@ export function readTemplateScene(data: unknown, name: string, category: string,
     for (const s of topologyData.segments) {
       if (!s.profile) throw new Error('缺少道路断面')
       if ((s.profile as OldProfile).sidewalkLeft) {
-        expandSeedRamp(s, category)
         if (!nodes.has(s.endNodeId) && /^n_ext_[nsew]$/.test(s.endNodeId) && nodes.has(s.startNodeId)) {
           const endpoint: RoadNode = {
             id: s.endNodeId, position: { ...s.centerLine.at(-1)! }, elevation: s.elevation.endZ,
@@ -171,12 +155,15 @@ export function readTemplateScene(data: unknown, name: string, category: string,
       if (trafficSeed) {
         const lanes = s.profile.lanes
         if (lanes.length === 2) lanes[1].direction = 'BACKWARD'
-        // 苜蓿叶环道与直连道互补；其余立交以对角匝道成对进出。
-        else if (category === 'CLOVERLEAF' ? s.id.startsWith('s_loop_') : /^s_(ramp|direct)_(nw|se)$/.test(s.id)) {
-          lanes[0].direction = 'BACKWARD'
-        }
       }
       s.isCurved ??= !!s.controlPoint
+    }
+    if (trafficSeed && category !== 'BASIC_INTERSECTION' && topologyData.nodes.every(n=>auto.has(n.id))) {
+      shapeInterchange(topologyData,ruleData,category)
+      for (const n of topologyData.nodes) {
+        nodes.set(n.id,n)
+        auto.add(n.id)
+      }
     }
     const seen = new Set<string>()
     for (const set of ruleData.ruleSets ?? []) {

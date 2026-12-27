@@ -197,7 +197,7 @@ export function useDecalRenderer(
     const sections = getSections(segment) ?? roadSections(segment.centerLine, segment.elevation)
     const layout = laneLayout(segment.profile)
     const edge = lane.index + 1 === layout.medianIndex || lane.index === segment.profile.lanes.length - 1
-    const offset = laneOffset + lane.width/2 - (edge ? MARKING_WIDTH/2 : 0)
+    const offset = laneOffset + layout.order * (lane.width/2 - (edge ? MARKING_WIDTH/2 : 0))
     const ribbon = triangulateRibbon(sections, MARKING_WIDTH / 2, offset, DECAL_Y_OFFSET)
     sections.forEach(({ arc }, i) => ribbon.uvs.set([arc / MARKING_SEGMENT_LEN, 0, arc / MARKING_SEGMENT_LEN, 1], i * 4))
     const geometry = new THREE.BufferGeometry()

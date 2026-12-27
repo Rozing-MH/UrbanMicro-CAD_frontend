@@ -36,7 +36,7 @@ export function sectionWidth({ lanes, median, sidewalk }: CrossSectionProfile): 
   return Number(width.toFixed(6))
 }
 
-/** 车道按断面顺序从负偏移排至正偏移，隔离带放在第一处换向位置。 */
+/** 俯视 +Y 向下，正法向为行车右侧。旧断面正向在前时镜像车道，保留 ID 和左右人行道。 */
 export function laneLayout({ lanes, median, sidewalk }: CrossSectionProfile) {
   const split = lanes.findIndex((lane, i) => i > 0 && lanes[i - 1].direction !== lane.direction)
   const medianIndex = median?.type === 'NONE' || !median?.width ? -1
@@ -50,7 +50,10 @@ export function laneLayout({ lanes, median, sidewalk }: CrossSectionProfile) {
     cursor += lane.width
     return cursor - lane.width / 2
   })
-  return { start, end: cursor, centers, medianIndex, medianWidth }
+  const order = split > 0 && lanes[0].direction === 'FORWARD' && lanes[split].direction === 'BACKWARD' ? -1 : 1
+  if (order < 0) centers.forEach((c,i) => { centers[i] = start + cursor - c })
+  const medianCenter = medianWidth ? centers[medianIndex] - order*(lanes[medianIndex].width + medianWidth)/2 : 0
+  return { start, end: cursor, centers, medianIndex, medianWidth, medianCenter, order }
 }
 
 /** 连接器工具与断面迁移共用沿中心线半程的车道锚点。 */

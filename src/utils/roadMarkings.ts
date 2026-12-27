@@ -10,10 +10,10 @@ import type { CrossSectionProfile, Point2D } from '@/types/road-network'
 export type MarkingKind = 'WHITE_SOLID' | 'WHITE_DASHED' | 'YELLOW_SOLID'
 
 export interface MarkingSpec {
-  /** 相对中心线的横向偏移，正值为左侧法向 */
+  /** 相对中心线的横向偏移，正值为右侧法向 */
   offset: number
   kind: MarkingKind
-  /** 正偏移侧边界由哪条车道覆盖。负侧外缘、隔离带另一侧独立保留。 */
+  /** 沿车道索引递增方向的边界由哪条车道覆盖。 */
   laneIndex?: number
 }
 
@@ -35,14 +35,14 @@ export function buildMarkingSpecs(profile: CrossSectionProfile): MarkingSpec[] {
   const lanes = profile.lanes ?? []
   if (lanes.length === 0) return []
 
-  const { start, end, medianIndex, medianWidth, centers } = laneLayout(profile)
+  const { start, end, medianIndex, medianWidth, centers, order } = laneLayout(profile)
   const specs: MarkingSpec[] = [
-    { offset: start, kind: 'WHITE_SOLID' },
-    { offset: end, kind: 'WHITE_SOLID', laneIndex: lanes.length - 1 },
+    { offset: order > 0 ? start : end, kind: 'WHITE_SOLID' },
+    { offset: order > 0 ? end : start, kind: 'WHITE_SOLID', laneIndex: lanes.length - 1 },
   ]
 
   for (let i = 0; i < lanes.length - 1; i++) {
-    const cursor = centers[i] + lanes[i].width / 2
+    const cursor = centers[i] + order * lanes[i].width / 2
     const directionChanges = lanes[i].direction !== lanes[i + 1].direction
     if (!directionChanges && i + 1 !== medianIndex) {
       specs.push({ offset: cursor, kind: 'WHITE_DASHED', laneIndex: i })
@@ -50,11 +50,11 @@ export function buildMarkingSpecs(profile: CrossSectionProfile): MarkingSpec[] {
     }
     if (i + 1 === medianIndex) {
       specs.push({ offset: cursor, kind: 'YELLOW_SOLID', laneIndex: i })
-      specs.push({ offset: cursor + medianWidth, kind: 'YELLOW_SOLID' })
+      specs.push({ offset: cursor + order * medianWidth, kind: 'YELLOW_SOLID' })
       continue
     }
-    specs.push({ offset: cursor - DOUBLE_LINE_GAP / 2, kind: 'YELLOW_SOLID', laneIndex: i })
-    specs.push({ offset: cursor + DOUBLE_LINE_GAP / 2, kind: 'YELLOW_SOLID', laneIndex: i })
+    specs.push({ offset: cursor - order * DOUBLE_LINE_GAP / 2, kind: 'YELLOW_SOLID', laneIndex: i })
+    specs.push({ offset: cursor + order * DOUBLE_LINE_GAP / 2, kind: 'YELLOW_SOLID', laneIndex: i })
   }
   return specs
 }
@@ -108,8 +108,7 @@ export function buildMarkingGeometries(
   if (centerLine.length < 2) return []
 
   const sections = clipped ?? roadSections(centerLine, typeof elevation === 'number' ? { startZ: elevation, endZ: elevation } : elevation)
-  const { start, medianWidth, medianIndex, centers } = laneLayout(profile)
-  const medianCenter = medianWidth ? centers[medianIndex] - (profile.lanes[medianIndex].width + medianWidth)/2 : 0
+  const { start, medianWidth, medianCenter } = laneLayout(profile)
   let dashes: RoadSection[][] | undefined
   const buffersByKind = new Map<MarkingKind, RibbonBuffers>()
   for (const spec of buildMarkingSpecs(profile)) {

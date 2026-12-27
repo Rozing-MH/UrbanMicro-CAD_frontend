@@ -46,6 +46,15 @@
         <span class="step-idx">步阶 {{ i + 1 }}</span>
         <button v-if="light.steps.length > 1" class="remove step-remove" @click="removeStep(step.id)">删除步阶</button>
       </div>
+      <div class="prop-row">
+        <label :for="'movement-'+step.id">放行方向</label>
+        <select :id="'movement-'+step.id" :value="step.movement ?? 'ALL'"
+                @change="setStep(step, { movement: ($event.target as HTMLSelectElement).value as SignalStep['movement'] })">
+          <option value="ALL">全部方向</option>
+          <option value="THROUGH">直行和右转</option>
+          <option value="LEFT">左转和掉头</option>
+        </select>
+      </div>
       <div class="note">绿灯车道 · 进口</div>
       <div class="lane-chips">
         <label v-for="[id, label] in lanes" :key="id" class="lane-chip" :data-lane="id" :title="id"

@@ -45,6 +45,12 @@ export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegm
     if (!stamp(n.position,n.position,r,false)) return []
   }
   for (const s of roads) {
+    // 模板立交的环道围合区留作绿地，避免把住宅塞在匝道内部。
+    if (/^s_loop_[ns][ew]$/.test(s.id) && s.centerLine.length > 8) {
+      const a = s.centerLine[3], b = s.centerLine.at(-4)!
+      const center = {x:b.x,y:a.y}
+      if (!stamp(center,center,distance(center,a),false)) return []
+    }
     for(let i=1;i<s.centerLine.length;i++) {
       if (!stamp(s.centerLine[i-1],s.centerLine[i],s.profile.totalWidth/2,true)) return []
     }

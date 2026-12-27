@@ -46,7 +46,7 @@ describe('buildMarkingSpecs', () => {
   it('R05b offsets the lane block for unequal sidewalks and puts the median at the direction change', () => {
     const profile = { ...FOUR_LANE_MEDIAN, lanes: FOUR_LANE_MEDIAN.lanes.slice(1),
       sidewalk: {leftWidth: 2, rightWidth: 1, hasCurb: true}, totalWidth: 15 }
-    expect(offsets(buildMarkingSpecs(profile))).toEqual([-5.5, 6.5, -2, -0.5, 3])
+    expect(offsets(buildMarkingSpecs(profile))).toEqual([6.5, -5.5, 3, 1.5, -2])
   })
 
   it('places white edge lines at the lane block boundary', () => {
@@ -58,18 +58,18 @@ describe('buildMarkingSpecs', () => {
 
   it('uses a double yellow line between opposing lanes when there is no median', () => {
     const yellow = buildMarkingSpecs(TWO_LANE).filter((s) => s.kind === 'YELLOW_SOLID')
-    expect(offsets(yellow)).toEqual([-0.09, 0.09])
+    expect(offsets(yellow)).toEqual([0.09, -0.09])
   })
 
   it('draws dashed lines between same-direction lanes on both sides of the median', () => {
     const dashed = buildMarkingSpecs(FOUR_LANE_MEDIAN).filter((s) => s.kind === 'WHITE_DASHED')
-    expect(offsets(dashed)).toEqual([-4.25, 4.25])
+    expect(offsets(dashed)).toEqual([4.25, -4.25])
   })
 
   it('places yellow lines on both median edges instead of a double line', () => {
     const specs = buildMarkingSpecs(FOUR_LANE_MEDIAN)
     const yellow = specs.filter((s) => s.kind === 'YELLOW_SOLID')
-    expect(offsets(yellow)).toEqual([-0.75, 0.75])
+    expect(offsets(yellow)).toEqual([0.75, -0.75])
     // 隔离带占位把右侧车道整体右移：外缘应对称于 15.5m 宽的路幅
     const edges = specs.filter((s) => s.kind === 'WHITE_SOLID')
     expect(offsets(edges).sort((a, b) => a - b)).toEqual([-7.75, 7.75])
@@ -78,7 +78,7 @@ describe('buildMarkingSpecs', () => {
   it('ignores median width when median type is NONE', () => {
     const profile: CrossSectionProfile = { ...TWO_LANE, median: { width: 1.5, type: 'NONE' } }
     const yellow = buildMarkingSpecs(profile).filter((s) => s.kind === 'YELLOW_SOLID')
-    expect(offsets(yellow)).toEqual([-0.09, 0.09])
+    expect(offsets(yellow)).toEqual([0.09, -0.09])
   })
 })
 

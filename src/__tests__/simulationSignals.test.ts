@@ -52,6 +52,27 @@ describe('S03 phase boundaries',()=>{
     expect(clock.snapshot()).toMatchObject({phase:'GREEN',elapsed:0,stepIndex:0})
   })
 
+  it('U06 follows the planned turn on a shared lane, including yellow clearance',()=>{
+    const {plan,lanes,cars,car} = fixture()
+    plan.steps[0].movement = 'THROUGH'
+    plan.steps[1].movement = 'LEFT'
+    plan.steps[1].greenLanes = ['west']
+    const clock = new SignalClock(plan)
+    const lane: DirectedLane = lanes.get('west')!
+    lane.leftExits = new Set(['left'])
+    const straight = car('a','west',.85), left = car('b','west',.85)
+    straight.plannedRoute = [{laneId:'west'},{laneId:'straight'}]
+    left.plannedRoute = [{laneId:'west'},{laneId:'left'}]
+    const stopped = () => [clock.mustStop(lane,straight),clock.mustStop(lane,left)]
+    expect(stopped()).toEqual([false,true])
+    clock.advance(5,cars,lanes,2)
+    expect(stopped()).toEqual([false,true])
+    clock.advance(2,cars,lanes,2)
+    expect(stopped()).toEqual([true,true])
+    clock.advance(1,cars,lanes,2)
+    expect(stopped()).toEqual([true,false])
+  })
+
   it('takes the longest simultaneous request and ignores the wrong end of a BOTH lane',()=>{
     const {plan,lanes,cars,car} = fixture()
     plan.strategy = 'ACTUATED'

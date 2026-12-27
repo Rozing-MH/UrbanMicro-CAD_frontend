@@ -424,8 +424,8 @@ describe('road commands', () => {
       await stack.execute(new UpgradeSegmentCommand('s1', BUILT_IN_PROFILES[1]), session)
       const after = rules.serialize()
       expect(road.laneArrows.get('n2:s1:lane:1')).toEqual(makeArrow('s1:lane:1', 'n2'))
-      expect(rules.laneConnectors.get('out')).toMatchObject({fromLaneId:'s1:lane:1', fromAnchor:{x:50,y:-2.5}})
-      expect(rules.laneConnectors.get('in')).toMatchObject({toLaneId:'s1:lane:2', toAnchor:{x:50,y:2.5}})
+      expect(rules.laneConnectors.get('out')).toMatchObject({fromLaneId:'s1:lane:1', fromAnchor:{x:50,y:2.5}})
+      expect(rules.laneConnectors.get('in')).toMatchObject({toLaneId:'s1:lane:2', toAnchor:{x:50,y:-2.5}})
       const light = rules.trafficLights.get('tl')!
       expect(light.steps[0].greenLanes).toEqual(['s1:lane:1', 's2:lane:1'])
       expect(light.sensors[0].laneId).toBe('s1:lane:1')

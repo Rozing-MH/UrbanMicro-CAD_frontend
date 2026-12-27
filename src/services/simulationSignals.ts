@@ -1,6 +1,7 @@
 import type { TrafficLightController } from '@/types/traffic-rule'
 import { VEHICLE_SPECS, type SignalFrame, type SimVehicle } from '@/types/simulation'
 import type { DirectedLane } from './simulationRoutes'
+import { allowsMovement } from './signalPlan'
 
 const EPS = 1e-9
 export function lineDistance(lane: DirectedLane, car: SimVehicle) {
@@ -43,9 +44,15 @@ export class SignalClock {
       elapsed:this.elapsed,greenDuration:this.greenDuration}
   }
 
+  private permitted(lane: DirectedLane, car: SimVehicle) {
+    const next = car.plannedRoute[car.currentRouteIndex+1]?.laneId
+    return this.step.greenLanes.includes(lane.physicalId) &&
+      allowsMovement(this.step, !!next && !!lane.leftExits?.has(next))
+  }
+
   mustStop(lane: DirectedLane, car: SimVehicle) {
     if (lineDistance(lane,car)<-EPS) return false // 已过线车辆继续清空路口
-    if (this.phase==='GREEN') return !this.step.greenLanes.includes(lane.physicalId)
+    if (this.phase==='GREEN') return !this.permitted(lane,car)
     return this.phase!=='YELLOW' || this.yellowPass.get(car.id)!==lane.id
   }
 
@@ -69,6 +76,8 @@ export class SignalClock {
           if (lane.endNodeId!==this.controller.nodeId) continue
           const gap = lineDistance(lane,car)
           if (gap < -EPS) continue
+          const permitted = this.permitted(lane,car)
+          if (step.movement && step.movement !== 'ALL' && !permitted) continue
           if (this.actuated && this.greenDuration<step.maxGreenTime) {
             for (const binding of step.sensorBindings ?? []) {
               const sensor = this.controller.sensors?.find(s=>s.id===binding.sensorId)
@@ -79,7 +88,7 @@ export class SignalClock {
           }
           // 只给刚结束绿灯且无法舒适停车的本车道车辆一次性黄灯通行权。
           const b = Math.min(deceleration,VEHICLE_SPECS[car.type].comfortableDeceleration)
-          if (id===car.currentLaneId && step.greenLanes.includes(lane.physicalId) &&
+          if (id===car.currentLaneId && permitted &&
               gap<car.currentSpeed**2/(2*b)) this.yellowPass.set(car.id,id)
         }
       }

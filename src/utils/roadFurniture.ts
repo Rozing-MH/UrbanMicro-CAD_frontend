@@ -25,7 +25,7 @@ export const DECK_DEPTH = .55
 
 export function sectionBands({profile, elevation}: RoadSegment): Band[] {
   const bands: Band[] = []
-  const {start, end, centers, medianIndex, medianWidth} = laneLayout(profile)
+  const {start, end, medianCenter, medianWidth} = laneLayout(profile)
   const half = profile.totalWidth / 2
   const curb = profile.sidewalk?.hasCurb ?? true
   for (const side of [-1, 1]) {
@@ -45,7 +45,7 @@ export function sectionBands({profile, elevation}: RoadSegment): Band[] {
     })
   }
   if (medianWidth && profile.median.type !== 'NONE') {
-    const hi = centers[medianIndex] - profile.lanes[medianIndex].width / 2
+    const hi = medianCenter + medianWidth / 2
     const [color, top] = medians[profile.median.type] ?? medians.CONCRETE
     bands.push({name:'median:'+profile.median.type, color, lo:hi-medianWidth, hi, base:0, top})
   }

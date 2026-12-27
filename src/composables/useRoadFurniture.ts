@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { RoadSegment } from '@/types/road-network'
 import type { RoadSection } from '@/services/roadElevation'
 import { DECK_DEPTH, pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
+import { transitionWalks } from '@/utils/transitionWalks'
 import { junctionWalks } from '@/utils/junctionWalks'
 import type { JunctionLayout } from '@/services/junctionGeometry'
 import { pier } from '@/utils/roadAssets.json'
@@ -76,7 +77,22 @@ export function useRoadFurniture() {
   }
 
   function addCorners(surface: THREE.Mesh, layout: JunctionLayout, roads: Map<string,RoadSegment>) {
-    const {walks,curbs,edges} = junctionWalks(layout,surface.geometry,roads)
+    const fork = layout.transition
+    if (fork) {
+      const main = roads.get(fork.through.id)!
+      const a = fork.entry.section, b = fork.through.section
+      const arc = Math.hypot(b.x-a.x,b.y-a.y)
+      const axis = {nx:(a.y-b.y)/arc,ny:(b.x-a.x)/arc}
+      for (const band of sectionBands(main)) {
+        if (!band.name.startsWith('median:') && band.name !== 'deck') continue
+        const geo = sweepBand([{...a,...axis,arc:0},{...b,...axis,arc}],band)
+        const mesh = new THREE.Mesh(geo,material(band.color))
+        mesh.name = band.name
+        surface.add(mesh)
+      }
+    }
+    const taper = fork && transitionWalks(fork,roads.get(fork.through.id)!.profile.median.width)
+    const {walks,curbs,edges} = taper ?? junctionWalks(layout,surface.geometry,roads)
     function add(name: string, points: number[], color: number) {
       if (!points.length) return
       const geo = new THREE.BufferGeometry()
@@ -86,6 +102,7 @@ export function useRoadFurniture() {
       mesh.name = name
       surface.add(mesh)
     }
+    if (taper) add('median-lines',taper.yellow,0xe0bb3a)
     add('corner-sidewalk',walks,0xb2b4b4)
     add('corner-curb',curbs,0xe3ded1)
     if (edges.length) return new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(edges,3))

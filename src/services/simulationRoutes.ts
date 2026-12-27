@@ -18,6 +18,7 @@ export interface DirectedLane {
   endNodeId: string
   leftLaneId: string | null
   rightLaneId: string | null
+  leftExits?: Set<string>
   exits: Map<string, LaneConnector>
   startCut: number
   endCut: number
@@ -98,7 +99,7 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
   })
   for (const lane of lanes.values()) {
     const { segmentId, index } = physical.get(lane.physicalId)!
-    const side = lane.reverse ? -1 : 1
+    const side = (lane.reverse ? -1 : 1) * sections.get(segmentId)!.order
     function neighbour(i: number) {
       const id = adjacent.get(sideKey(segmentId, i, lane.reverse))
       if (!id || sections.get(segmentId)!.medianIndex === Math.max(i, index)) return null
@@ -112,11 +113,12 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     lane.leftLaneId = rule?.allowLeftChange === false ? null : neighbour(index - side)
     lane.rightLaneId = rule?.allowRightChange === false ? null : neighbour(index + side)
     const row = junctions.get(lane.endNodeId)?.incoming.get(lane.physicalId)
-    for (const { link, banned, excluded } of row?.movements ?? []) {
+    for (const { link, direction, banned, excluded } of row?.movements ?? []) {
       if (banned || excluded) continue
       const target = starts.get(lane.endNodeId)?.find(l => l.physicalId === link.toLaneId)
       if (!target) continue
       lane.exits.set(target.id, link)
+      if (direction === 'LEFT' || direction === 'U_TURN') (lane.leftExits ??= new Set()).add(target.id)
       const from = port(lane,false), to = port(target,true)
       if (from && to) guides.set(link.id,connectorGuide(nodes.get(lane.endNodeId)!,from,to))
     }

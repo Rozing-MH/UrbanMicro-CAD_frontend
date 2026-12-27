@@ -28,21 +28,21 @@ export async function checkSignalViews(page,click,advance) {
   const legend = page.locator('.viewport-legend')
   const table = page.locator('.lane-metric-table')
   assert.deepEqual(await table.locator('tbody tr').allInnerTexts(),[
-    '1\t7.4\t720\t24.6\t0/0\t0.40\t0.0\tA',
+    '1\t7.6\t720\t26.1\t0/0\t0.40\t0.0\tA',
     '2\t—\t0\t0.0\t0/0\t0.00\t—\t—'
   ])
   assert.match(await legend.innerText(),/6.0 s · 所选路段/)
   const [track] = await lines(page)
   assert.equal(track.time,6)
   assert.equal(track.i,60)
-  assert.deepEqual(track.first.slice(0,2),[-30,-1.75])
-  assert.deepEqual(track.head.slice(0,2),[-1.75,-27.5695])
-  assert.deepEqual(track.last.slice(0,2),[-1.75,-40])
+  assert.deepEqual(track.first.slice(0,2),[-30,1.75])
+  assert.deepEqual(track.head.slice(0,2),[1.75,-23.0152])
+  assert.deepEqual(track.last.slice(0,2),[1.75,-40])
   assert.equal(track.end,61)
   console.log('E02 turn',track)
   for (const [title,text,labels,inbound,outbound] of [
     ['流量热力图','流量 / 容量 · 路段',['0','0.5','≥1'],'7cc94a','2ecc71'],
-    ['速度热力图','平均速度 (m/s)',['0','10','≥20'],'eea51b','ebc412'],
+    ['速度热力图','平均速度 (m/s)',['0','10','≥20'],'efa71a','e8c413'],
     ['拥堵热力图','拥堵 · 单道最高流容比',['0','0.5','≥1'],'cac623','2ecc71'],
     ['延误热力图','信控延误 (秒/车)',['0','40','≥80'],'2ecc71'],
     ['服务水平评级','进口 LOS · 路口徽章',['A','B','C','D','E','F'],'2ecc71'],
@@ -57,7 +57,7 @@ export async function checkSignalViews(page,click,advance) {
       world.onAfterRender = renderer=>{
         world.onAfterRender = ()=>{}
         const gl = renderer.getContext(), rect = renderer.domElement.getBoundingClientRect()
-        const [x,y] = project(-16,1.75)
+        const [x,y] = project(-16,-1.75)
         const rgba = new Uint8Array(4)
         gl.readPixels(Math.floor((x-rect.x)*gl.drawingBufferWidth/rect.width),
           Math.floor((rect.bottom-y)*gl.drawingBufferHeight/rect.height),1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba)

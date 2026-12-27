@@ -49,8 +49,8 @@ export function guideLines(node: RoadNode, layout: JunctionLayout, segments: Map
     const {profile} = segments.get(arm.id)!
     const split = profile.lanes.findIndex((l,i,lanes) => i > 0 && l.direction !== lanes[i-1].direction)
     if (split < 1) continue
-    const {centers, medianWidth} = laneLayout(profile)
-    const offset = centers[split] - (profile.lanes[split].width+medianWidth)/2
+    const {centers, medianWidth, order} = laneLayout(profile)
+    const offset = centers[split] - order*(profile.lanes[split].width+medianWidth)/2
     const {position:p, elevation} = node
     const dx = s.x+s.nx*offset-p.x, dy = s.y+s.ny*offset-p.y
     const length = Math.hypot(dx,dy)

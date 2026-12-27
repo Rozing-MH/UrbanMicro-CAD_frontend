@@ -3015,7 +3015,7 @@ function updateTrafficLightRender(refresh = true): void {
       trafficRuleStore.movements.junctions.get(node.id))
     const frame = simStore.signals.get(light.nodeId)
     const step = light.steps[frame?.stepIndex ?? light.currentStepIndex]
-    models.updates.get(node.id)?.(step?.greenLanes ?? [],frame?.phase ?? 'GREEN')
+    models.updates.get(node.id)?.(step,frame?.phase ?? 'GREEN')
   }
 }
 

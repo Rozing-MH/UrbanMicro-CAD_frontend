@@ -25,13 +25,13 @@ describe('G04 道路断面与构件', () => {
     road.profile.totalWidth = 15
     const bands = sectionBands(road)
     const edges = bands.slice(0,5).map(({lo,hi})=>[lo,hi])
-    expect(edges).toEqual([[-5.68,-5.5],[-7.5,-5.68],[6.5,6.68],[6.68,7.5],[-2,-.5]])
+    expect(edges).toEqual([[-5.68,-5.5],[-7.5,-5.68],[6.5,6.68],[6.68,7.5],[1.5,3]])
     const markings = buildMarkingGeometries(road.centerLine,road.profile)
     for (const {geometry} of markings) {
       const p = geometry.getAttribute('position')
       for (let i=0; i<p.count; i++) {
         const d = p.getZ(i)
-        expect(d >= -5.5 && d <= 6.5 && (d <= -2 || d >= -.5)).toBe(true)
+        expect(d >= -5.5 && d <= 6.5 && (d <= 1.5 || d >= 3)).toBe(true)
       }
       geometry.dispose()
     }
@@ -86,7 +86,7 @@ describe('G04 道路断面与构件', () => {
       const p = geometry.getAttribute('position')
       expect(p.count).toBe(8)
       for (let i=0;i<p.count;i++) {
-        expect(p.getZ(i)*(start ? 1 : -1)).toBeGreaterThan(.75)
+        expect(p.getZ(i)*(start ? -1 : 1)).toBeGreaterThan(.75)
         expect(p.getY(i)).toBeCloseTo(2+p.getX(i)/15+.034,5)
       }
       geometry.dispose()

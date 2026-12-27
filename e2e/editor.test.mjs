@@ -310,7 +310,7 @@ test('S04: timeline retains fractional steps across speed changes and pause', as
   assert.deepEqual(errors,[])
 })
 
-test('U01-U04: urban interchange and intersection templates', t => checkUrban(t, openEditor))
+test('U01-U07: urban interchange and intersection templates', t => checkUrban(t, openEditor))
 
 test('S04: Worker reset and start replay initial traffic', async t => {
   const {page,errors} = await openEditor(t,true,true)
@@ -1256,8 +1256,8 @@ test('G02: continuous grades, curve, marking texture, history and reload', async
     const p = world.children.find(o => o.userData.segmentId === id && !o.userData.isRoadMarking).geometry.attributes.position
     const m = world.getObjectByName('wheels-CAR').instanceMatrix.array
     const x = m[12] - .7*m[4], y = m[14] - .7*m[6], z = m[13] - .7*m[5]
-    // Default 10 m profile, first lane is 1.75 m towards the negative edge.
-    const lane = i => ['getX','getZ','getY'].map(f => .325*p[f](i) + .675*p[f](i+1))
+    // Default 10 m profile, first lane is 1.75 m towards the positive (right) edge.
+    const lane = i => ['getX','getZ','getY'].map(f => .675*p[f](i) + .325*p[f](i+1))
     let best = Infinity
     for (let i = 2; i < p.count; i += 2) {
       const [a,b,c] = lane(i-2), [u,v,w] = lane(i)
@@ -2683,7 +2683,7 @@ test('G04 D38: signalized cross has inbound stops, guidance and visible arrow', 
       const xs = [0,1,2,3].map(i => a.getX(i)), zs = [0,1,2,3].map(i => a.getZ(i))
       const [width,length] = [Math.max(...xs)-Math.min(...xs), Math.max(...zs)-Math.min(...zs)].sort((a,b)=>b-a)
       return Math.abs(width-3.18)<1e-4 && Math.abs(length-.4)<1e-4
-    }) && p.getX(0)<0 && p.getZ(0)>9 && p.getZ(2)>9
+    }) && p.getX(0)>0 && p.getZ(0)>9 && p.getZ(2)>9
   }),true)
   assert.deepEqual(errors,[])
 })
@@ -3220,6 +3220,17 @@ test('T03: same controller from node and T, crossing phases and precise navigati
   await key('v')
   await click(0,0)
   assert.equal(await cards.count(),2)
+  // U06 同一进口可在独立步阶内重复选择，两个方向互斥。
+  const direction = i => cards.nth(i).getByLabel('放行方向')
+  await direction(0).selectOption('THROUGH')
+  await direction(1).selectOption('LEFT')
+  await lane(1,west).click()
+  await page.getByTitle('检查规则').click()
+  assert.equal(await issue(/交叉放行|均设为绿灯/).count(),0)
+  const split = await read()
+  assert.deepEqual(split.steps.map(s=>s.movement),['THROUGH','LEFT'])
+  await reopenRoads(page,4)
+  assert.deepEqual(await read(),split)
   assert.deepEqual(errors,[])
 })
 

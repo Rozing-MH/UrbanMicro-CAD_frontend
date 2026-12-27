@@ -1,5 +1,5 @@
 import { buildLaneMovements, turnAt, turnBan, turnLabel } from './laneMovements'
-import { signalConflicts, signalLanes, timingError } from './signalPlan'
+import { allowsMovement, signalConflicts, signalLanes, timingError } from './signalPlan'
 import type { RoadNode, RoadSegment, Lane, LaneArrow } from '@/types/road-network'
 import type {
   TrafficLightController,
@@ -260,11 +260,12 @@ function checkSignalPhaseConflicts(ctx: ValidationContext, issues: ValidationIss
       }
       const active = new Set<string>()
       for (const gl of step.greenLanes) {
-        const prev = seenGreen.get(gl)
+        const keys = [true,false].filter(left => allowsMovement(step,left)).map(left => JSON.stringify([gl,left]))
+        const prev = keys.map(k => seenGreen.get(k)).find(Boolean)
         if (prev) {
           report('SIGNAL_DUPLICATE_GREEN_LANE', `车道 ${lanes.get(gl) ?? gl} 在步阶 ${prev} 和 ${index + 1} 中均设为绿灯`)
         } else {
-          seenGreen.set(gl, index + 1)
+          keys.forEach(k => seenGreen.set(k, index + 1))
         }
         if (!lanes.has(gl)) {
           report('SIGNAL_GREEN_LANE_NOT_AT_NODE', `绿灯车道 ${gl} 不是本节点进口`)
@@ -272,7 +273,7 @@ function checkSignalPhaseConflicts(ctx: ValidationContext, issues: ValidationIss
         }
         if (active.has(gl)) continue
         for (const other of active) {
-          const reason = conflict?.(other, gl)
+          const reason = conflict?.(other, gl, step)
           if (reason) report('SIGNAL_MOVEMENT_CONFLICT', `${lanes.get(other)} 与 ${lanes.get(gl)} ${reason}`)
         }
         active.add(gl)

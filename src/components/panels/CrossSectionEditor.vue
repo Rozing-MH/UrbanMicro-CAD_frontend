@@ -6,8 +6,8 @@
     </div>
 
     <div class="editor-preview">
-      <div class="section-preview">
-        <div class="walk" :style="{flex: workingSidewalk.leftWidth}" />
+      <div class="section-preview" :style="{ flexDirection: mirrored ? 'row-reverse' : 'row' }">
+        <div class="walk" :style="{flex: mirrored ? workingSidewalk.rightWidth : workingSidewalk.leftWidth}" />
         <template v-for="(lane, i) in workingLanes" :key="lane.id">
           <div v-if="i === medianIndex" class="median" :style="{flex: workingMedian.width}" />
           <button
@@ -18,7 +18,7 @@
             @click="onSelectLane(i)"
           >{{ lane.direction === 'FORWARD' ? '↑' : lane.direction === 'BACKWARD' ? '↓' : '↕' }}</button>
         </template>
-        <div class="walk" :style="{flex: workingSidewalk.rightWidth}" />
+        <div class="walk" :style="{flex: mirrored ? workingSidewalk.leftWidth : workingSidewalk.rightWidth}" />
       </div>
       <div class="width-label">总宽 {{ totalWidth.toFixed(1) }} m · {{ workingLanes.length }} 车道 · 正向{{ editorStore.getForwardLaneCount() }} 反向{{ editorStore.getBackwardLaneCount() }}</div>
     </div>
@@ -140,6 +140,7 @@ import type { CrossSectionProfile } from '@/types/road-network'
 
 const selectedIndex = ref(0)
 const saving = ref(false)
+const mirrored = computed(() => editorStore.profile && laneLayout(editorStore.profile).order < 0)
 const medianIndex = computed(() => editorStore.profile ? laneLayout(editorStore.profile).medianIndex : -1)
 
 const workingLanes = computed(() => editorStore.profile?.lanes ?? [])
