@@ -139,25 +139,27 @@ export async function checkUrban(t, openEditor) {
           await import('/src/types/simulation.ts')
         const worker = getSimulationWorker(), result = []
         const mix = {ratios:[{type:'CAR',ratio:1}]}
-        for (const left of [false,true]) {
+        // U14 两条正交轴的直右相位分别用作本进口的绿灯和红灯。
+        for (const [turn,initial] of [['STRAIGHT',0],['LEFT',0],['RIGHT',0],['STRAIGHT',2],['RIGHT',2]]) {
           const {topology,rules:input} = JSON.parse(JSON.stringify(rules.simulationInput(sim.odMatrix,mix)))
           const light = input.ruleSets.find(r=>r.trafficLight).trafficLight
+          light.currentStepIndex=initial
           const laneIndex = topology.lanes.findIndex(l=>l.id===light.steps[0].greenLanes[0])
           const seg = topology.segments.find(r=>r.id===topology.lanes[laneIndex].segmentId)
           const {turnAt} = await import('/src/services/laneMovements.ts')
-          const toNodeId = topology.segments.find(r=>turnAt('n1',seg,r)===(left?'LEFT':'STRAIGHT')).endNodeId
+          const toNodeId = topology.segments.find(r=>turnAt('n1',seg,r)===turn).endNodeId
           const od = {pairs:[{fromNodeId:seg.endNodeId,toNodeId,volumePerHour:0}]}
           await worker.init(topology,input,od,DEFAULT_IDM,DEFAULT_MOBIL,mix,new ArrayBuffer(MAX_VEHICLES*stride*4),
             1972,[{laneIndex,reverse:true,type:'CAR',speed:6,progress:.6,toNodeId}])
           await worker.start()
           let stopped = false
-          for(let i=0;i<320;i++){
+          for(let i=0;i<450;i++){
             const f = await worker.tick(.1)
             if(!f.vehicleCount) throw Error('missing vehicle')
-            if(f.vehicleData[s.speed]<.1 && f.signals[0].stepIndex===0) stopped = true
+            if(f.vehicleData[s.speed]<.1 && f.signals[0].stepIndex===initial) stopped = true
             if(f.vehicleData[s.guided]){
               const frame = f.signals[0]
-              result.push([stopped,light.steps[frame.stepIndex].movement,frame.phase])
+              result.push([turn,initial,stopped,frame.stepIndex,frame.phase])
               break
             }
           }
@@ -165,7 +167,39 @@ export async function checkUrban(t, openEditor) {
         }
         return result
       })
-      assert.deepEqual(released,[[false,'THROUGH','GREEN'],[true,'LEFT','GREEN']])
+      console.log('U14 signal movement',released)
+      assert.deepEqual(released,[
+        ['STRAIGHT',0,false,0,'GREEN'],['LEFT',0,true,1,'GREEN'],['RIGHT',0,false,0,'GREEN'],
+        ['STRAIGHT',2,true,0,'GREEN'],['RIGHT',2,false,2,'GREEN'],
+      ])
+      const order = await page.evaluate(async()=>{
+        const {getSimulationWorker} = await import('/src/workers/index.ts')
+        const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s} =
+          await import('/src/types/simulation.ts')
+        const {turnAt} = await import('/src/services/laneMovements.ts')
+        const mix = {ratios:[{type:'CAR',ratio:1}]}
+        const {topology,rules:input} = JSON.parse(JSON.stringify(rules.simulationInput(sim.odMatrix,mix)))
+        const light=input.ruleSets.find(r=>r.trafficLight).trafficLight
+        const index=id=>topology.lanes.findIndex(l=>l.id===id)
+        const arm=i=>topology.segments.find(r=>r.id===topology.lanes[i].segmentId)
+        const right=index(light.steps[2].greenLanes[0])
+        const exit=topology.segments.find(r=>turnAt('n1',arm(right),r)==='RIGHT')
+        const through=light.steps[0].greenLanes.map(index).find(i=>turnAt('n1',arm(i),exit)==='STRAIGHT')
+        const od = {pairs:[{fromNodeId:arm(right).endNodeId,toNodeId:exit.endNodeId,volumePerHour:0}]}
+        const worker=getSimulationWorker()
+        await worker.init(topology,input,od,DEFAULT_IDM,DEFAULT_MOBIL,mix,new ArrayBuffer(MAX_VEHICLES*stride*4),
+          1972,[right,through].map(laneIndex=>({laneIndex,reverse:true,type:'CAR',speed:6,progress:.8,toNodeId:exit.endNodeId})))
+        await worker.start()
+        const entered=[]
+        for(let i=0;i<140;i++) {
+          const f=await worker.tick(.1)
+          for(const k of [0,1]) if(f.vehicleData[k*stride+s.guided] && !entered.includes(k)) entered.push(k)
+          if(entered.length===2) break
+        }
+        await worker.reset()
+        return entered
+      })
+      assert.deepEqual(order,[1,0],'同一出口应让绿灯直行车先进入')
       await page.evaluate(()=>{
         viewCamera.position.set(92,64,116)
         viewCamera.lookAt(0,0,0)

@@ -73,6 +73,32 @@ describe('S03 phase boundaries',()=>{
     expect(stopped()).toEqual([true,false])
   })
 
+  it('U14 圆饼红灯仅允许无冲突右转，全红停车，绿灯仍按原方向放行',()=>{
+    const {plan,lanes,cars,car} = fixture()
+    const clock = new SignalClock(plan)
+    const lane:DirectedLane=lanes.get('south')!
+    lane.rightExits = new Set(['right'])
+    lane.exits.set('right',{id:'r',fromLaneId:'south',toLaneId:'right',fromAnchor:{x:0,y:0},toAnchor:{x:1,y:1}})
+    const turn=car('r','south',.85), straight=car('s','south',.85)
+    turn.plannedRoute=[{laneId:'south'},{laneId:'right'}]
+    straight.plannedRoute=[{laneId:'south'},{laneId:'straight'}]
+    const decisions=()=>[clock.mustStop(lane,turn),clock.mustStop(lane,straight)]
+    expect(decisions()).toEqual([false,true])
+    expect(clock.mustStop(lane,turn,new Set(['r']))).toBe(true)
+    lane.rightExits.clear()
+    expect(decisions()).toEqual([true,true])
+    lane.rightExits.add('right')
+    clock.advance(5,cars,lanes,2)
+    clock.advance(2,cars,lanes,2)
+    expect(decisions()).toEqual([true,true])
+    clock.advance(1,cars,lanes,2)
+    expect(decisions()).toEqual([false,false])
+    expect(clock.mustStop(lane,turn,new Set(['r']))).toBe(false)
+    turn.progress=.45
+    clock.advance(5,cars,lanes,2)
+    expect(clock.mustStop(lane,turn)).toBe(true)
+  })
+
   it('takes the longest simultaneous request and ignores the wrong end of a BOTH lane',()=>{
     const {plan,lanes,cars,car} = fixture()
     plan.strategy = 'ACTUATED'

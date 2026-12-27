@@ -2,6 +2,7 @@ import type { TopologyData } from '@/types/road-network'
 import type { LaneConnector, LaneRestriction, RuleData } from '@/types/traffic-rule'
 import type { DepartureFailure, RouteWaypoint, VehicleType } from '@/types/simulation'
 import { buildLaneMovements, laneArrowKey } from './laneMovements'
+import { movementConflict } from './signalPlan'
 import { connectorGuide, lanePort } from './connectorGuide'
 import { junctionLayout } from './junctionGeometry'
 import { crosswalkArms, stopEdges } from './crosswalks'
@@ -19,6 +20,7 @@ export interface DirectedLane {
   leftLaneId: string | null
   rightLaneId: string | null
   leftExits?: Set<string>
+  rightExits?: Set<string>
   exits: Map<string, LaneConnector>
   startCut: number
   endCut: number
@@ -119,8 +121,27 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
       if (!target) continue
       lane.exits.set(target.id, link)
       if (direction === 'LEFT' || direction === 'U_TURN') (lane.leftExits ??= new Set()).add(target.id)
+      if (direction === 'RIGHT') (lane.rightExits ??= new Set()).add(target.id)
       const from = port(lane,false), to = port(target,true)
       if (from && to) guides.set(link.id,connectorGuide(nodes.get(lane.endNodeId)!,from,to))
+    }
+  }
+
+  // 只对有信号的路口预计算。以优先连接器为键，列出需要让行的右转连接器。
+  const yielding = new Map<string,Set<string>>()
+  for (const set of rules.ruleSets) {
+    const junction = junctions.get(set.nodeId)
+    if (!set.trafficLight || !junction) continue
+    const conflict = movementConflict(set.nodeId,segments,junction)
+    const paths = [...junction.incoming.values()].flatMap(row=>row.movements.filter(m=>!m.banned && !m.excluded))
+    for (const {link:right,direction} of paths) {
+      if (direction!=='RIGHT') continue
+      for (const {link:other} of paths) {
+        if (right.fromLaneId===other.fromLaneId ||
+            !conflict(right.fromLaneId,right.toLaneId,other.fromLaneId,other.toLaneId)) continue
+        if (!yielding.has(other.id)) yielding.set(other.id,new Set())
+        yielding.get(other.id)!.add(right.id)
+      }
     }
   }
 
@@ -240,5 +261,5 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     return shortest(lanes.get(id)!, destination, type)?.path
   }
 
-  return { lanes, starts, defaultStarts, restrictions, allows, plan, fromLane, guides }
+  return { lanes, starts, defaultStarts, restrictions, allows, plan, fromLane, guides, yielding }
 }

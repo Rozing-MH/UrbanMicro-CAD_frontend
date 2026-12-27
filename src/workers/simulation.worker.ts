@@ -29,7 +29,7 @@ import {
 
 import type { TrajectorySample } from '@/types/simulation'
 import { flightSampler, guidance } from '@/services/flightLineService'
-import { SignalClock } from '@/services/simulationSignals'
+import { SignalClock, signalStopCheck } from '@/services/simulationSignals'
 import { trackHeading, type GuideTracker } from '@/services/connectorGuide'
 import { buildRoutes } from '@/services/simulationRoutes'
 import { SimulationMetrics } from '@/services/simulationMetrics'
@@ -117,7 +117,7 @@ function buildIndices(topology: TopologyData, rules: RuleData): void {
 
 function trafficStep() {
   return new TrafficStep(routes, ctx.idmParams!, ctx.mobilParams!,
-    (lane,car) => ctx.signalStates.get(lane.endNodeId)?.mustStop(lane,car) ?? false, ctx.vehicles.values())
+    signalStopCheck(routes,ctx.signalStates,ctx.vehicles.values()), ctx.vehicles.values())
 }
 
 // ============================================================

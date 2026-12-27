@@ -48,7 +48,7 @@ export function signalLanes(node: RoadNode, segments: Map<string, RoadSegment>, 
 }
 
 // 将车道端点沿路口边缘排序。两条连接的端点交替出现时，两股车流必然相交。
-export function signalConflicts(nodeId: string, segments: Map<string, RoadSegment>, junction: Junction) {
+export function movementConflict(nodeId: string, segments: Map<string, RoadSegment>, junction: Junction) {
   const lanes = new Map(junction.outgoing)
   for (const { lane } of junction.incoming.values()) lanes.set(lane.id, lane)
   const ports = [...lanes.values()].map(lane => {
@@ -58,6 +58,18 @@ export function signalConflicts(nodeId: string, segments: Map<string, RoadSegmen
       offset: segment.startNodeId === nodeId ? offset : -offset }
   }).sort((a,b) => a.angle - b.angle || a.segment.localeCompare(b.segment) || a.offset - b.offset)
   const rank = new Map(ports.map((p,i) => [p.id, i]))
+  return (a: string, x: string, b: string, y: string) => {
+    if (x === y) return `汇入同一出口 ${x}`
+    if (x === b || y === a) return '共用双向车道'
+    const left = Math.min(rank.get(a)!, rank.get(x)!)
+    const right = Math.max(rank.get(a)!, rank.get(x)!)
+    const inside = (id: string) => left < rank.get(id)! && rank.get(id)! < right
+    if (inside(b) !== inside(y)) return '交叉放行'
+  }
+}
+
+export function signalConflicts(nodeId: string, segments: Map<string, RoadSegment>, junction: Junction) {
+  const conflict = movementConflict(nodeId,segments,junction)
   function exits(id: string, step?: SignalStep) {
     const row = junction.incoming.get(id)
     if (!step || !step.movement || step.movement === 'ALL') return row?.exits ?? []
@@ -67,12 +79,8 @@ export function signalConflicts(nodeId: string, segments: Map<string, RoadSegmen
   return (a: string, b: string, step?: SignalStep) => {
     for (const x of exits(a,step)) {
       for (const y of exits(b,step)) {
-        if (x === y) return `汇入同一出口 ${x}`
-        if (x === b || y === a) return '共用双向车道'
-        const left = Math.min(rank.get(a)!, rank.get(x)!)
-        const right = Math.max(rank.get(a)!, rank.get(x)!)
-        const inside = (id: string) => left < rank.get(id)! && rank.get(id)! < right
-        if (inside(b) !== inside(y)) return '交叉放行'
+        const reason = conflict(a,x,b,y)
+        if (reason) return reason
       }
     }
   }

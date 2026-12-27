@@ -39,6 +39,7 @@
       <h4 class="sub-title">步阶列表</h4>
       <button class="add-btn add-step-btn" @click="addStep">+ 添加步阶</button>
     </div>
+    <p class="note">圆饼红灯时直行停车，右转让行。绿灯时直行、右转均可通行。禁转和全红清空仍有效。</p>
     <p v-if="!light.steps.length" class="note">暂无步阶</p>
     <div v-for="(step, i) in light.steps" :key="step.id" class="step-card"
          :class="{ focused: focusId === step.id }" :data-step="step.id">

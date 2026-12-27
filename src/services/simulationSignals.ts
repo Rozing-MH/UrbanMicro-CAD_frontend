@@ -1,6 +1,6 @@
 import type { TrafficLightController } from '@/types/traffic-rule'
 import { VEHICLE_SPECS, type SignalFrame, type SimVehicle } from '@/types/simulation'
-import type { DirectedLane } from './simulationRoutes'
+import type { buildRoutes, DirectedLane } from './simulationRoutes'
 import { allowsMovement } from './signalPlan'
 
 const EPS = 1e-9
@@ -50,8 +50,17 @@ export class SignalClock {
       allowsMovement(this.step, !!next && !!lane.leftExits?.has(next))
   }
 
-  mustStop(lane: DirectedLane, car: SimVehicle) {
+  // 只有当前有效的右转连接器才能借圆饼红灯通行。感应延长和黄灯通行仍只看原绿灯。
+  rightOnRed(lane: DirectedLane, car: SimVehicle) {
+    if (this.phase==='ALL_RED' || !this.step || this.permitted(lane,car) || lineDistance(lane,car)<-EPS) return
+    const next = car.plannedRoute[car.currentRouteIndex+1]?.laneId
+    if (next && lane.rightExits?.has(next)) return lane.exits.get(next)?.id
+  }
+
+  mustStop(lane: DirectedLane, car: SimVehicle, blocked?: Set<string>) {
     if (lineDistance(lane,car)<-EPS) return false // 已过线车辆继续清空路口
+    const turn = this.rightOnRed(lane,car)
+    if (turn) return blocked?.has(turn) ?? false
     if (this.phase==='GREEN') return !this.permitted(lane,car)
     return this.phase!=='YELLOW' || this.yellowPass.get(car.id)!==lane.id
   }
@@ -106,4 +115,24 @@ export class SignalClock {
     }
     this.elapsed = 0
   }
+}
+
+// 在同一帧开始时决定让行，避免结果依赖车辆遍历顺序。已过线车辆一直保护到车尾离开切口。
+export function signalStopCheck(routes: ReturnType<typeof buildRoutes>, clocks: Map<string,SignalClock>, cars: Iterable<SimVehicle>) {
+  const blocked = new Set<string>()
+  const protect = (id?: string) => {
+    if (id) for (const turn of routes.yielding.get(id) ?? []) blocked.add(turn)
+  }
+  if (routes.yielding.size) for (const car of cars) {
+    const lane = routes.lanes.get(car.currentLaneId)!
+    if (car.enteringConnector && car.progress*lane.length <= lane.startCut+VEHICLE_SPECS[car.type].length) {
+      protect(car.enteringConnector)
+    }
+    const clock = clocks.get(lane.endNodeId)
+    if (!clock || lineDistance(lane,car)>Math.max(8,car.currentSpeed*3)) continue
+    const next = car.plannedRoute[car.currentRouteIndex+1]?.laneId
+    if (!next || clock.rightOnRed(lane,car) || clock.mustStop(lane,car)) continue
+    protect(lane.exits.get(next)?.id)
+  }
+  return (lane: DirectedLane, car: SimVehicle) => clocks.get(lane.endNodeId)?.mustStop(lane,car,blocked) ?? false
 }
