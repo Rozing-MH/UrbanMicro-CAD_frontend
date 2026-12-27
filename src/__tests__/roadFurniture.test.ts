@@ -7,7 +7,7 @@ import { junctionLayout, junctionSurface } from '@/services/junctionGeometry'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
-import { stopLine } from '@/utils/junctionMarkings'
+import { junctionDividers, stopLine } from '@/utils/junctionMarkings'
 import { buildMarkingGeometries } from '@/utils/roadMarkings'
 
 function sample(): RoadSegment {
@@ -64,6 +64,36 @@ describe('G04 道路断面与构件', () => {
       expect(normal.getY(j)).toBeGreaterThan(.9)
     }
     geometry.dispose()
+  })
+
+  it('U17 双车道匝道按两端手动标线分别绘制，隐藏的一半不补默认虚线', () => {
+    const a = sample(), b = sample()
+    a.profile = b.profile = BUILT_IN_PROFILES.find(p=>p.id==='ramp-2lane')!
+    b.id = 'next'
+    b.startNodeId = 'b'
+    b.endNodeId = 'c'
+    b.centerLine = [{x:90,y:0},{x:180,y:0}]
+    b.elevation = {startZ:8,endZ:14,mode:'BRIDGE'}
+    const roads = new Map([[a.id,a],[b.id,b]])
+    const n: RoadNode = {id:'b',position:{x:90,y:0},elevation:8,controlMode:'NONE',
+      connectedSegmentIds:[a.id,b.id],polygonVertices:[]}
+    const layout = junctionLayout(n,roads)!
+    n.polygonVertices = layout.vertices
+    const surface = new THREE.BufferGeometry()
+    surface.setAttribute('position',new THREE.BufferAttribute(junctionSurface(n,layout)!.positions,3))
+    const {white,yellow} = junctionDividers(layout,surface,roads,
+      id=>new Map([[0,id===a.id ? 'SOLID_YELLOW' : 'NONE']]))
+    expect(white).toBeUndefined()
+    const points = yellow!.getAttribute('position')
+    const xs = Array.from({length:points.count},(_,i)=>points.getX(i))
+    expect(Math.min(...xs)).toBeLessThan(90)
+    expect(Math.max(...xs)).toBeCloseTo(90)
+    for (let i=0;i<points.count;i++) {
+      expect(Math.abs(points.getZ(i))).toBeCloseTo(.075)
+      expect(points.getY(i)).toBeCloseTo(8+(points.getX(i)-90)/15+.035,4)
+    }
+    yellow!.dispose()
+    surface.dispose()
   })
 
   it('U09 两段桥相接时，护栏沿两侧连接两道切口，路面中心保持畅通', () => {

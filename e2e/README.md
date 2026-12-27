@@ -2,6 +2,12 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U15–U17 匝道、锚点和节点分道线
+
+执行 `node --test --test-name-pattern "U15|T01|T02|U01|G04|G03" e2e/editor.test.mjs`。用横断面搜索匝道，绘制单、双车道，检查顺接虚线。用点击和拖动重复连接，检查自动箭头、可用出口、历史和重开。
+
+真实库脚本共享 5177 端口，依次执行 `node e2e/p03.mjs`、`node e2e/t01.mjs`、`node e2e/u09.mjs`。分别核对断面升级与回读、移除冲突连接且保留手动箭头和禁转、三种主线宽度的分合流线数与高度。六车道近景输出在 `e2e/.cache/u09/dividers.png`。
+
 ## U14 圆饼灯右转
 
 执行 `node --test --test-name-pattern "U01|S01|S02|S03|S04|T03" e2e/editor.test.mjs` 和 `node e2e/t03.mjs`。[真实 Worker](urban-checks.mjs)在标准十字对同一进口分别设置本轴或横轴为起始绿灯，检查绿灯直行、右转，等待左转箭头，红灯直行停车和红灯右转。再给争用同一出口的两辆车同样的初始进度和速度，要求绿灯直行车先进入。黄灯及全红另见 [SignalClock 单测](../src/__tests__/simulationSignals.test.ts)。

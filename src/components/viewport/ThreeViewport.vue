@@ -147,6 +147,7 @@ import {
   AdjustNodeCommand,
   SetLaneArrowCommand,
   SetLaneConnectorCommand,
+  RemoveLaneConnectorCommand,
   SetTurnRestrictionCommand,
   UpgradeSegmentCommand,
   type SegmentSplitPlacement,
@@ -194,7 +195,7 @@ import { SLOPE_LIMITS } from '@/types/road-network'
 import { calculateAngleAnnotation, segmentDirectionAtNode } from '@/services/angleAnnotationService'
 import { MeasurementCommand } from '@/commands/MeasurementCommand'
 import type { MeasurementResult } from '@/commands/MeasurementCommand'
-import type { TurnRestriction as TurnRestrictionType } from '@/types/traffic-rule'
+import type { LaneMarkingType, TurnRestriction as TurnRestrictionType } from '@/types/traffic-rule'
 
 
 const containerRef = ref<HTMLDivElement | null>(null)
@@ -214,12 +215,12 @@ const cameraRef = computed(() => renderer.state.value?.camera ?? null) as Ref<TH
 
 // Pass scene/camera refs to all dependant composables
 const markingOverrides = computed(() => {
-  const bySegment = new Map<string, Set<number>>()
-  for (const id of trafficRuleStore.laneRestrictions.keys()) {
+  const bySegment = new Map<string, Map<number,LaneMarkingType>>()
+  for (const [id,rule] of trafficRuleStore.laneRestrictions) {
     const lane = roadStore.lanes.get(id)
     if (!lane) continue
-    const indices = bySegment.get(lane.segmentId) ?? new Set<number>()
-    indices.add(lane.index)
+    const indices = bySegment.get(lane.segmentId) ?? new Map<number,LaneMarkingType>()
+    indices.set(lane.index,rule.markingType)
     bySegment.set(lane.segmentId, indices)
   }
   return bySegment
@@ -233,11 +234,19 @@ watch(() => trafficRuleStore.crossings, (current, previous) => {
   }
 })
 watch(markingOverrides, (current, previous) => {
+  const ends = new Set<string>()
   for (const id of new Set([...current.keys(), ...previous.keys()])) {
     const before = previous.get(id), after = current.get(id)
-    if (before && after && before.size === after.size && [...before].every(i => after.has(i))) continue
+    if (before && after && before.size === after.size && [...before].every(([i,type]) => after.get(i)===type)) continue
     const seg = roadStore.getSegment(id)
-    if (seg) roadRenderer.refreshMarkings(seg)
+    if (!seg) continue
+    roadRenderer.refreshMarkings(seg)
+    ends.add(seg.startNodeId)
+    ends.add(seg.endNodeId)
+  }
+  for (const id of ends) {
+    const node = roadStore.nodes.get(id)
+    if (node) roadRenderer.updateJunctionDetails(node,roadStore.segments)
   }
 })
 const decalRenderer = useDecalRenderer(sceneRef, roadRenderer.segmentMeshes, roadRenderer.getSections)
@@ -326,7 +335,7 @@ const hint = computed(() => {
     case 'ROAD_EDIT': return '左键选择节点拖动调整'
     case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
     case 'TRAFFIC_LIGHT': return '点击交叉口添加或编辑信号灯'
-    case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，红线表示冲突，Esc 取消' : '点击或拖动蓝色进口锚点连接车道'
+    case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，重复连接可移除，红线表示冲突' : '点击或拖动蓝色进口锚点连接车道'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
     case 'TURN_RESTRICTION': return '点击交叉口节点设置转向限制'
     case 'MEASURE': return '依次点击起点和终点测量距离'
@@ -2330,15 +2339,6 @@ async function handleLaneConnector(event: MouseEvent, sessionId: HistorySessionI
   }
   if (selectedLaneAnchor.value.laneId === anchor.laneId) return
   const from = selectedLaneAnchor.value
-  const isDuplicate = Array.from(trafficRuleStore.laneConnectors.values()).some(
-    (c) => c.fromLaneId === from.laneId && c.toLaneId === anchor.laneId,
-  )
-  if (isDuplicate) {
-    editorStore.showNotification({ type: 'warning', message: '该车道连接已存在' })
-    selectedLaneAnchor.value = null
-    updateLaneAnchorMeshes()
-    return
-  }
   const connector: LaneConnector = {
     id: `lc_${genId()}`,
     fromLaneId: from.laneId,
@@ -2350,9 +2350,16 @@ async function handleLaneConnector(event: MouseEvent, sessionId: HistorySessionI
     editorStore.showNotification({ type: 'warning', message: '请选择同一路口方向明确的出口' })
     return
   }
-  await executeHistoryCommand(new SetLaneConnectorCommand(connector), sessionId)
+  const existing = Array.from(trafficRuleStore.laneConnectors.values()).find(
+    c => c.fromLaneId === connector.fromLaneId && c.toLaneId === connector.toLaneId,
+  )
+  await executeHistoryCommand(existing
+    ? new RemoveLaneConnectorCommand(existing.id)
+    : new SetLaneConnectorCommand(connector), sessionId)
   if (!isCurrentHistorySession(sessionId)) return
-  if (!trafficRuleStore.movements.allowed.has(connector.id)) {
+  if (existing) {
+    editorStore.showNotification({ type: 'success', message: '已取消车道连接' })
+  } else if (!trafficRuleStore.movements.allowed.has(connector.id)) {
     editorStore.showNotification({ type: 'warning', message: '连接与禁转或手动箭头冲突，请检查规则' })
   }
   selectedLaneAnchor.value = null

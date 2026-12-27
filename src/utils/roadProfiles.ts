@@ -29,6 +29,19 @@ export function mainRoadProfile(count: MainLaneCount): CrossSectionProfile {
   return profile
 }
 
+// 与立交样例的匝道一致，沿绘制方向单行，不附带人行道或中央分隔带。
+function rampProfile(count: 1 | 2): CrossSectionProfile {
+  const profile: CrossSectionProfile = {
+    id:'ramp-' + count + 'lane', name:count===1 ? '单车道匝道' : '双车道匝道',
+    lanes:Array.from({length:count},(_,i)=>({id:'l'+(i+1),width:3.5,type:'CAR',direction:'FORWARD'})),
+    median:{width:0,type:'NONE'},
+    sidewalk:{leftWidth:0,rightWidth:0,hasCurb:false},
+    totalWidth:0,
+  }
+  profile.totalWidth = sectionWidth(profile)
+  return profile
+}
+
 export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
   DEFAULT_PROFILE,
   {
@@ -45,6 +58,7 @@ export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
     totalWidth: 19.5,
   },
   mainRoadProfile(4), mainRoadProfile(6),
+  rampProfile(1), rampProfile(2),
 ]
 
 export function sectionWidth({ lanes, median, sidewalk }: CrossSectionProfile): number {

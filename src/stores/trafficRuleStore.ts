@@ -160,8 +160,15 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     emitRuleChanged('lane-restriction', laneId)
   }
 
-  function addLaneConnector(c: LaneConnector): void {
-    laneConnectors.value.set(c.id, c)
+  function addLaneConnector(c: LaneConnector, position = -1): void {
+    // 撤销删除时恢复原顺序，自动箭头、候选路线及序列化均按连接器顺序遍历。
+    if (position >= 0 && position < laneConnectors.value.size && !laneConnectors.value.has(c.id)) {
+      const entries = [...laneConnectors.value]
+      entries.splice(position,0,[c.id,c])
+      laneConnectors.value = new Map(entries)
+    } else {
+      laneConnectors.value.set(c.id, c)
+    }
     ruleVersion.value++
     emitRuleChanged('lane-connector', c.id)
   }

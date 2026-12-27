@@ -22,8 +22,8 @@ export const MARKING_WIDTH = 0.15
 /** 双黄线两条线之间的间隙（米） */
 const DOUBLE_LINE_GAP = 0.18
 /** 白虚线线段长度 / 间隔（米） */
-const DASH_LENGTH = 3
-const DASH_GAP = 6
+export const DASH_LENGTH = 3
+export const DASH_GAP = 6
 
 /**
  * 断面 → 标线布局：
@@ -103,7 +103,7 @@ export function buildMarkingGeometries(
   elevation: RoadPath['elevation'] | number = 0,
   lift = 0,
   clipped?: RoadSection[],
-  overrides?: ReadonlySet<number>,
+  overrides?: { has(index:number):boolean },
 ): { kind: MarkingKind; geometry: THREE.BufferGeometry }[] {
   if (centerLine.length < 2) return []
 

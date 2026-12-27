@@ -142,12 +142,20 @@ async function sections(page) {
   await page.keyboard.press('u')
   for (const [name,width,n] of [
     ['城市主干路（含公交车道）',19.5,4], ['完整街道（慢行友好）',15.1,4], ['默认双车道',10,2],
+    ['单车道匝道',3.5,1], ['双车道匝道',7,2],
     ['2+4潮汐断面',26,6], ['3+1公交专用断面',21.5,5], ['个人三车道',13.5,3],
   ]) {
     await profile(name).click()
     await click(0)
     await page.waitForFunction(width=>[...road.segments.values()][0].profile.totalWidth===width,width)
     assert.equal(await page.evaluate(()=>readScene().topologyData.lanes.length),n)
+    if (name.endsWith('匝道')) {
+      const scene = await page.evaluate(()=>readScene())
+      assert.ok(scene.topologyData.lanes.every(l=>l.direction==='FORWARD' && l.width===3.5))
+      await copy(page,name+'副本',scene)
+      await page.getByTitle('横断面模板').click()
+      await page.keyboard.press('u')
+    }
     console.log('Section',name,width,'m',n,'lanes')
   }
   await copy(page,'个人断面副本',await page.evaluate(()=>readScene()))
@@ -156,7 +164,7 @@ async function sections(page) {
   await page.locator('.category-select').selectOption('CUSTOM')
   assert.equal(await page.locator('.asset-card').count(),4)
   assert.equal(await page.locator('.asset-card').filter({hasText:'个人三车道'}).count(),0)
-  console.log('Six section brushes, saved custom section and reopened copy OK')
+  console.log('Eight section brushes, saved custom section and reopened copy OK')
 }
 
 await runProjectTest(async (page,base,sql) => {

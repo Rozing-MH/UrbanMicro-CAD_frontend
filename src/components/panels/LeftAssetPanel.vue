@@ -63,7 +63,7 @@
           </div>
           <div class="asset-info">
             <div class="asset-name">{{ profile.name }}</div>
-            <div class="asset-meta">{{ profile.totalWidth.toFixed(1) }} m · {{ profile.lanes.length }} 车道</div>
+            <div class="asset-meta">{{ profile.totalWidth.toFixed(1) }} m · {{ profile.lanes.length }} 车道<span v-if="profile.id.startsWith('ramp-')"> · 单向</span></div>
           </div>
         </li>
       </ul>

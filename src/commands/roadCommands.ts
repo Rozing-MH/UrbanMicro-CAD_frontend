@@ -501,6 +501,7 @@ export class SetLaneConnectorCommand implements ICommand {
 export class RemoveLaneConnectorCommand implements ICommand {
   readonly timestamp = Date.now()
   private beforeConnector: LaneConnector | null = null
+  private position = -1
 
   constructor(private connectorId: string) {}
 
@@ -508,14 +509,17 @@ export class RemoveLaneConnectorCommand implements ICommand {
     const rules = useTrafficRuleStore()
     const connector = rules.laneConnectors.get(this.connectorId)
     if (!connector) return
-    if (!this.beforeConnector) this.beforeConnector = cloneLaneConnector(connector)
+    if (!this.beforeConnector) {
+      this.beforeConnector = cloneLaneConnector(connector)
+      this.position = [...rules.laneConnectors.keys()].indexOf(this.connectorId)
+    }
     rules.removeLaneConnector(this.connectorId)
   }
 
   undo(): void {
     if (!this.beforeConnector) return
     const rules = useTrafficRuleStore()
-    rules.addLaneConnector(cloneLaneConnector(this.beforeConnector))
+    rules.addLaneConnector(cloneLaneConnector(this.beforeConnector), this.position)
   }
 
   getDescription(): string {

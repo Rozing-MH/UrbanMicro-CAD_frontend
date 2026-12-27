@@ -26,7 +26,21 @@ async function inspect(count) {
   for(const n of road.nodes.values()){
     const layout = junctionLayout(n,road.segments)
     if(!layout) continue
-    if(layout.transition) tapers++
+    const divider=junctions.find(o=>o.userData.nodeId===n.id)?.getObjectByName('lane-divider')
+    if(layout.transition) {
+      tapers++
+      const {entry,through}=layout.transition
+      const a=entry.section, b=through.section, length=Math.hypot(b.x-a.x,b.y-a.y)
+      const p=divider?.geometry.attributes.position
+      const offsets=new Set()
+      for(let k=0;k<(p?.count??0);k++){
+        const d=((p.getZ(k)-a.y)*(b.x-a.x)-(p.getX(k)-a.x)*(b.y-a.y))/length
+        offsets.add(Math.round((d-Math.sign(d))/3.5))
+        if(Math.abs(p.getY(k)-a.z-.035)>.001) throw Error('divider height '+n.id)
+      }
+      if(offsets.size!==count-2 || offsets.has(0)) throw Error('divider count '+n.id+' '+[...offsets])
+    }
+    if(n.id==='n1' && count>2 && !divider) throw Error('missing crossing guides')
     if(n.elevation<=0) continue
     elevated++
     const surface = junctions.find(o=>o.userData.nodeId===n.id)
@@ -185,6 +199,20 @@ await runProjectTest(async(page,base,sql)=>{
           await page.waitForTimeout(150)
           await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/u09/bridge.png',import.meta.url))})
           await page.getByLabel('街区背景').check()
+          await page.keyboard.press('l')
+          await page.evaluate(()=>new Promise(resolve=>{
+            const old=world.onAfterRender
+            world.onAfterRender=function(renderer,scene,camera){
+              world.onAfterRender=old
+              const {x,y}=road.nodes.get('n_re').position
+              camera.position.set(x+30,68,y+44)
+              camera.lookAt(x,6,y)
+              resolve()
+            }
+          }))
+          await page.waitForTimeout(150)
+          await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/u09/dividers.png',import.meta.url))})
+          await page.keyboard.press('v')
         }
         if(!expected){
           const trace=await page.evaluate(runFlow)

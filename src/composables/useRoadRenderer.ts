@@ -1,5 +1,5 @@
 import { useRoadFurniture } from './useRoadFurniture'
-import { guideLines, stopLine } from '@/utils/junctionMarkings'
+import { guideLines, junctionDividers, stopLine, type MarkingOverrides } from '@/utils/junctionMarkings'
 import { clippedSections, type JunctionLayout } from '@/services/junctionGeometry'
 import * as THREE from 'three'
 import { type Ref } from 'vue'
@@ -18,7 +18,7 @@ const JUNCTION_Y_OFFSET = 0.04
 
 export function useRoadRenderer(
   scene: Ref<THREE.Scene | null>,
-  overrides: (segmentId: string) => ReadonlySet<number> | undefined,
+  overrides: MarkingOverrides,
   hasCrosswalk: (nodeId: string, segmentId: string) => boolean,
 ) {
   const furniture = useRoadFurniture()
@@ -301,16 +301,21 @@ export function useRoadRenderer(
 
   function updateJunctionDetails(node: RoadNode, segments: Map<string,RoadSegment>) {
     const layout = layouts.get(node.id), surface = intersectionMeshes.get(node.id)
-    if (!layout || !surface) return
+    // 打断或撤销时规则可能先于新网格到达，旧切口不可再引用已删除的路段。
+    // 拓扑重建完成后 syncRendererWithStore 会统一刷新最新布局。
+    if (!layout || !surface || layout.arms.some(arm=>!segments.has(arm.id))) return
     clearJunctionDetails(surface)
-    const add = (name: string, geometry?: THREE.BufferGeometry) => {
+    const add = (name: string, geometry?: THREE.BufferGeometry, material = markingWhiteMaterial) => {
       if (!geometry) return
-      const mesh = new THREE.Mesh(geometry,markingWhiteMaterial)
+      const mesh = new THREE.Mesh(geometry,material)
       mesh.name = name
       mesh.renderOrder = 4
       surface.add(mesh)
     }
     add('corner-edge',furniture.addCorners(surface,layout,segments))
+    const lines = junctionDividers(layout,surface.geometry,segments,overrides)
+    add('lane-divider',lines.white)
+    add('lane-divider-yellow',lines.yellow,markingYellowMaterial)
     if (!layout.transition) add('guide',guideLines(node,layout,segments))
     if (node.controlMode !== 'TRAFFIC_LIGHT') return
     for (const arm of layout.arms) {

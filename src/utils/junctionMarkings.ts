@@ -1,5 +1,7 @@
 import * as THREE from 'three'
 import { stopEdges } from '@/services/crosswalks'
+import type { LaneMarkingType } from '@/types/traffic-rule'
+import { buildMarkingSpecs, DASH_GAP, DASH_LENGTH, MARKING_WIDTH } from './roadMarkings'
 import { laneLayout } from './roadProfiles'
 import type { JunctionLayout } from '@/services/junctionGeometry'
 import { cutAt, type RoadSection } from '@/services/roadElevation'
@@ -68,4 +70,97 @@ export function guideLines(node: RoadNode, layout: JunctionLayout, segments: Map
   }
   if (!positions.length) return
   return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions,3))
+}
+
+type Arm = JunctionLayout['arms'][number]
+export type MarkingOverrides = (segmentId:string) => ReadonlyMap<number,LaneMarkingType> | undefined
+
+// 两个切口统一到从 a 走向 b 的法向。只匹配实际重合的边界，不在车道增减处凭空添线。
+function boundaries(arm:Arm, entering:boolean, seg:RoadSegment, overrides:MarkingOverrides) {
+  const sign = arm.start === entering ? -1 : 1
+  const {medianWidth,medianCenter,start} = laneLayout(seg.profile)
+  const custom = overrides(seg.id)
+  return buildMarkingSpecs(seg.profile).map(({offset,kind,laneIndex})=>{
+    const inset = kind==='WHITE_SOLID' ? (offset===start ? 1 : -1) :
+      kind==='YELLOW_SOLID' && medianWidth ? Math.sign(offset-medianCenter) : 0
+    const style = laneIndex===undefined ? undefined : custom?.get(laneIndex)
+    const fallback:LaneMarkingType = kind==='WHITE_DASHED' ? 'DASHED_WHITE' :
+      kind==='YELLOW_SOLID' ? 'SOLID_YELLOW' : 'SOLID_WHITE'
+    return {kind,offset:sign*(offset+inset*MARKING_WIDTH/2),style:style ?? fallback}
+  })
+}
+
+// 普通路口的中心、切口与圆角可能不等高。按实际扇形三角面插值，避免坡口吞线。
+function fanHeight(surface:THREE.BufferGeometry) {
+  const pos = surface.getAttribute('position')
+  const x0 = pos.getX(0), y0 = pos.getZ(0), z0 = pos.getY(0)
+  return (x:number,y:number) => {
+    for (let i=1;i<pos.count;i++) {
+      const j = i===pos.count-1 ? 1 : i+1
+      const ax=pos.getX(i)-x0, ay=pos.getZ(i)-y0, bx=pos.getX(j)-x0, by=pos.getZ(j)-y0
+      const det=ax*by-ay*bx
+      if (Math.abs(det)<1e-9) continue
+      const u=((x-x0)*by-(y-y0)*bx)/det, v=(ax*(y-y0)-ay*(x-x0))/det
+      if (u>=-1e-5 && v>=-1e-5 && u+v<=1.00001) return z0+u*(pos.getY(i)-z0)+v*(pos.getY(j)-z0)
+    }
+  }
+}
+
+/** 分合流只连接主线。普通路口留短虚线引导，双臂顺接还原分向线和路缘线。 */
+export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeometry,
+  roads:Map<string,RoadSegment>, overrides:MarkingOverrides) {
+  const fork = layout.transition
+  const arms = fork ? [fork.entry,fork.through] : layout.arms
+  const crossing = arms.length>2
+  const height = fork ? () => fork.entry.section.z : fanHeight(surface)
+  const white:number[] = [], yellow:number[] = []
+  for (const [i,a] of arms.entries()) for (const b of arms.slice(i+1)) {
+    if (!fork && Math.cos(a.heading-b.heading) > (crossing ? -.94 : -.65)) continue
+    const from = boundaries(a,true,roads.get(a.id)!,overrides)
+    const to = boundaries(b,false,roads.get(b.id)!,overrides)
+    const p=a.section, q=b.section
+    const length=Math.hypot(p.x-q.x,p.y-q.y)
+    if (length<.3) continue
+    const sa=a.start ? -1 : 1, sb=b.start ? 1 : -1
+    for (const line of from) {
+      // 渐变区已有黄线、外缘与分岔线，横向路口保留原有中心导向线。
+      if ((fork || crossing) && line.kind!=='WHITE_DASHED') continue
+      if (line.kind==='WHITE_SOLID' && Math.abs(line.offset)+MARKING_WIDTH/2>=a.width-1e-5) continue
+      const other=to.find(r=>r.kind===line.kind && Math.abs(r.offset-line.offset)<.001)
+      if (!other) continue
+      const point=(s:number,d:number)=>{
+        const t=s/length, u=1-t
+        const x=p.x*u+q.x*t+d*(p.nx*sa*u+q.nx*sb*t)
+        const y=p.y*u+q.y*t+d*(p.ny*sa*u+q.ny*sb*t)
+        const z=height(x,y)
+        return z===undefined ? null : [x,z+.035,y]
+      }
+      const paint=(start:number,end:number,style:LaneMarkingType)=>{
+        if (style==='NONE') return
+        const out = !crossing && style.includes('YELLOW') ? yellow : white
+        const dash = crossing ? 1.2 : style.startsWith('DASHED') ? DASH_LENGTH : length
+        const period = crossing ? 2.4 : style.startsWith('DASHED') ? DASH_LENGTH + DASH_GAP : length
+        const step = fork ? length : 1
+        const offsets = !crossing && style.includes('DOUBLE') ? [-.16,.16] : [0]
+        for (let s=0;s<end;s+=period) {
+          const stop=Math.min(end,s+dash)
+          for (const extra of offsets) for (let k=Math.max(start,s);k<stop-1e-6;k+=step) {
+            const d=line.offset+extra, half=MARKING_WIDTH/2
+            const next=Math.min(stop,k+step)
+            const a=point(k,d+half), b=point(k,d-half), c=point(next,d+half), e=point(next,d-half)
+            if (a && b && c && e) out.push(...a,...c,...b,...b,...c,...e)
+          }
+        }
+      }
+      if (line.style===other.style) paint(0,length,line.style)
+      else {
+        paint(0,length/2,line.style)
+        paint(length/2,length,other.style)
+      }
+    }
+  }
+  const geometry=(values:number[])=>values.length
+    ? new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(values,3))
+    : undefined
+  return {white:geometry(white),yellow:geometry(yellow)}
 }
