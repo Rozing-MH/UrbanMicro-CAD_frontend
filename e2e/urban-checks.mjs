@@ -88,7 +88,10 @@ export async function checkUrban(t, openEditor) {
     assert.ok(buildings.count>=previousCounts[category]*1.8)
     assert.equal(buildings.transparent,true)
     assert.equal(buildings.depthWrite,false)
-    assert.ok(summary.surfaces.every(([,count,parts])=>count>=53 && parts.includes('corner-curb')))
+    const crests=summary.surfaces.filter(([id])=>/^s_semi_.._[ab]$/.test(id))
+    assert.equal(crests.length,category==='TURBINE'?8:0)
+    assert.ok(crests.every(([,count,parts])=>count===27 && parts.filter(p=>p==='parapet').length===2))
+    assert.ok(summary.surfaces.filter(s=>!crests.includes(s)).every(([,count,parts])=>count>=53 && parts.includes('corner-curb')))
     await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL(category+'.png',dir))})
     if(category==='CLOVERLEAF'){
       assert.ok(summary.surfaces.every(([,count,parts])=>count===328 && parts.includes('corner-edge')))

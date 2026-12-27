@@ -10,7 +10,8 @@ function cubic(a: Point2D, b: Point2D, c: Point2D, d: Point2D) {
 }
 
 // 每个分合流端保留节点和一对平行采样点。切口在两点之间，重开后仍可由几何恢复。
-function ramp(s: RoadSegment, a: Point2D, b: Point2D, offset: number, diamond: boolean) {
+function ramp(s: RoadSegment, a: Point2D, b: Point2D, offset: number, category: string) {
+  const diamond = category === 'DIAMOND'
   const loop = s.id.startsWith('s_loop_'), semi = s.id.startsWith('s_semi_')
   const reach = loop ? 19 : semi ? 24 : 26
   const sign = loop ? 1 : -1
@@ -28,10 +29,13 @@ function ramp(s: RoadSegment, a: Point2D, b: Point2D, offset: number, diamond: b
   } else if (diamond) {
     arc.push(...cubic(a,{x:75*x,y:a.y},{...end,x:end.x-x*38},end))
   } else if (semi) {
-    // 半定向左转错开相邻匝道跨越主线的位置，避免四条匝道在同一位置交叉。
+    // 两端平行段分别负责爬坡、降坡。中部曲线在恒定高程上跨主线与邻近匝道。
     const forward = x !== y
-    arc.push(...cubic(start,{...start,y:start.y-y*(forward?65:28)},
-      {...end,x:end.x-x*(forward?28:65)},end))
+    const u = {...start,y:y*84}, v = {...end,x:x*84}
+    arc.push(start,{...u,y:y*92},...cubic(u,{...u,y:y*(forward?16:54)},
+      {...v,x:x*(forward?54:16)},v),{...v,x:x*92},end)
+  } else if (category==='TURBINE') {
+    arc.push(...cubic(start,{...start,y:y*184},{...end,x:x*184},end))
   } else {
     // 直连道绕过环道外缘，关于象限角平分线对称，两段在中点共切。
     const mid = {x:x*84,y:y*84}
@@ -48,9 +52,45 @@ function ramp(s: RoadSegment, a: Point2D, b: Point2D, offset: number, diamond: b
   s.profile.lanes[0].direction = forward ? 'FORWARD' : 'BACKWARD'
 }
 
+// 采用工程已有的三段道路表达纵坡。渲染、车轮、交点判断和历史重开共用同一高程。
+function liftTurbine(data: TopologyData, rules: Pick<RuleData,'ruleSets'>) {
+  for (const deck of data.segments.filter(s=>s.id.startsWith('s_semi_'))) {
+    const line = deck.centerLine
+    const height = Math.sign(line[0].y)===Math.sign(line.at(-1)!.x) ? 12 : 18
+    // 两端各保留节点、前切线点、切口和后切线点，第五个点是坡顶。
+    const lead = 4
+    const first = line[lead], last = line.at(-lead-1)!
+    const enter = deck.id+'_a', leave = deck.id+'_b'
+    const up = structuredClone(deck), down = structuredClone(deck)
+    up.id += '_up'
+    down.id += '_down'
+    up.endNodeId = deck.startNodeId = enter
+    down.startNodeId = deck.endNodeId = leave
+    up.elevation.endZ = down.elevation.startZ = height
+    deck.elevation.startZ = deck.elevation.endZ = height
+    deck.centerLine = line.slice(lead,-lead)
+    // 保留分合流识别需要的平行切口及相邻采样点。
+    const approach = (points: Point2D[]) => {
+      const [a,b,c,d,e] = points
+      const at = (t:number) => ({x:d.x+(e.x-d.x)*t,y:d.y+(e.y-d.y)*t})
+      return [a,b,c,d,at(1/3),at(2/3),e]
+    }
+    up.centerLine = approach(line.slice(0,lead+1))
+    down.centerLine = approach(line.slice(-lead-1).reverse()).reverse()
+    data.segments.push(up,down)
+    for (const [id,position,arm] of [[enter,first,up],[leave,last,down]] as const) {
+      data.nodes.push({id,position,elevation:height,controlMode:'NONE',polygonVertices:[],
+        connectedSegmentIds:[arm.id,deck.id]})
+      rules.ruleSets.push({nodeId:id,nodeControlMode:'NONE',trafficLight:null,crosswalkEnabled:false,
+        turnRestrictions:[],laneArrows:[],laneConnectors:[],laneRestrictions:[]})
+    }
+  }
+}
+
 /** 仅重建 §7 未编辑的占位立交。内侧左转与外侧右转分站，保留原主线、匝道 ID。 */
 export function shapeInterchange(data: TopologyData, rules: Pick<RuleData,'ruleSets'>, category: string) {
   const diamond = category === 'DIAMOND', clover = category === 'CLOVERLEAF'
+  const turbine = category==='TURBINE'
   const ramps = data.segments.filter(s => s.profile.lanes.length === 1)
   if (ramps.length !== (clover ? 8 : 4) || ramps.some(s => s.controlPoint || s.centerLine.length !== 3 ||
     !/^s_(loop|ramp|semi|direct)_[ns][ew]$/.test(s.id))) return
@@ -67,11 +107,16 @@ export function shapeInterchange(data: TopologyData, rules: Pick<RuleData,'ruleS
   if (main.some(s=>s.controlPoint || s.centerLine.length !== 2) ||
     !main.some(s=>s.id===(diamond?'s_he_hw':'s_re_rw'))) return
   const offset = Math.max(...main.map(s=>s.profile.totalWidth))/2 + ramps[0].profile.totalWidth/2 + .8
+  if (turbine) {
+    for (const n of data.nodes) if (n.connectedSegmentIds.length===1) {
+      n.position = {x:Math.sign(n.position.x)*490,y:Math.sign(n.position.y)*490}
+    }
+  }
   for (const n of arms) {
     const point = (r: number) => ({x:Math.sign(n.position.x)*r,y:Math.sign(n.position.y)*r})
-    if (!diamond || n.position.x) n.position = point(diamond ? 175 : 192)
+    if (!diamond || n.position.x) n.position = point(diamond ? 175 : turbine ? 412 : 192)
     if (diamond) continue
-    const inside = {...n,id:n.id+'_inner',position:point(clover ? 25 : 102),polygonVertices:[]}
+    const inside = {...n,id:n.id+'_inner',position:point(clover ? 25 : 320),polygonVertices:[]}
     nodes.set(inside.id,inside)
     data.nodes.push(inside)
     rules.ruleSets.push({nodeId:inside.id,nodeControlMode:'YIELD',trafficLight:null,crosswalkEnabled:false,
@@ -99,8 +144,9 @@ export function shapeInterchange(data: TopologyData, rules: Pick<RuleData,'ruleS
     }
     const a = nodes.get(s.startNodeId)!.position, b = nodes.get(s.endNodeId)!.position
     if (s.profile.lanes.length >= 2) s.centerLine = [a,b]
-    else ramp(s,a,b,offset,diamond)
+    else ramp(s,a,b,offset,category)
   }
+  if (turbine) liftTurbine(data,rules)
   for (const n of arms.concat(data.nodes.filter(n=>n.id.endsWith('_inner')))) {
     n.connectedSegmentIds = data.segments.filter(s=>s.startNodeId===n.id || s.endNodeId===n.id).map(s=>s.id)
   }

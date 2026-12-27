@@ -92,7 +92,8 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
         if (from.segmentId === to.segmentId) continue
         const a = network.segments.get(from.segmentId)!, b = network.segments.get(to.segmentId)!
         // 只连接主线与主线、主线与匝道。禁止在同一口直接从匝道掉进另一条匝道。
-        if (a.profile.lanes.length === 1 && b.profile.lanes.length === 1) continue
+        if (a.profile.lanes.length === 1 && b.profile.lanes.length === 1 &&
+          network.nodes.get(set.nodeId)!.connectedSegmentIds.length !== 2) continue
         // 分流只从同向主线驶出，汇流只进同向主线。菱形地面信控口允许转向。
         const turn = turnAt(set.nodeId,a,b)
         if (!set.trafficLight && turn !== 'STRAIGHT') continue

@@ -49,6 +49,34 @@ async function inspect(count) {
   return {paths,tapers,elevated,piers}
 }
 
+// 按切口裁过的路段检查整幅投影。半米一站，半幅外再计两道护栏和半站的采样余量。
+async function turbineClearance() {
+  const {junctionLayout,clippedSections}=await import('/src/services/junctionGeometry.ts')
+  const {cutAt}=await import('/src/services/roadElevation.ts')
+  const {distance,projectArcOnPolyline}=await import('/src/services/polylineGeometry.ts')
+  const cuts=new Map([...road.nodes.values()].map(n=>[n.id,junctionLayout(n,road.segments)]).filter(([,l])=>l))
+  const spans=[...road.segments.values()].map(s=>{
+    const rows=clippedSections(s,cuts)
+    return {id:s.id,rows,width:s.profile.totalWidth/2,length:rows.at(-1).arc}
+  })
+  let min=Infinity, pairs=0
+  for (const [i,a] of spans.entries()) for (const b of spans.slice(i+1)) {
+    if(![a,b].some(s=>s.id.startsWith('s_semi_'))) continue
+    let crosses=false
+    for(let m=0;m<=Math.ceil(a.length*2);m++){
+      const p=cutAt(a.rows,Math.min(a.length,m/2))
+      const q=cutAt(b.rows,projectArcOnPolyline(p,b.rows))
+      if(distance(p,q)>a.width+b.width+.73) continue
+      const gap=Math.abs(p.z-q.z)
+      if(gap<5.99) throw Error('clearance '+a.id+' '+b.id+' '+gap)
+      min=Math.min(min,gap)
+      crosses=true
+    }
+    if(crosses) pairs++
+  }
+  return {min,pairs}
+}
+
 async function runFlow() {
   const {getSimulationWorker} = await import('/src/workers/index.ts')
   const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s} =
@@ -97,6 +125,12 @@ await runProjectTest(async(page,base,sql)=>{
       await page.waitForFunction(()=>road.segments!==window.oldSegments && projectStore.isDirty && road.segments.size && [...road.segments.values()].every(s=>s.meshData))
       const result=await page.evaluate(inspect,n)
       console.log(name,n,result)
+      if(name==='涡轮立交'){
+        const clearance=await page.evaluate(turbineClearance)
+        console.log('U13',n,clearance)
+        assert.equal(clearance.min,6)
+        assert.equal(clearance.pairs,12)
+      }
       assert.equal(result.paths,12)
       assert.equal(result.tapers,expected)
       if(expected) assert.ok(result.elevated && result.piers.every(x=>x>0))
@@ -121,6 +155,21 @@ await runProjectTest(async(page,base,sql)=>{
       await page.waitForFunction(()=>sim.odMatrix.pairs.some(p=>p.volumePerHour===900))
       if(n===6){
         await page.screenshot({path:fileURLToPath(new URL('./.cache/u09/'+name+'.png',import.meta.url))})
+        if(name==='涡轮立交'){
+          await page.getByLabel('街区背景').uncheck()
+          await page.evaluate(()=>new Promise(resolve=>{
+            const old=world.onAfterRender
+            world.onAfterRender=function(renderer,scene,camera){
+              world.onAfterRender=old
+              camera.position.set(81,55,93)
+              camera.lookAt(0,7,0)
+              resolve()
+            }
+          }))
+          await page.waitForTimeout(150)
+          await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/u09/turbine.png',import.meta.url))})
+          await page.getByLabel('街区背景').check()
+        }
         if(name==='苜蓿叶立交'){
           await page.getByLabel('街区背景').uncheck()
           await page.evaluate(()=>new Promise(resolve=>{
