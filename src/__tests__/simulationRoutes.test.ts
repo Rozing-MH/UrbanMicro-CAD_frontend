@@ -1,3 +1,4 @@
+import { changeFlows, distribute, flowDirections, initialFlows } from '@/services/directionalFlow'
 import { buildRoutes } from '@/services/simulationRoutes'
 import type { TopologyData } from '@/types/road-network'
 import type { RuleData, TrafficRuleSetData } from '@/types/traffic-rule'
@@ -40,6 +41,36 @@ function network() {
   }
   return { node, road, connect, compile, topology, rules }
 }
+
+describe('U11 方向车流', () => {
+  it('仅列出可达出口，遵守单行和禁转', () => {
+    const {node,road,connect,topology,rules}=network()
+    node('n',0,-90)
+    const center=node('c',0)
+    node('w',-90)
+    node('e',90)
+    road('in','n','c')
+    road('out','c','w')
+    road('blocked','c','e')
+    connect(center,'in','out')
+    connect(center,'in','blocked')
+    center.turnRestrictions.push({nodeId:'c',fromSegmentId:'in',toSegmentId:'blocked',restriction:'NO_LEFT'})
+    const {entries,labels}=flowDirections(topology,rules,DEFAULT_VEHICLE_MIX)
+    expect(labels.get('n')).toBe('北')
+    expect(entries).toEqual([{id:'n',exits:['w']}])
+  })
+
+  it('按比例分配保留总数，归零仍是显式 OD，修改不影响手工记录', () => {
+    expect(distribute(501,[1,2])).toEqual([167,334])
+    expect(distribute(100,[0,0,0])).toEqual([33,34,33])
+    const rows = initialFlows([{id:'n',exits:['e','s','w']}],0)
+    expect(rows).toHaveLength(3)
+    const manual={fromNodeId:'n',toNodeId:'internal',volumePerHour:36}
+    const updated=changeFlows([...rows,manual],'n',new Map([['w',210]]))
+    expect(updated.map(p=>p.volumePerHour)).toEqual([0,0,36,210])
+    expect(updated).toContainEqual(manual)
+  })
+})
 
 describe('S01 directed departure planning', () => {
   it('U01 defaults to a network entrance and backtracks out of a cycle without changing explicit OD', () => {

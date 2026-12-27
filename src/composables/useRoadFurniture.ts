@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { RoadSegment } from '@/types/road-network'
 import type { RoadSection } from '@/services/roadElevation'
-import { DECK_DEPTH, pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
+import { DECK_DEPTH, hasDeck, pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
 import { transitionWalks } from '@/utils/transitionWalks'
 import { junctionWalks } from '@/utils/junctionWalks'
 import type { JunctionLayout } from '@/services/junctionGeometry'
@@ -84,7 +84,7 @@ export function useRoadFurniture() {
       const arc = Math.hypot(b.x-a.x,b.y-a.y)
       const axis = {nx:(a.y-b.y)/arc,ny:(b.x-a.x)/arc}
       for (const band of sectionBands(main)) {
-        if (!band.name.startsWith('median:') && band.name !== 'deck') continue
+        if (!band.name.startsWith('median:')) continue
         const geo = sweepBand([{...a,...axis,arc:0},{...b,...axis,arc}],band)
         const mesh = new THREE.Mesh(geo,material(band.color))
         mesh.name = band.name
@@ -92,7 +92,7 @@ export function useRoadFurniture() {
       }
     }
     const taper = fork && transitionWalks(fork,roads.get(fork.through.id)!.profile.median.width)
-    const {walks,curbs,edges} = taper ?? junctionWalks(layout,surface.geometry,roads)
+    const {walks,curbs,edges,corners} = taper ?? junctionWalks(layout,surface.geometry,roads)
     function add(name: string, points: number[], color: number) {
       if (!points.length) return
       const geo = new THREE.BufferGeometry()
@@ -101,6 +101,46 @@ export function useRoadFurniture() {
       const mesh = new THREE.Mesh(geo,material(color))
       mesh.name = name
       surface.add(mesh)
+    }
+    // 路口底面复用路面三角形，侧梁与护栏只跟随相邻道路之间的外轮廓。
+    const elevated = layout.arms.map(arm => hasDeck(roads.get(arm.id)!.elevation))
+    if (elevated.some(Boolean)) {
+      const underside: number[] = [], fascia: number[] = []
+      const position = surface.geometry.getAttribute('position')
+      const index = surface.geometry.index
+      if (index) for (let i=index.count-1; i>=0; i--) {
+        const k = index.getX(i)
+        underside.push(position.getX(k),position.getY(k)-DECK_DEPTH,position.getZ(k))
+      }
+      for (const [i,edge] of corners.entries()) {
+        const next = (i+1)%corners.length
+        if (!elevated[i] && !elevated[next]) continue
+        const sections = edge.map((p,k) => {
+          const a = edge[Math.max(0,k-1)], b = edge[Math.min(edge.length-1,k+1)]
+          const span = Math.hypot(b.x-a.x,b.z-a.z) || 1
+          let nx = (a.z-b.z)/span, ny = (b.x-a.x)/span
+          // 端点直接复用道路法向，避免弯道、斜切口处留下半个护栏宽的缝。
+          if (k === 0 || k === edge.length-1) {
+            const arm = layout.arms[k === 0 ? i : next]
+            const sign = arm.start === (k === 0) ? -1 : 1
+            nx = arm.section.nx*sign
+            ny = arm.section.ny*sign
+          }
+          if (k) {
+            const u = [a.x,a.y,a.z], v = [p.x,p.y,p.z]
+            const low = [a.x,a.y-DECK_DEPTH,a.z], end = [p.x,p.y-DECK_DEPTH,p.z]
+            fascia.push(...u,...v,...low,...low,...v,...end)
+          }
+          return {x:p.x,y:p.z,z:p.y,nx,ny,arc:k}
+        })
+        const rail = new THREE.Mesh(sweepBand(sections,{
+          name:'parapet', color:0xd5d8dc, lo:-.24, hi:0, base:0, top:.85,
+        }),material(0xd5d8dc))
+        rail.name = 'parapet'
+        surface.add(rail)
+      }
+      add('deck',underside,0x8e939b)
+      add('fascia',fascia,0x8e939b)
     }
     if (taper) add('median-lines',taper.yellow,0xe0bb3a)
     add('corner-sidewalk',walks,0xb2b4b4)

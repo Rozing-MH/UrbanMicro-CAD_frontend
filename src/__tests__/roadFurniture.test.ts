@@ -3,7 +3,8 @@ import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { useRoadFurniture } from '@/composables/useRoadFurniture'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { roadSections } from '@/services/roadElevation'
-import type { RoadSegment } from '@/types/road-network'
+import { junctionLayout, junctionSurface } from '@/services/junctionGeometry'
+import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
 import { stopLine } from '@/utils/junctionMarkings'
@@ -63,6 +64,52 @@ describe('G04 道路断面与构件', () => {
       expect(normal.getY(j)).toBeGreaterThan(.9)
     }
     geometry.dispose()
+  })
+
+  it('U09 两段桥相接时，护栏沿两侧连接两道切口，路面中心保持畅通', () => {
+    const a = sample(), b = sample()
+    a.elevation.startZ = a.elevation.endZ = b.elevation.startZ = b.elevation.endZ = 6
+    b.id = 'next'
+    b.startNodeId = 'b'
+    b.endNodeId = 'c'
+    b.centerLine = [{x:90,y:0},{x:180,y:0}]
+    const roads = new Map([[a.id,a],[b.id,b]])
+    const n: RoadNode = {id:'b',position:{x:90,y:0},elevation:6,controlMode:'NONE',
+      connectedSegmentIds:[a.id,b.id],polygonVertices:[]}
+    const layout = junctionLayout(n,roads)!
+    n.polygonVertices = layout.vertices
+    const mesh = junctionSurface(n,layout)!
+    const surface = new THREE.Mesh(new THREE.BufferGeometry())
+    surface.geometry.setAttribute('position',new THREE.BufferAttribute(mesh.positions,3))
+    surface.geometry.setIndex(new THREE.BufferAttribute(mesh.indices,1))
+    const furniture = useRoadFurniture()
+    furniture.addCorners(surface,layout,roads)
+    const rails = surface.children.filter(o=>o.name==='parapet') as THREE.Mesh[]
+    expect(rails).toHaveLength(2)
+    for (const rail of rails) {
+      const pos = rail.geometry.getAttribute('position')
+      const side = Math.sign(pos.getZ(0))
+      for (let i=0;i<pos.count;i++) expect(pos.getZ(i)*side).toBeGreaterThanOrEqual(a.profile.totalWidth/2-.001)
+      expect(Math.min(pos.getX(0),pos.getX(6))).toBeLessThan(90)
+      expect(Math.max(pos.getX(0),pos.getX(6))).toBeGreaterThan(90)
+    }
+    furniture.dispose()
+  })
+
+  it('U10 例外模式的悬空匝道也有梁、两侧护栏和离地桥墩', () => {
+    const ramp = sample()
+    ramp.elevation = {startZ:0,endZ:6,mode:'ANARCHY'}
+    const bands = () => sectionBands(ramp).map(b=>b.name)
+    expect(bands()).toContain('deck')
+    expect(bands().filter(b=>b==='parapet')).toHaveLength(2)
+    const piers = () => pierStations(ramp,roadSections(ramp.centerLine,ramp.elevation),new Map(),30)
+    expect(piers().map(p=>p.x)).toEqual([45,75])
+    ramp.elevation.endZ = 0
+    expect(bands()).not.toContain('parapet')
+    expect(piers()).toEqual([])
+    ramp.elevation = {startZ:-4,endZ:0,mode:'TUNNEL'}
+    expect(bands()).not.toContain('deck')
+    expect(bands()).toContain('lining')
   })
 
   it('桥墩避开地面道路，短段和低净空不放置', () => {

@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { runProjectTest } from './project-browser.mjs'
+import { init, ddl } from '../../Backend/scripts/schema.mjs'
+
+async function inspect(count) {
+  const { buildRoutes } = await import('/src/services/simulationRoutes.ts')
+  const { junctionLayout } = await import('/src/services/junctionGeometry.ts')
+  const { topology, rules:input } = rules.simulationInput(sim.odMatrix,sim.vehicleMix)
+  const graph = buildRoutes(topology,input)
+  const { validateRules,createValidationContext } = await import('/src/services/ruleValidation.ts')
+  const {issues}=validateRules(createValidationContext())
+  if(issues.length) throw Error('template rules: '+JSON.stringify(issues.slice(0,3)))
+  const junctions = world.children.filter(o=>o.userData.isIntersection)
+  let tapers=0, paths=0, elevated=0
+  const piers=[]
+  for(const s of road.segments.values()) {
+    if(s.profile.lanes.length!==1) {
+      if(s.profile.lanes.length!==count) throw Error('wrong width '+s.id)
+      continue
+    }
+    const parts = world.getObjectByName('section:'+s.id).children.map(o=>o.name)
+    if(parts.filter(p=>p==='parapet').length!==2 || !parts.includes('deck')) throw Error('missing ramp edges '+s.id)
+    piers.push(parts.filter(p=>p==='pier').length)
+  }
+  for(const n of road.nodes.values()){
+    const layout = junctionLayout(n,road.segments)
+    if(!layout) continue
+    if(layout.transition) tapers++
+    if(n.elevation<=0) continue
+    elevated++
+    const surface = junctions.find(o=>o.userData.nodeId===n.id)
+    const rails = surface.children.filter(c=>c.name==='parapet')
+    if(rails.length!==layout.arms.length) throw Error('missing rails '+n.id)
+    for(const [i,rail] of rails.entries()){
+      const p=rail.geometry.attributes.position
+      for(const [j,k] of [[3*i+1,1],[(3*i+3)%layout.vertices.length,6]]){
+        const v=layout.vertices[j]
+        if(Math.hypot(v.x-p.getX(k),v.y-p.getZ(k))>.001) throw Error('rail gap '+n.id)
+      }
+    }
+  }
+  for(const from of graph.defaultStarts.keys()) for(const to of graph.defaultStarts.keys()){
+    if(from===to) continue
+    const path=graph.plan(from,to,'CAR',()=>true,()=>0)
+    if(typeof path==='string') throw Error(from+' to '+to+': '+path)
+    paths++
+  }
+  return {paths,tapers,elevated,piers}
+}
+
+async function runFlow() {
+  const {getSimulationWorker} = await import('/src/workers/index.ts')
+  const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s} =
+    await import('/src/types/simulation.ts')
+  const worker=getSimulationWorker()
+  const od=JSON.parse(JSON.stringify(sim.odMatrix))
+  const mix={ratios:[{type:'CAR',ratio:1}]}
+  const {topology,rules:input}=JSON.parse(JSON.stringify(rules.simulationInput(od,mix)))
+  await worker.init(topology,input,od,DEFAULT_IDM,DEFAULT_MOBIL,mix,new ArrayBuffer(MAX_VEHICLES*stride*4),1972)
+  await worker.start()
+  const seen=new Set()
+  let completed=0
+  for(let i=0;i<750;i++){
+    const f=await worker.tick(.1)
+    for(let j=0;j<f.vehicleCount;j++) seen.add(topology.lanes[f.vehicleData[j*stride+s.laneIndex]].segmentId)
+    completed=f.stats.completedVehicles
+  }
+  await worker.reset()
+  return {seen:[...seen],completed}
+}
+
+await runProjectTest(async(page,base,sql)=>{
+  sql(init.slice(ddl.length))
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  page.setDefaultTimeout(10000)
+  await page.goto(base+'login')
+  await page.locator('.tab').last().click()
+  await page.locator('input[type=text]').fill('manual_flow')
+  await page.locator('input[type=email]').fill('flow@example.invalid')
+  await page.locator('input[type=password]').fill(crypto.randomUUID())
+  await page.locator('.submit-btn').click()
+  await page.getByText('+ 新建项目').click()
+  await page.getByPlaceholder('例：东城区改造方案').fill('U09-U12')
+  await page.locator('.confirm-btn').click()
+  await page.waitForFunction(()=>window.point && projectStore.currentProject)
+  for(const n of [2,4,6]){
+    await page.getByTitle('横断面模板').click()
+    await page.getByText(n===2 ? '默认双车道' : '双向'+n+'车道 · 普通干道').click()
+    for(const [name,expected] of [['苜蓿叶立交',8],['菱形立交',2],['涡轮立交',8],['标准十字路口',0]]) {
+      await page.evaluate(()=>{ window.oldSegments=road.segments })
+      await page.getByTitle('项目资源').click()
+      await page.getByLabel('样例主线车道数').selectOption(String(n))
+      page.once('dialog',d=>d.accept())
+      await page.locator('.asset-load-btn').filter({hasText:name}).click()
+      await page.waitForFunction(()=>road.segments!==window.oldSegments && projectStore.isDirty && road.segments.size && [...road.segments.values()].every(s=>s.meshData))
+      const result=await page.evaluate(inspect,n)
+      console.log(name,n,result)
+      assert.equal(result.paths,12)
+      assert.equal(result.tapers,expected)
+      if(expected) assert.ok(result.elevated && result.piers.every(x=>x>0))
+      await page.getByTitle('仿真参数').click()
+      assert.equal(await page.locator('.flow nav button').count(),4)
+      const entrance=page.getByLabel('入口合计')
+      await entrance.fill('600')
+      await entrance.blur()
+      await page.waitForFunction(()=>sim.odMatrix.pairs.filter(p=>p.volumePerHour===200).length===3)
+      page.once('dialog',d=>d.accept())
+      await page.getByText('全部归零',{exact:true}).click()
+      await page.getByRole('button',{name:'北口',exact:true}).click()
+      const volume=page.getByLabel('到南口')
+      assert.equal(await volume.inputValue(),'0')
+      if(n===6 && !expected) assert.deepEqual(await page.evaluate(runFlow),{seen:[],completed:0})
+      await volume.fill('900')
+      await volume.blur()
+      await page.locator('.flow header').click()
+      await page.keyboard.press('Control+z')
+      await page.waitForFunction(()=>sim.odMatrix.pairs.every(p=>p.volumePerHour===0))
+      await page.keyboard.press('Control+y')
+      await page.waitForFunction(()=>sim.odMatrix.pairs.some(p=>p.volumePerHour===900))
+      if(n===6){
+        await page.screenshot({path:fileURLToPath(new URL('./.cache/u09/'+name+'.png',import.meta.url))})
+        if(name==='苜蓿叶立交'){
+          await page.getByLabel('街区背景').uncheck()
+          await page.evaluate(()=>new Promise(resolve=>{
+            const old=world.onAfterRender
+            world.onAfterRender=function(renderer,scene,camera){
+              world.onAfterRender=old
+              const {x,y}=road.nodes.get('n_re').position
+              camera.position.set(x-66,17,y+42)
+              camera.lookAt(x-8,5,y)
+              resolve()
+            }
+          }))
+          await page.waitForTimeout(150)
+          await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/u09/bridge.png',import.meta.url))})
+          await page.getByLabel('街区背景').check()
+        }
+        if(!expected){
+          const trace=await page.evaluate(runFlow)
+          console.log('north to south',trace)
+          assert.ok(trace.completed>0)
+          const axis=await page.evaluate(()=>[...road.segments.values()]
+            .filter(s=>/^n_ext_[ns]$/.test(s.endNodeId)).map(s=>s.id))
+          assert.deepEqual(trace.seen.sort(),axis.sort())
+        }
+      }
+      const before=await page.evaluate(()=>readScene())
+      await page.evaluate(async()=>{await projectStore.saveProject();await projectStore.loadProject(projectStore.currentProject.id)})
+      await page.waitForFunction(()=>!projectStore.isDirty && [...road.segments.values()].every(s=>s.meshData))
+      const after=await page.evaluate(()=>readScene())
+      assert.deepEqual(after.topologyData,before.topologyData)
+      assert.deepEqual(after.ruleData,before.ruleData)
+      page.once('dialog',d=>d.accept())
+      await page.getByText('恢复随机',{exact:true}).click()
+      await page.waitForFunction(()=>sim.odMatrix.pairs.length===0)
+      assert.deepEqual(errors,[])
+    }
+  }
+  console.log('U09-U12 OK')
+})

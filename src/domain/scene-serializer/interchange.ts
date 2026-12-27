@@ -63,7 +63,7 @@ export function shapeInterchange(data: TopologyData, rules: Pick<RuleData,'ruleS
   })) return
   const arms = data.nodes.filter(n => n.connectedSegmentIds.length > 1)
   if (arms.length !== 4 || arms.some(n => n.tangentHandles?.length)) return
-  const main = data.segments.filter(s => s.profile.lanes.length === 2)
+  const main = data.segments.filter(s => s.profile.lanes.length >= 2)
   if (main.some(s=>s.controlPoint || s.centerLine.length !== 2) ||
     !main.some(s=>s.id===(diamond?'s_he_hw':'s_re_rw'))) return
   const offset = Math.max(...main.map(s=>s.profile.totalWidth))/2 + ramps[0].profile.totalWidth/2 + .8
@@ -98,7 +98,7 @@ export function shapeInterchange(data: TopologyData, rules: Pick<RuleData,'ruleS
       s.endNodeId += '_inner'
     }
     const a = nodes.get(s.startNodeId)!.position, b = nodes.get(s.endNodeId)!.position
-    if (s.profile.lanes.length === 2) s.centerLine = [a,b]
+    if (s.profile.lanes.length >= 2) s.centerLine = [a,b]
     else ramp(s,a,b,offset,diamond)
   }
   for (const n of arms.concat(data.nodes.filter(n=>n.id.endsWith('_inner')))) {

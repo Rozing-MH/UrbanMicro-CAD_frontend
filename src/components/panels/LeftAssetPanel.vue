@@ -70,6 +70,13 @@
     </div>
 
     <div v-else-if="activeTab === 'assets'" class="panel-content">
+      <label class="lane-count">
+        双向主线
+        <select v-model="mainLanes" class="lane-select" aria-label="样例主线车道数">
+          <option v-for="n in [2,4,6]" :key="n" :value="n">{{ n }} 车道（各 {{ n/2 }}）</option>
+        </select>
+      </label>
+      <p class="lane-hint">适用于标准十字和三种立交，匝道保持单车道。</p>
       <!-- Category filter -->
       <div v-if="assetCategories.length > 1" class="category-filter">
         <select v-model="selectedCategory" class="category-select" aria-label="样例分类">
@@ -87,11 +94,12 @@
       </div>
       <ul v-else class="asset-grid">
         <li v-for="a in filteredAssets" :key="a.id" class="asset-card">
-          <button class="asset-load-btn" :title="'加载到当前工程 · ' + a.name" @click="onLoadAsset(a.id, a.name)">
+          <button class="asset-load-btn" :title="'加载到当前工程 · ' + a.name" @click="onLoadAsset(a.id, a.name, sampleLanes(a))">
             <span class="asset-card-info">
               <span class="asset-card-name">{{ a.name }}</span>
               <span v-if="a.name !== categoryName(a.category)" class="asset-card-meta">{{ categoryName(a.category) }}</span>
             </span>
+            <span v-if="sampleLanes(a)>2" class="lane-badge">{{ sampleLanes(a) }} 车道</span>
             <LoaderIcon v-if="pendingAsset === a.id" :size="16" class="spin" />
             <PlusIcon v-else :size="16" />
           </button>
@@ -111,23 +119,26 @@
     </div>
 
     <div v-else-if="activeTab === 'simulation'" class="panel-content">
-      <div class="section-title"><MapPinIcon :size="13" /> OD 矩阵</div>
-      <div v-if="sim.odMatrix.pairs.length === 0" class="placeholder small">
-        <MapPinIcon :size="16" />
-        <span>未配置 OD，按每个路网入口 {{ DEFAULT_FLOW_PER_HOUR }} 辆/小时随机发车</span>
-      </div>
-      <div v-for="(pair, index) in sim.odMatrix.pairs" :key="index" class="od-row">
-        <input :value="pair.fromNodeId" placeholder="起点节点" @change="onODChange(index, 'fromNodeId', $event)" />
-        <input :value="pair.toNodeId" placeholder="终点节点" @change="onODChange(index, 'toNodeId', $event)" />
-        <input :value="pair.volumePerHour" type="number" min="0" step="10" placeholder="流量/时" @change="onODChange(index, 'volumePerHour', $event)" />
-        <button class="od-remove-btn" title="删除" @click="onRemoveODPair(index)">
-          <Trash2Icon :size="12" />
+      <DirectionalFlow @configured="showMatrix = false" />
+      <details class="od-details" :open="showMatrix" @toggle="showMatrix = ($event.target as HTMLDetailsElement).open">
+        <summary>手动 OD 矩阵 · {{ sim.odMatrix.pairs.length }} 组</summary>
+        <div v-if="sim.odMatrix.pairs.length === 0" class="placeholder small">
+          <MapPinIcon :size="16" />
+          <span>未配置 OD，按每个路网入口 {{ DEFAULT_FLOW_PER_HOUR }} 辆/小时随机发车</span>
+        </div>
+        <div v-for="(pair, index) in sim.odMatrix.pairs" :key="index" class="od-row">
+          <input :value="pair.fromNodeId" placeholder="起点节点" @change="onODChange(index, 'fromNodeId', $event)" />
+          <input :value="pair.toNodeId" placeholder="终点节点" @change="onODChange(index, 'toNodeId', $event)" />
+          <input :value="pair.volumePerHour" type="number" min="0" step="10" placeholder="流量/时" @change="onODChange(index, 'volumePerHour', $event)" />
+          <button class="od-remove-btn" title="删除" @click="onRemoveODPair(index)">
+            <Trash2Icon :size="12" />
+          </button>
+        </div>
+        <button class="wide-btn" @click="onAddODPair()">
+          <PlusIcon :size="14" /> 添加 OD
         </button>
-      </div>
-      <button class="wide-btn" @click="onAddODPair()">
-        <PlusIcon :size="14" /> 添加 OD
-      </button>
 
+      </details>
       <div class="section-title"><SettingsIcon :size="13" /> IDM / MOBIL</div>
       <label class="param-row">
         <span>期望速度 (m/s)</span>
@@ -192,8 +203,9 @@ import { useCrossSectionEditorStore } from '@/stores/crossSectionEditorStore'
 import { templateApi } from '@/api/templateApi'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { useProjectStore } from '@/stores/projectStore'
-import { BUILT_IN_PROFILES, registerCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
+import { type MainLaneCount, BUILT_IN_PROFILES, registerCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
 import type { CrossSectionProfile, LaneDef } from '@/types/road-network'
+import DirectionalFlow from './DirectionalFlow.vue'
 import CrossSectionEditor from './CrossSectionEditor.vue'
 import type { IDMParams, MOBILParams, ODPair } from '@/types/simulation'
 import { historyStack } from '@/commands/HistoryStack'
@@ -213,6 +225,7 @@ const tabs: TabDef[] = [
   { id: 'simulation', icon: GaugeIcon,  label: '仿真',   title: '仿真参数' },
 ]
 const activeTab = ref<TabId>('sections')
+const showMatrix = ref(sim.odMatrix.pairs.length < 6)
 watch(activeTab, () => {
   csEditor.stopPreview()
   search.value = ''
@@ -224,6 +237,11 @@ const loading = ref(false)
 const assets = ref<Array<{ id: string; name: string; category: string; thumbnail: string }>>([])
 const loadingAssets = ref(false)
 const assetCategories = ref<string[]>([])
+const mainLanes = ref<MainLaneCount>(2)
+function sampleLanes(asset: {name:string; category:string}): MainLaneCount {
+  const standard = asset.category==='BASIC_INTERSECTION' && asset.name==='标准十字路口'
+  return standard || ['CLOVERLEAF','DIAMOND','TURBINE'].includes(asset.category) ? mainLanes.value : 2
+}
 const selectedCategory = ref('')
 const pendingAsset = ref('')
 let assetRequest = 0
@@ -300,14 +318,15 @@ function onDragStart(ev: DragEvent, id: string): void {
 
 const projectStore = useProjectStore()
 
-async function onLoadAsset(templateId: string, templateName: string): Promise<void> {
+async function onLoadAsset(templateId: string, templateName: string, count: MainLaneCount): Promise<void> {
+  if (count>2) templateName += ' · 双向' + count + '车道'
   if (pendingAsset.value === templateId) return
   const confirmed = window.confirm(`加载模板「${templateName}」将替换当前场景，未保存的修改将丢失。是否继续？`)
   if (!confirmed) return
   const request = ++assetRequest
   pendingAsset.value = templateId
   try {
-    if (!await projectStore.loadFromTemplate(templateId)) return
+    if (!await projectStore.loadFromTemplate(templateId,count)) return
     editor.showNotification({ type: 'success', message: `已加载模板「${templateName}」` })
   } catch (err) {
     if (request === assetRequest) {
@@ -410,6 +429,9 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.lane-count { display:grid; grid-template-columns:auto 1fr; gap:10px; align-items:center; font-size:12px; }
+.lane-hint { color:#a3b1c5; font-size:11px; line-height:1.5; margin:6px 0 10px; }
+.lane-badge { font-size:11px; color:#9dceff; white-space:nowrap; }
 .left-panel {
   width: 280px;
   background: #1f232b;
@@ -450,7 +472,8 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; gap: 5px;
   margin: 10px 0 6px; color: #6cb6ff; font-size: 12px; font-weight: 600;
 }
-.od-row { display: grid; grid-template-columns: 1fr 1fr 70px 24px; gap: 4px; margin-bottom: 5px; }
+.od-details summary { cursor:pointer; color:#9dceff; font-size:12px; padding:8px 0; }
+.od-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) 68px 24px; gap: 4px; margin-bottom: 5px; }
 .od-row input,
 .param-row input {
   min-width: 0;
@@ -495,8 +518,8 @@ onBeforeUnmount(() => {
 .asset-card-name { display: block; color: #e2e8f0; font-size: 13px; overflow-wrap: anywhere; }
 .asset-card-meta { display: block; font-size: 11px; color: #a8b4c9; margin-top: 3px; }
 .category-filter { margin-bottom: 8px; }
-.category-select { width: 100%; background: #262b35; color: #c8cdd5; border: 1px solid #3d4455; border-radius: 4px; padding: 5px 8px; font-size: 12px; outline: none; }
-.category-select:focus { border-color: #6cb6ff; }
+.lane-select, .category-select { width: 100%; background: #262b35; color: #c8cdd5; border: 1px solid #3d4455; border-radius: 4px; padding: 5px 8px; font-size: 12px; outline: none; }
+.lane-select:focus, .category-select:focus { border-color: #6cb6ff; }
 .layer-list { list-style: none; padding: 0; margin: 0; }
 .layer-row { padding: 6px 4px; font-size: 13px; }
 .layer-row label { display: flex; align-items: center; gap: 8px; cursor: pointer; }

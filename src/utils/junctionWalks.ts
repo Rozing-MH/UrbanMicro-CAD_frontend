@@ -21,6 +21,7 @@ function cornerEnd(arm: Arm, positive: boolean, roads: Map<string,RoadSegment>) 
 export function junctionWalks(layout: JunctionLayout, pavement: THREE.BufferGeometry, roads: Map<string,RoadSegment>) {
   const position = pavement.getAttribute('position')
   const ring = Array.from({length:position.count},(_,i) => new THREE.Vector3().fromBufferAttribute(position,i))
+  const corners: THREE.Vector3[][] = []
   const center = ring[0]
   const walks: number[] = [], curbs: number[] = [], edges: number[] = []
   let first = 2
@@ -35,6 +36,7 @@ export function junctionWalks(layout: JunctionLayout, pavement: THREE.BufferGeom
       if (ring[j].x === Math.fround(end.x) && ring[j].z === Math.fround(end.y)) break
     }
     if (!next) outer.push(ring[1])
+    corners.push(outer)
     first = j+1
     // 匝道常为零路肩，在该端收尖，保留另一端的路缘与步道。
     if (a.fraction >= 1 || b.fraction >= 1) continue
@@ -73,5 +75,5 @@ export function junctionWalks(layout: JunctionLayout, pavement: THREE.BufferGeom
       }
     }
   }
-  return {walks,curbs,edges}
+  return {walks,curbs,edges,corners}
 }

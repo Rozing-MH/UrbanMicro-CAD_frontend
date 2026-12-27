@@ -4,6 +4,19 @@ import { useSimulationStore } from '@/stores/simulationStore'
 
 // ─── OD Matrix Commands ─────────────────────────────────────
 
+export class SetDirectionalFlowCommand implements ICommand {
+  readonly timestamp = Date.now()
+  private previous: ODPair[] = []
+  constructor(private readonly pairs: ODPair[]) {}
+  getDescription() { return '调整方向车流' }
+  execute() {
+    const sim = useSimulationStore()
+    this.previous = sim.odMatrix.pairs
+    sim.setODMatrix({ pairs:this.pairs })
+  }
+  undo() { useSimulationStore().setODMatrix({ pairs:this.previous }) }
+}
+
 /** Add a blank OD pair */
 export class AddODPairCommand implements ICommand {
   readonly timestamp = Date.now()

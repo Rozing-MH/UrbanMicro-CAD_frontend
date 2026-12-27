@@ -1,0 +1,101 @@
+<template>
+  <section class="flow">
+    <header>方向车流 <small>辆 / 小时</small></header>
+    <p v-if="!entry">未找到相互可达的道路端点。检查车道方向和连接器，或在下方手动添加 OD。</p>
+    <template v-else>
+      <nav aria-label="车流入口">
+        <button v-for="item in entries" :key="item.id" :title="item.id"
+          :aria-pressed="item.id === entry.id" @click="selected = item.id">
+          {{ labels.get(item.id) }}口
+        </button>
+      </nav>
+      <fieldset :disabled="sim.isRunning">
+        <label class="total">
+          {{ labels.get(entry.id) }}口合计
+          <input type="number" min="0" step="1" aria-label="入口合计" :value="total" @change="edit($event)" />
+        </label>
+        <label v-for="(to,i) in entry.exits" :key="to" :title="entry.id + ' → ' + to">
+          到{{ labels.get(to) }}口
+          <small>{{ total ? Math.round(values[i]*100/total) : 0 }}%</small>
+          <input type="number" min="0" step="1" :aria-label="'到'+labels.get(to)+'口'" :value="values[i]" @change="edit($event,to)" />
+        </label>
+        <footer>
+          <button @click="reset(true)">全部归零</button>
+          <button :disabled="!custom" @click="reset(false)">恢复随机</button>
+        </footer>
+      </fieldset>
+      <p v-if="sim.isRunning">暂停后可调整，修改后重新开始仿真。</p>
+      <p v-else-if="!custom">当前随机发车。首次调整时，各入口按可达出口均分初始流量。</p>
+      <p v-else>按地图方位标注。调整合计按比例分配，设为 0 停发。这里仅统计可达端点间的需求。</p>
+    </template>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
+import { useSimulationStore } from '@/stores/simulationStore'
+import { useEditorStateStore } from '@/stores/editorStateStore'
+import { historyStack } from '@/commands/HistoryStack'
+import { SetDirectionalFlowCommand } from '@/commands/simulationCommands'
+import { changeFlows, distribute, flowDirections, initialFlows } from '@/services/directionalFlow'
+import type { ODPair } from '@/types/simulation'
+
+const emit = defineEmits<{configured:[]}>()
+const rules = useTrafficRuleStore()
+const sim = useSimulationStore()
+const editor = useEditorStateStore()
+const selected = ref('')
+const directions = computed(()=>{
+  const input = rules.simulationInput({pairs:[]},sim.vehicleMix)
+  return flowDirections(input.topology,input.rules,sim.vehicleMix)
+})
+const entries = computed(()=>directions.value.entries)
+const labels = computed(()=>directions.value.labels)
+const entry = computed(()=>entries.value.find(e=>e.id===selected.value) ?? entries.value[0])
+const custom = computed(()=>sim.odMatrix.pairs.length>0)
+const pairs = computed(()=>custom.value ? sim.odMatrix.pairs : initialFlows(entries.value))
+const values = computed(()=>entry.value?.exits.map(to=>pairs.value.reduce((sum,p)=>
+  p.fromNodeId===entry.value.id && p.toNodeId===to ? sum+p.volumePerHour : sum,0)) ?? [])
+const total = computed(()=>values.value.reduce((n,v)=>n+v,0))
+
+function apply(next: ODPair[]) {
+  const session = editor.historySessionId
+  if (!session || sim.isRunning) return
+  historyStack.execute(new SetDirectionalFlowCommand(next),session)
+  if (next.length >= 6) emit('configured')
+}
+function edit(event: Event, to?: string) {
+  const input = event.target as HTMLInputElement
+  const amount = input.valueAsNumber
+  const {id,exits} = entry.value
+  if (!Number.isSafeInteger(amount) || amount < 0) {
+    input.value = String(to ? values.value[exits.indexOf(to)] : total.value)
+    return
+  }
+  const split = distribute(amount,values.value)
+  apply(changeFlows(pairs.value,id,to ? new Map([[to,amount]]) : new Map(exits.map((end,i)=>[end,split[i]]))))
+}
+function reset(zero: boolean) {
+  if (custom.value && !window.confirm('将替换全部 OD，包括手动添加的记录。继续吗？')) return
+  apply(zero ? initialFlows(entries.value,0) : [])
+}
+</script>
+
+<style scoped>
+.flow { font-size:12px; padding:6px 2px; }
+header, label, footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+header { color:#e3ecf8; font-weight:600; }
+nav { display:flex; flex-wrap:wrap; gap:4px; margin:10px 0; }
+button, input { background:#191e26; border:1px solid #384354; border-radius:4px; color:#d7e1ee; padding:5px; font:inherit; }
+button { flex:1; cursor:pointer; white-space:nowrap; }
+button[aria-pressed=true] { background:#254970; color:white; border-color:#589ee4; }
+:disabled { cursor:default; opacity:.55; }
+fieldset { border:none; padding:0; margin:0; min-width:0; }
+label { margin-bottom:5px; }
+.total { padding-bottom:6px; border-bottom:1px solid #364150; color:#9dceff; }
+input { width:84px; text-align:right; }
+small, p { font-size:11px; color:#a3b1c5; font-weight:400; }
+p { line-height:1.6; margin:6px 0; }
+footer { margin-top:10px; }
+</style>

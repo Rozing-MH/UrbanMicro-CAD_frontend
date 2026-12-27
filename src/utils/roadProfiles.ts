@@ -13,6 +13,22 @@ export const DEFAULT_PROFILE: CrossSectionProfile = {
   totalWidth: 10,
 }
 
+export type MainLaneCount = 2 | 4 | 6
+
+export function mainRoadProfile(count: MainLaneCount): CrossSectionProfile {
+  const profile: CrossSectionProfile = {
+    id: 'main-' + count + 'lane', name: '双向' + count + '车道 · 普通干道',
+    lanes: Array.from({length:count},(_,i)=>({
+      id:'l'+(i+1), width:3.5, type:'CAR', direction:i<count/2 ? 'FORWARD' : 'BACKWARD',
+    })),
+    median:{width:2,type:'CONCRETE'},
+    sidewalk:{leftWidth:2,rightWidth:2,hasCurb:true},
+    totalWidth:0,
+  }
+  profile.totalWidth = sectionWidth(profile)
+  return profile
+}
+
 export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
   DEFAULT_PROFILE,
   {
@@ -28,6 +44,7 @@ export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
     sidewalk: { leftWidth: 2, rightWidth: 2, hasCurb: true },
     totalWidth: 19.5,
   },
+  mainRoadProfile(4), mainRoadProfile(6),
 ]
 
 export function sectionWidth({ lanes, median, sidewalk }: CrossSectionProfile): number {

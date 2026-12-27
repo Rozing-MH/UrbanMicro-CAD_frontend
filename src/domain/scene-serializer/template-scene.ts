@@ -1,7 +1,7 @@
 import type { CrossSectionProfile, Point2D, RoadNode, RoadSegment, TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
 import { recalculateBoundary } from '@/services/topologyHealingService'
-import { laneAnchors, sectionWidth } from '@/utils/roadProfiles'
+import { laneAnchors, laneLayout, mainRoadProfile, sectionWidth, type MainLaneCount } from '@/utils/roadProfiles'
 import { buildLaneMovements, turnAt } from '@/services/laneMovements'
 import type { SceneRebuildResult } from './types'
 import { shapeInterchange } from './interchange'
@@ -78,6 +78,11 @@ function isTrafficSeed(topology: TopologyData, rules: Pick<RuleData,'ruleSets'>,
 function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
   const {junctions} = buildLaneMovements(network, new Map(), new Map())
   const anchors = new Map(Array.from(network.segments, ([id,s]) => [id, laneAnchors(s)]))
+  // 按距中央分隔带的顺序配对，反向车道编号与正向相反。
+  const ranks = new Map(Array.from(network.segments, ([id,s]) => {
+    const {centers} = laneLayout(s.profile)
+    return [id,centers.map(v=>centers.filter(w=>w*v>0 && Math.abs(w)<Math.abs(v)).length)]
+  }))
   for (const set of ruleSets) {
     const junction = junctions.get(set.nodeId)
     if (!junction) continue
@@ -89,7 +94,13 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
         // 只连接主线与主线、主线与匝道。禁止在同一口直接从匝道掉进另一条匝道。
         if (a.profile.lanes.length === 1 && b.profile.lanes.length === 1) continue
         // 分流只从同向主线驶出，汇流只进同向主线。菱形地面信控口允许转向。
-        if (!set.trafficLight && turnAt(set.nodeId,a,b) !== 'STRAIGHT') continue
+        const turn = turnAt(set.nodeId,a,b)
+        if (!set.trafficLight && turn !== 'STRAIGHT') continue
+        const x = ranks.get(a.id)![from.index], y = ranks.get(b.id)![to.index]
+        const outside = (s:RoadSegment) => Math.max(0,s.profile.lanes.length/2-1)
+        if (turn==='STRAIGHT' && a.profile.lanes.length>1 && b.profile.lanes.length>1) {
+          if (x!==y) continue
+        } else if (turn==='LEFT' ? x!==0 || y!==0 : x!==outside(a) || y!==outside(b)) continue
         set.laneConnectors.push({
           id: 'link-' + from.id + '-' + to.id, fromLaneId: from.id, toLaneId: to.id,
           fromAnchor: anchors.get(a.id)![from.index], toAnchor: anchors.get(b.id)![to.index],
@@ -100,19 +111,28 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
     const light = set.trafficLight
     if (light) {
       const step = light.steps[0]
-      if (set.nodeId === 'n1' && incoming.length === 4) {
+      if (set.nodeId === 'n1' && incoming.length >= 4) {
         const vertical = (id: string) => {
           const lane = network.lanes.get(id)!
           return /^n_ext_[ns]$/.test(network.segments.get(lane.segmentId)!.endNodeId)
         }
         const axes = [incoming.filter(vertical),incoming.filter(id=>!vertical(id))]
         light.steps = axes.flatMap((greenLanes,i) => (['THROUGH','LEFT'] as const).map(movement => ({
-          ...step, id: light.id + ':step:' + i + ':' + movement, greenLanes, movement,
+          ...step, id: light.id + ':step:' + i + ':' + movement, movement,
+          greenLanes:greenLanes.filter(id=>{
+            const lane = network.lanes.get(id)!
+            return movement!=='LEFT' || ranks.get(lane.segmentId)![lane.index]===0
+          }),
           minGreenTime: movement === 'LEFT' ? 9 : 15, maxGreenTime: movement === 'LEFT' ? 9 : 15,
         })))
       } else {
-        light.steps = incoming.map((id,i) => ({
-          ...step, id: light.id + ':step:' + i, greenLanes: [id], minGreenTime: 12, maxGreenTime: 12,
+        const groups = new Map<string,string[]>()
+        for (const id of incoming) {
+          const segment = network.lanes.get(id)!.segmentId
+          groups.set(segment,[...(groups.get(segment) ?? []),id])
+        }
+        light.steps = Array.from(groups.values(),(greenLanes,i) => ({
+          ...step, id: light.id + ':step:' + i, greenLanes, minGreenTime: 12, maxGreenTime: 12,
         }))
       }
     }
@@ -120,7 +140,7 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
 }
 
 /** 仅在副本上迁移模板。普通工程、文件及历史快照仍走各自的严格入口。 */
-export function readTemplateScene(data: unknown, name: string, category: string, serializer: SceneSerializer) {
+export function readTemplateScene(data: unknown, name: string, category: string, serializer: SceneSerializer, count: MainLaneCount = 2) {
   const snapshot = structuredClone(data) as TemplateData | undefined
   const topologyData = snapshot?.topologyData ?? snapshot?.topology
   const ruleData = snapshot?.ruleData ?? snapshot?.rules ?? { ruleSets: [] }
@@ -131,6 +151,7 @@ export function readTemplateScene(data: unknown, name: string, category: string,
   let trafficSeed = false
   try {
     trafficSeed = !!isTrafficSeed(topologyData, ruleData, category)
+    if (count>2 && !trafficSeed) throw new Error('仅支持内置标准十字与立交样例扩宽')
     const nodes = new Map(topologyData.nodes.map(n => [n.id, n]))
     for (const n of topologyData.nodes as OldNode[]) {
       if (!n.polygonVertices && Array.isArray(n.boundary)) {
@@ -154,7 +175,10 @@ export function readTemplateScene(data: unknown, name: string, category: string,
       s.profile = migrateProfile(s.profile, 'profile-' + s.id, name)
       if (trafficSeed) {
         const lanes = s.profile.lanes
-        if (lanes.length === 2) lanes[1].direction = 'BACKWARD'
+        if (lanes.length === 2) {
+          if (count>2) s.profile = mainRoadProfile(count)
+          else lanes[1].direction = 'BACKWARD'
+        }
       }
       s.isCurved ??= !!s.controlPoint
     }

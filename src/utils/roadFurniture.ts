@@ -23,6 +23,11 @@ const medians = {
 
 export const DECK_DEPTH = .55
 
+// 例外模式也可承载跨层匝道。仅派生可见结构，不改道路高程或连通性。
+export function hasDeck({mode,startZ,endZ}: RoadSegment['elevation']) {
+  return mode === 'BRIDGE' || (mode === 'ANARCHY' && Math.max(startZ,endZ) > DECK_DEPTH)
+}
+
 export function sectionBands({profile, elevation}: RoadSegment): Band[] {
   const bands: Band[] = []
   const {start, end, medianCenter, medianWidth} = laneLayout(profile)
@@ -49,11 +54,11 @@ export function sectionBands({profile, elevation}: RoadSegment): Band[] {
     const [color, top] = medians[profile.median.type] ?? medians.CONCRETE
     bands.push({name:'median:'+profile.median.type, color, lo:hi-medianWidth, hi, base:0, top})
   }
-  if (elevation.mode === 'BRIDGE') {
+  if (hasDeck(elevation)) {
     bands.push({name:'deck', color:0x8e939b, lo:-half, hi:half, base:-DECK_DEPTH, top:0})
   }
   const tunnel = elevation.mode === 'TUNNEL'
-  if (tunnel || elevation.mode === 'BRIDGE') {
+  if (tunnel || hasDeck(elevation)) {
     for (const side of [-1,1]) {
       const outer = side * (half + .24)
       bands.push({
@@ -101,22 +106,31 @@ export function pierStations(
   seg: RoadSegment, sections: RoadSection[], roads: Map<string, RoadSegment>, spacing: number,
 ): RoadSection[] {
   const length = sections[sections.length-1].arc
-  if (seg.elevation.mode !== 'BRIDGE' || length < 8 || !(spacing >= 5)) return []
+  if (!hasDeck(seg.elevation) || length < 8 || !(spacing >= 5)) return []
   const count = Math.ceil(length/spacing)
   const stations: RoadSection[] = []
-  for (let i=0; i<count; i++) {
-    const s = cutAt(sections, length*(i+.5)/count)
-    if (s.z < DECK_DEPTH+1) continue
-    let blocked = false
+  const span = length/count
+  const offsets = seg.elevation.startZ===seg.elevation.endZ ? [0] : [0,.1,-.1,.2,-.2,.3,-.3]
+  function clear(s: RoadSection) {
+    if (s.z < DECK_DEPTH+1) return false
     for (const other of roads.values()) {
       if (other.id === seg.id) continue
       const foot = projectOnPolyline(s, other.centerLine)
-      if (foot && distance(s,foot) < (other.profile?.totalWidth ?? 8)/2 + 2) {
-        blocked = true
-        break
-      }
+      if (foot && distance(s,foot) < (other.profile?.totalWidth ?? 8)/2 + 2) return false
     }
-    if (!blocked) stations.push(s)
+    return true
+  }
+  for (let i=0; i<count; i++) {
+    const center = span*(i+.5)
+    const station = cutAt(sections,center)
+    if (station.z < DECK_DEPTH+1) continue
+    // 宽主线可能正好压住整条短匝道的所有等距候选点。沿本跨前后搜索，仍逐点验净空。
+    for (const offset of offsets) {
+      const candidate = offset ? cutAt(sections,center+span*offset) : station
+      if (!clear(candidate)) continue
+      stations.push(candidate)
+      break
+    }
   }
   return stations
 }
