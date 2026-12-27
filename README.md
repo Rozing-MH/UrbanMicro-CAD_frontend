@@ -1,0 +1,57 @@
+# UrbanMicro-CAD 前端
+
+## Q02 · 从干净源码构建
+
+前后端并列检出。仓库历史跟踪了 dist 和 node_modules，直接复制整个目录会带入旧包。使用 Node.js 22、npm 10、JDK 21、Maven 3.9 和 PowerShell 7.4+。浏览器验证另需本机 Chrome、PostgreSQL 命令行、PostGIS 和 uuid-ossp。
+
+在双仓父目录用没有运行时凭据、VITE_* 覆盖或私有配置的会话执行。使用一个尚不存在的输出目录。[隔离导出](e2e/stage-q02.ps1)只读取两仓已提交的 HEAD 与指定回退版本，需要两仓本地历史。每组 revisions.txt 记录实际提交。未提交的修改不会进入副本。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+./Frontend/e2e/stage-q02.ps1 .local/verify/q02-run
+Set-Location .local/verify/q02-run
+foreach ($root in '.', 'previous') {
+    Push-Location "$root/Frontend"
+    try {
+        npm.cmd ci
+        if ($root -eq '.') {
+            npm.cmd ci --prefix e2e
+            npm.cmd run type-check
+            npm.cmd test -- --no-cache
+        }
+        npm.cmd run build
+    } finally { Pop-Location }
+    Push-Location "$root/Backend"
+    try {
+        mvn.cmd "-Dspring.profiles.active=test" package
+        ./scripts/k01.ps1
+    } finally { Pop-Location }
+}
+```
+
+仅构建当前前端时，在独立工作副本中执行 `npm ci`、`npm run build`。开发用 `npm run dev`，默认 5173，/api 代理到本机 8080。生产只交付本次生成的 dist 内容。保留同一批核验过的 jar、版本记录及文件校验值，避免混用历史产物。见[后端建库与回退](../Backend/README.md)及[双版本演练](e2e/README.md)。K01 外部证据未齐前不发版。
+
+## 部署与验证
+
+客户端部署到站点根路径，API 固定为同源 /api。先验证数据库与后端，再切换静态目录。由 HTTPS 入口终止 TLS。以下示例放在 Nginx 的 server 内，按实际目录、后端地址及同源站点调整。静态资源与 Worker 必须返回正确 MIME 类型，代理需保留 /api 前缀和真实错误码。应用请求体上限为 2,100,000 字节。
+
+```nginx
+root /srv/urbanmicro/current;
+include mime.types;
+client_max_body_size 3m;
+add_header Cross-Origin-Opener-Policy same-origin always;
+add_header Cross-Origin-Embedder-Policy require-corp always;
+location /api/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+location /assets/ { try_files $uri =404; }
+location /models/ { try_files $uri =404; }
+location / { try_files $uri $uri/ /index.html; }
+```
+
+保留旧哈希资源供已打开页面加载，入口 HTML 避免长期缓存。确认登录、列表、新建、加载十字、保存、刷新 /editor/{id}、读历史和退出。检查跨源隔离、Worker 和模型请求。若切换失败，停写并先回切静态目录，再按后端说明回切兼容的 jar。确定历史和模板归属无误后恢复写入。
+
+Q02 在 Windows 本机以 Vite preview 提供生产构建并转发真实请求。该服务仅供验证。Linux 的 Nginx、证书、容器、共享 Redis 与内网访问仍需在目标环境检查。

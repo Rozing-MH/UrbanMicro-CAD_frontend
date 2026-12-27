@@ -2,6 +2,24 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## Q02 双版本部署与恢复
+
+按[根说明](../README.md)导出两仓当前版本和 E03 前的回退组合（前端 a5e9900、后端 4f988f1）并构建。进入导出目录，保证 127.0.0.1:5177 可用，命令逐条执行，非零即停。PG_BIN 需含 initdb、pg_ctl、psql、createdb、pg_dump 和 pg_restore。路径按本机安装调整。
+
+```powershell
+$env:PG_BIN = 'D:\DevelopmentTools\PostgreSQL\bin'
+$env:P01_JAR = (Resolve-Path Backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
+$env:Q02_PREVIOUS_JAR = (Resolve-Path previous/Backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
+$env:Q02_PREVIOUS_DIST = (Resolve-Path previous/Frontend/dist).Path
+node Backend/scripts/k01.mjs
+node Frontend/e2e/q02.mjs
+node Frontend/e2e/m1-a.mjs
+```
+
+[Q02](q02.mjs)在 prod 单实例下依次启动两套实际 jar 和 dist。Chrome 直连同源预览，未挂载开发观察代码。空库按[部署 SQL](../../Backend/scripts/schema.mjs)初始化，旧版注册、加载标准信控十字并保存 v2。在临时库确认只有九个共享模板，再构造 V2.6 缺列与 topology/rules 历史。保存升级前自定义格式备份，补列后用当前版本读历史并保存 v3。增加个人模板、再次备份，恢复到新库，比对五表所有行。当前与旧包分别登录、打开、刷新、核验版本与模板，使用当前包再保存 v4，检查第三条历史、第二账号的两个 404 和注销前后令牌。升级前备份另还原，核对 V2.6 缺列、v2 和全部原行。必须退出码为 0 且清理成功。
+
+这项演练合成旧数据，不连接现有实例。两个应用版本均要求 V2.7，因此只在恢复的 V2.7 库上演练应用回退。回退 V2.6 只验证结构与数据。独立的 M1-A 用开发观察代码检查街区编辑、历史和真实 Worker。强制终止时按下文 P01 说明处理，临时目录还可能包含演练备份。
+
 ## Q01 满载视口、仿真与升级
 
 安装同下文默认套件。在 Frontend 运行 `node e2e/q01.mjs`，单独运行，避免与构建或其他浏览器测试争用资源。[入口](q01.mjs)用 Vite 生产模式单独构建到 e2e/.cache/q01-dist，本机预览并模拟工程接口。Chrome 无头运行，页面 1920×1080，保留实际刷新调度。每次写 e2e/.cache/q01-时间戳.json，含主机、浏览器、WebGL、画布、逐帧数据、资源快照、升级用时与汇总。原始数据及构建目录不入库。运行出错时也检查退出码，JSON 可能只有部分记录。
