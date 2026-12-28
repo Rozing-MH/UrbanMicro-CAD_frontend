@@ -5,6 +5,7 @@ import type { RoadSection } from '@/services/roadElevation'
 import { DECK_DEPTH, hasDeck, pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
 import { transitionWalks } from '@/utils/transitionWalks'
 import { junctionWalks } from '@/utils/junctionWalks'
+import { medianShift } from '@/utils/junctionMarkings'
 import type { JunctionLayout } from '@/services/junctionGeometry'
 import { pier } from '@/utils/roadAssets.json'
 import { cutAt } from '@/services/roadElevation'
@@ -82,6 +83,21 @@ export function useRoadFurniture() {
 
   function addCorners(surface: THREE.Mesh, layout: JunctionLayout, roads: Map<string,RoadSegment>) {
     const fork = layout.transition
+    const shift = medianShift(layout,roads)
+    if (shift) {
+      const [a,b] = layout.arms
+      const band = sectionBands(roads.get(a.id)!).find(s=>s.name==='median:GRASS')!
+      const {nx,ny,length} = shift
+      const rows = Array.from({length:33},(_,i)=>{
+        const t = i/32, offset = shift.start+shift.at(t)
+        return {x:a.section.x*(1-t)+b.section.x*t+nx*offset,
+          y:a.section.y*(1-t)+b.section.y*t+ny*offset,z:a.section.z,arc:t*length,nx,ny}
+      })
+      const half = (band.hi-band.lo)/2
+      const mesh = new THREE.Mesh(sweepBand(rows,{...band,lo:-half,hi:half}),material(band.color))
+      mesh.name = band.name
+      surface.add(mesh)
+    }
     if (fork) {
       const main = roads.get(fork.through.id)!
       const a = fork.entry.section, b = fork.through.section

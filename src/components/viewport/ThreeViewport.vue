@@ -119,7 +119,7 @@ import { VEHICLE_COLORS, useVehicleRenderer, type VehicleLane } from '@/composab
 import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
 import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
-import { connectorControls, lanePort } from '@/services/connectorGuide'
+import { connectorGuide, lanePort } from '@/services/connectorGuide'
 import { junctionLayout, junctionSurface, junctionHandles, matchesLayout, travelSections } from '@/services/junctionGeometry'
 import { heatScales, useHeatmap } from '@/composables/useHeatmap'
 import { useFlightLines } from '@/composables/useFlightLines'
@@ -2272,10 +2272,12 @@ function updateLaneConnectorMeshes(): void {
       const from = anchorAt(row.lane, nodeId)
       for (const { link, banned, excluded } of row.movements) {
         const to = anchorAt(junction.outgoing.get(link.toLaneId)!, nodeId)
-        const points = connectorControls(roadStore.nodes.get(nodeId)!, from, to)
-          .map(p => new THREE.Vector3(p.x, p.z + .18, p.y))
-        const curve = new THREE.CubicBezierCurve3(points[0], points[1], points[2], points[3])
-        const geom = new THREE.BufferGeometry().setFromPoints(curve.getPoints(24))
+        const guide = connectorGuide(roadStore.nodes.get(nodeId)!, from, to)
+        const points = Array.from({length:65},(_,i)=>{
+          const p = guide.sample(i/64)
+          return new THREE.Vector3(p.x,p.z+.18,p.y)
+        })
+        const geom = new THREE.BufferGeometry().setFromPoints(points)
         const line = new THREE.Line(geom, banned || excluded ? conflictMaterial : laneConnectorMaterial)
         line.userData.connectorId = link.id
         scene.add(line)

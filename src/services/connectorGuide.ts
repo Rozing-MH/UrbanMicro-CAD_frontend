@@ -16,7 +16,7 @@ export function lanePort(s: RoadSection, offset: number, start: boolean): Port {
 }
 
 /** 工具与仿真共用切口处的车道中心和向内切向。旧工程的半程拾取点不参与寻迹。 */
-export function connectorControls(node: RoadNode, from: Port, to: Port) {
+function connectorControls(node: RoadNode, from: Port, to: Port) {
   const handle = (a: Port) => {
     const d = .65 * Math.hypot(a.point.x - node.position.x, a.point.y - node.position.y)
     return { x: a.point.x - a.outward.x * d, y: a.point.y - a.outward.y * d, z: node.elevation ?? 0 }
@@ -24,7 +24,48 @@ export function connectorControls(node: RoadNode, from: Port, to: Port) {
   return [{ ...from.point, z: from.elevation }, handle(from), handle(to), { ...to.point, z: to.elevation }]
 }
 
+// 取两条车道切线的交点，短侧确定圆弧半径，长侧剩余距离直行。
+// 俯视 +Y 向下，只有顺时针且交点位于两条向内射线上的右转适用。
+function rightArc(node: RoadNode, from: Port, to: Port) {
+  // 曲路切口的法向经线性插值后可能不再是单位向量。
+  const a = Math.hypot(from.outward.x,from.outward.y), b = Math.hypot(to.outward.x,to.outward.y)
+  if (!a || !b) return
+  const ux = -from.outward.x/a, uy = -from.outward.y/a
+  const vx = to.outward.x/b, vy = to.outward.y/b
+  const sin = ux*vy-uy*vx, cos = ux*vx+uy*vy
+  const angle = Math.atan2(sin,cos)
+  if (angle<=Math.PI/4 || sin<1e-5) return
+  const dx = to.point.x-from.point.x, dy = to.point.y-from.point.y
+  const incoming = (dx*vy-dy*vx)/sin, outgoing = (ux*dy-uy*dx)/sin
+  const trim = Math.min(incoming,outgoing)
+  if (trim<=1e-5) return
+  const radius = trim/Math.tan(angle/2)
+  const before = incoming-trim, after = outgoing-trim
+  const length = before+radius*angle+after
+  const heading = Math.atan2(uy,ux)
+  const middle = node.elevation ?? 0
+  function sample(fraction: number) {
+    const t = Math.max(0,Math.min(1,fraction)), u = 1-t
+    const s = t*length
+    const turn = Math.max(0,Math.min(angle,(s-before)/radius))
+    const along = Math.min(s,before)+radius*Math.sin(turn)
+    const across = radius*(1-Math.cos(turn))
+    const tail = Math.max(0,s-(length-after))
+    const z = u**3*from.elevation+3*u*t*middle+t**3*to.elevation
+    const dz = 3*(u*u*(middle-from.elevation)+t*t*(to.elevation-middle))
+    return {
+      x:t===1 ? to.point.x : from.point.x+ux*along-uy*across+vx*tail,
+      y:t===1 ? to.point.y : from.point.y+uy*along+ux*across+vy*tail,
+      z, heading:heading+turn, pitch:Math.atan2(dz,length),
+    }
+  }
+  // 横向加速度和角速度同时约束小半径弯道。速度单位 m/s。
+  return {sample,length,turnSpeed:Math.min(Math.sqrt(2.2*radius),.6*radius)}
+}
+
 export function connectorGuide(node: RoadNode, from: Port, to: Port) {
+  const arc = rightArc(node,from,to)
+  if (arc) return arc
   const [a,b,c,d] = connectorControls(node,from,to)
   function point(t: number) {
     const u = 1-t
@@ -55,7 +96,7 @@ export function connectorGuide(node: RoadNode, from: Port, to: Port) {
     const dx = tangent('x'), dy = tangent('y')
     return {...point(t), heading:Math.atan2(dy,dx), pitch:Math.atan2(tangent('z'),Math.hypot(dx,dy))}
   }
-  return {sample,length}
+  return {sample,length,turnSpeed:undefined}
 }
 
 export interface GuideTracker {

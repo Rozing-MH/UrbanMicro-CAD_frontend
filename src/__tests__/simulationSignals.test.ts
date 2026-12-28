@@ -121,6 +121,20 @@ describe('S03 phase boundaries',()=>{
 })
 
 describe('S03 connector guidance',()=>{
+  it.each([[16.5,9.75,9.75],[25,18.25,6.25],[25,6.25,18.25]])(
+    'U24 右转切口 %i，偏移 %i → %i，沿弧长单调转向', (reach,from,to)=>{
+      const node: RoadNode = {id:'b',position:{x:0,y:0},elevation:0,connectedSegmentIds:[],
+        controlMode:'NONE',polygonVertices:[]}
+      const guide = connectorGuide(node,
+        {point:{x:-reach,y:from},outward:{x:-1,y:0},elevation:0},
+        {point:{x:-to,y:reach},outward:{x:0,y:1},elevation:0})
+      const samples = Array.from({length:101},(_,i)=>guide.sample(i/100))
+      const angles = samples.slice(1).map((s,i)=>s.heading-samples[i].heading)
+      expect(Math.min(...angles)).toBeGreaterThanOrEqual(-1e-6)
+      expect(Math.max(...angles)).toBeLessThan(.055)
+      expect(samples.at(-1)!.heading).toBeCloseTo(Math.PI/2)
+    })
+
   it('matches both cut tangents and elevations on a right turn',()=>{
     const node: RoadNode = {id:'b',position:{x:0,y:0},elevation:2,connectedSegmentIds:[],
       controlMode:'NONE',polygonVertices:[]}

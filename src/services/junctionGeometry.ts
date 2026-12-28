@@ -182,7 +182,11 @@ function fillet(a: Point2D, p: Point2D, b: Point2D, h: TangentHandleData, z: num
 // 沿两端道路的切向收边。曲线必须留在切口之间的扇区，且不允许反向三角形。
 function automaticCorner(center: Point2D, a: Point2D, b: Point2D, left: Arm, right: Arm) {
   const handle = (p: Point2D, arm: Arm, side: number) => {
-    const d = Math.min(distance(a,b)*.46, distance(center,arm.section)*.52) * (arm.start ? 1 : -1)
+    // 宽窄路相交时，短边的手柄不能越过转角，否则路缘会回折到外侧右转道。
+    const sign = arm.start ? 1 : -1
+    const span = side*sign*((a.x-b.x)*arm.section.ny-(a.y-b.y)*arm.section.nx)
+    const d = Math.min(distance(a,b)*.46, distance(center,arm.section)*.52,
+      span>0 ? span*.65 : Infinity) * sign
     const v = {x:-arm.section.ny*d, y:arm.section.nx*d}
     // 环形匝道在切口前就可能转过径向。此时让控制点退回本侧径线，防止翻面。
     if (side*((p.x-center.x)*v.y-(p.y-center.y)*v.x) <= 0) {

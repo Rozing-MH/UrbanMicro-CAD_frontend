@@ -76,6 +76,22 @@ function isTrafficSeed(topology: TopologyData, rules: Pick<RuleData,'ruleSets'>,
       (!r.trafficLight || (r.trafficLight.steps.length === 1 && !r.trafficLight.steps[0].greenLanes.length)))
 }
 
+// 中式高架沿行驶方向由内向外编号，从 0 起。下桥车在地面外侧道分流到第三至第五道。
+function approachLink(a: RoadSegment,b: RoadSegment,x: number,y: number,turn: ReturnType<typeof turnAt>) {
+  if (a.profile.id==='viaduct-approach') {
+    if (b.profile.id==='viaduct-service') return x===y
+    if (turn==='LEFT') return x===2 && y===0
+    if (turn==='RIGHT') return x===4 && y===1
+    return [0,1,-1,2,-1][x]===y
+  }
+  if (b.profile.id==='viaduct-approach') {
+    if (a.profile.id==='viaduct-service') return x===Math.min(y,2)
+    // 横路左转既可进入内侧道，也可选通往上匝道的外侧道。
+    if (turn==='LEFT') return x===0 && (y===0 || y===2)
+    return turn==='RIGHT' && x===1 && y===2
+  }
+}
+
 function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
   const {junctions} = buildLaneMovements(network, new Map(), new Map())
   const anchors = new Map(Array.from(network.segments, ([id,s]) => [id, laneAnchors(s)]))
@@ -88,6 +104,7 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
     const junction = junctions.get(set.nodeId)
     if (!junction) continue
     const incoming: string[] = []
+    const left = new Set<string>(), through = new Set<string>()
     for (const {lane: from} of junction.incoming.values()) {
       for (const to of junction.outgoing.values()) {
         if (from.segmentId === to.segmentId) continue
@@ -100,9 +117,12 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
         if (!set.trafficLight && turn !== 'STRAIGHT') continue
         const x = ranks.get(a.id)![from.index], y = ranks.get(b.id)![to.index]
         const outside = (s:RoadSegment) => Math.max(0,s.profile.lanes.length/2-1)
-        if (turn==='STRAIGHT' && a.profile.lanes.length>1 && b.profile.lanes.length>1) {
-          if (x!==y) continue
-        } else if (turn==='LEFT' ? x!==0 || y!==0 : x!==outside(a) || y!==outside(b)) continue
+        const connects = approachLink(a,b,x,y,turn) ?? (
+          turn==='STRAIGHT' && a.profile.lanes.length>1 && b.profile.lanes.length>1 ? x===y :
+          turn==='LEFT' ? x===0 && y===0 : x===outside(a) && y===outside(b))
+        if (!connects) continue
+        if (turn==='LEFT') left.add(from.id)
+        else through.add(from.id)
         set.laneConnectors.push({
           id: 'link-' + from.id + '-' + to.id, fromLaneId: from.id, toLaneId: to.id,
           fromAnchor: anchors.get(a.id)![from.index], toAnchor: anchors.get(b.id)![to.index],
@@ -121,10 +141,7 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
         const axes = [incoming.filter(vertical),incoming.filter(id=>!vertical(id))]
         light.steps = axes.flatMap((greenLanes,i) => (['THROUGH','LEFT'] as const).map(movement => ({
           ...step, id: light.id + ':step:' + i + ':' + movement, movement,
-          greenLanes:greenLanes.filter(id=>{
-            const lane = network.lanes.get(id)!
-            return movement!=='LEFT' || ranks.get(lane.segmentId)![lane.index]===0
-          }),
+          greenLanes:greenLanes.filter(id=>(movement==='LEFT'?left:through).has(id)),
           minGreenTime: movement === 'LEFT' ? 9 : 15, maxGreenTime: movement === 'LEFT' ? 9 : 15,
         })))
       } else {

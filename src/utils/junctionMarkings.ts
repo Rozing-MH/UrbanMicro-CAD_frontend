@@ -75,6 +75,27 @@ export function guideLines(node: RoadNode, layout: JunctionLayout, segments: Map
 type Arm = JunctionLayout['arms'][number]
 export type MarkingOverrides = (segmentId:string) => ReadonlyMap<number,LaneMarkingType> | undefined
 
+// 两臂平行顺接、等宽绿化带偏移时，分道线和绿化带共用横向渐变。
+export function medianShift(layout:JunctionLayout, roads:Map<string,RoadSegment>) {
+  if (layout.arms.length!==2) return
+  const [a,b] = layout.arms
+  const p = a.section, q = b.section
+  const length = Math.hypot(q.x-p.x,q.y-p.y)
+  if (!length || p.z!==q.z) return
+  const nx = (p.y-q.y)/length, ny = (q.x-p.x)/length
+  function center(arm:Arm) {
+    const profile = roads.get(arm.id)!.profile
+    const sign = arm.section.nx*nx+arm.section.ny*ny
+    if (profile.median?.type!=='GRASS' || Math.abs(sign)<.99999) return
+    const {medianCenter,medianWidth} = laneLayout(profile)
+    return {offset:medianCenter*Math.sign(sign),width:medianWidth}
+  }
+  const start = center(a), end = center(b)
+  if (!start?.width || start.width!==end?.width || start.offset===end.offset) return
+  const shift = end.offset-start.offset
+  return {nx,ny,length,start:start.offset,shift,at:(t:number)=>shift*t*t*(3-2*t)}
+}
+
 // 两个切口统一到从 a 走向 b 的法向。只匹配实际重合的边界，不在车道增减处凭空添线。
 function boundaries(arm:Arm, entering:boolean, seg:RoadSegment, overrides:MarkingOverrides) {
   const sign = arm.start === entering ? -1 : 1
@@ -86,7 +107,7 @@ function boundaries(arm:Arm, entering:boolean, seg:RoadSegment, overrides:Markin
     const style = laneIndex===undefined ? undefined : custom?.get(laneIndex)
     const fallback:LaneMarkingType = kind==='WHITE_DASHED' ? 'DASHED_WHITE' :
       kind==='YELLOW_SOLID' ? 'SOLID_YELLOW' : 'SOLID_WHITE'
-    return {kind,offset:sign*(offset+inset*MARKING_WIDTH/2),style:style ?? fallback}
+    return {kind,laneIndex,offset:sign*(offset+inset*MARKING_WIDTH/2),style:style ?? fallback}
   })
 }
 
@@ -112,12 +133,19 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
   const fork = layout.transition
   const arms = fork ? [fork.entry,fork.through] : layout.arms
   const crossing = arms.length>2
+  const taper = medianShift(layout,roads)
   const height = fork ? () => fork.entry.section.z : fanHeight(surface)
   const white:number[] = [], yellow:number[] = []
   for (const [i,a] of arms.entries()) for (const b of arms.slice(i+1)) {
     if (!fork && Math.cos(a.heading-b.heading) > (crossing ? -.94 : -.65)) continue
     const from = boundaries(a,true,roads.get(a.id)!,overrides)
     const to = boundaries(b,false,roads.get(b.id)!,overrides)
+    // 五进三出的进口 1、2、4 道直行，依次衔接对面三道。两条虚线绕过中间左转道。
+    // 断面序号从出口最外侧起，出口分界 0、1 对应进口分界 5、3。
+    const fiveToThree = crossing && [a,b].every(arm=>{
+      const profile = roads.get(arm.id)!.profile
+      return arm.start && profile.id==='viaduct-approach' && profile.lanes.length===8
+    })
     const p=a.section, q=b.section
     const length=Math.hypot(p.x-q.x,p.y-q.y)
     if (length<.3) continue
@@ -126,10 +154,14 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
       // 渐变区已有黄线、外缘与分岔线，横向路口保留原有中心导向线。
       if ((fork || crossing) && line.kind!=='WHITE_DASHED') continue
       if (line.kind==='WHITE_SOLID' && Math.abs(line.offset)+MARKING_WIDTH/2>=a.width-1e-5) continue
-      const other=to.find(r=>r.kind===line.kind && Math.abs(r.offset-line.offset)<.001)
+      const shift = line.kind==='WHITE_SOLID' ? undefined : taper
+      const target = fiveToThree ? [5,3,-1,1,-1,0][line.laneIndex ?? -1] : undefined
+      const other=to.find(r=>r.kind===line.kind && (fiveToThree ? r.laneIndex===target :
+        Math.abs(r.offset-line.offset-(shift?.shift ?? 0))<.001))
       if (!other) continue
       const point=(s:number,d:number)=>{
         const t=s/length, u=1-t
+        d+=(other.offset-line.offset)*t*t*(3-2*t)
         const x=p.x*u+q.x*t+d*(p.nx*sa*u+q.nx*sb*t)
         const y=p.y*u+q.y*t+d*(p.ny*sa*u+q.ny*sb*t)
         const z=height(x,y)

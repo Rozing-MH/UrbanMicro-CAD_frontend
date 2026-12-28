@@ -76,7 +76,7 @@
           <option v-for="n in [2,4,6]" :key="n" :value="n">{{ n }} 车道（各 {{ n/2 }}）</option>
         </select>
       </label>
-      <p class="lane-hint">适用于标准十字、立交和中式高架。匝道为单车道。</p>
+      <p class="lane-hint">适用于标准十字、立交和中式高架。匝道为单车道。中式高架地面每向三车道，路口拓宽至五道，第三道左转。</p>
       <p v-if="assetsFailed" class="lane-hint">在线样例加载失败，可使用本地高架样例。</p>
       <!-- Category filter -->
       <div v-if="assetCategories.length > 1" class="category-filter">

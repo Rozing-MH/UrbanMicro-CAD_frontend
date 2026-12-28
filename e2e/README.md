@@ -2,6 +2,10 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U23–U24 高架路口和右转轨迹
+
+在 Frontend 执行 `node --test --test-name-pattern "U23|U24|U01|S03|T01" e2e/editor.test.mjs`。三种主线宽度检查东西进口从内到外直、直、左、直、右，逐道核对箭头、灯头和步阶及 8 条上下桥路线。六车道主线从两端分别发车下桥，左转经第三道、右转经第五道到达。每 0.1 秒记录右转车头，在连接器内至少 24 帧有明显转向，单步小于 0.075 rad 和 0.42 m，合计转向约 90°。另检查手绘左右弯渲染、U14 让行和 T01 禁转。查看 e2e/.cache 下的 widen.png 和 approach.png。按下方 P03 环境验证 15 段样例编辑与重开。
+
 ## U20–U22 中式高架、天空与中键平移
 
 执行 `node --test --test-name-pattern "U20|U22|U19|U01|R02|G01|G04|P03|E02" e2e/editor.test.mjs`。核对三种主线宽度各 8 条上下桥路径，六车道两车经信号口分别上下桥，两种朝向下的中键平移和视口资源释放。总览、桥下和出口截图写入 e2e/.cache 内的 overview.png、underpass.png 和 skyline.png。按 P03 环境执行 `node e2e/p03.mjs`，内置高架无需新增数据库种子，验证默认宽度选路、编辑、三步历史及另存重开。

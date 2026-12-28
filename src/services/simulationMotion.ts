@@ -243,7 +243,18 @@ export class TrafficStep {
     const metric = this.metric(lane,car.enteringConnector,next)
     const arc = metric.at(car.progress)
     const remaining = metric.total-arc
+    // 连接器跨两条车道，前半段进入前按舒适减速度预刹，后半段出切口才恢复加速。
+    if (car.enteringConnector && car.progress*lane.length<lane.startCut) {
+      const speed = this.routes.guides.get(car.enteringConnector)?.turnSpeed
+      if (speed!==undefined) limit = Math.min(limit,speed)
+    }
     if (next && this.validExit(car,lane)) {
+      const exit = lane.exits.get(next)!
+      const guide = this.routes.guides.get(exit.id)
+      if (guide?.turnSpeed!==undefined) {
+        const approach = Math.max(0,remaining-guide.length/2)
+        limit = Math.min(limit,Math.sqrt(guide.turnSpeed**2+2*b*approach))
+      }
       // 提前为较低的下段限速制动。多个进口争用同一出口时只让最近的车先进入。
       limit = Math.min(limit,Math.sqrt(this.limit(next,car.type)**2 + 2*b*remaining))
       const first = this.incoming.get(next)

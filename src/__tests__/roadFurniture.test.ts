@@ -7,7 +7,7 @@ import { clippedSections, junctionLayout, junctionSurface } from '@/services/jun
 import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
-import { junctionDividers, stopLine } from '@/utils/junctionMarkings'
+import { junctionDividers, medianShift, stopLine } from '@/utils/junctionMarkings'
 import { buildMarkingGeometries } from '@/utils/roadMarkings'
 import { createViaductScene } from '@/domain/scene-serializer/template-scene'
 import { SceneSerializer } from '@/domain/scene-serializer'
@@ -21,11 +21,21 @@ function sample(): RoadSegment {
 }
 
 describe('G04 道路断面与构件', () => {
-  it.each([2,4,6] as const)('U20 %i 车道高架的匝道避开主梁，跨越辅路时保留高差', count=>{
+  it.each([2,4,6] as const)('U20 U23 %i 车道高架两侧五进三出，匝道避开主梁，跨越辅路时保留高差', count=>{
     const {nodes,segments} = createViaductScene(new SceneSerializer(),count).network
     const cuts = new Map([...nodes].map(([id,node])=>[id,junctionLayout(node,segments)]))
     const half = segments.get('viaduct')!.profile.totalWidth/2
-    const street = segments.get('under_e')!.profile.totalWidth/2
+    const street = segments.get('low_e')!.profile.totalWidth/2
+    for (const side of ['e','w']) {
+      const shift = medianShift(cuts.get('widen_'+side)!,segments)!
+      expect(Math.abs(shift.at(1))).toBeCloseTo(3.5)
+      expect(shift.at(0)).toBeCloseTo(0)
+      for (const part of ['low','service','under']) {
+        const profile = segments.get(part+'_'+side)!.profile
+        expect(profile.lanes.filter(l=>l.direction==='FORWARD')).toHaveLength(3)
+        expect(profile.lanes.filter(l=>l.direction==='BACKWARD')).toHaveLength(part==='under'?5:3)
+      }
+    }
     const ramps = [...segments.values()].filter(s=>s.id.startsWith('ramp_'))
     expect(ramps).toHaveLength(4)
     for (const ramp of ramps) {

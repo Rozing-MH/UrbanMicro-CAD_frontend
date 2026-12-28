@@ -83,32 +83,25 @@ function drawArrow(
       break
 
     case 'LEFT':
-      // ↰ 左转箭头：竖线 + 弧形箭头
+    case 'RIGHT': {
+      // 弯箭头共用一个闭合轮廓，避免箭杆收尖、箭头与弯曲段相交。
+      const sign = direction==='LEFT' ? 1 : -1
+      const x = (t:number)=>cx+sign*hw*t
+      const y = (t:number)=>cy+hh*t
       ctx.beginPath()
-      ctx.moveTo(cx + shaftW, cy + hh)
-      ctx.lineTo(cx + shaftW, cy - hh * 0.1)
-      ctx.arc(cx, cy - hh * 0.1, shaftW + hw * 0.5, 0, -Math.PI * 0.5, true)
-      ctx.lineTo(cx - hw, cy - hh * 0.6)
-      ctx.lineTo(cx - hw * 0.3, cy - hh)
-      ctx.lineTo(cx - hw * 0.3, cy - hh * 0.3)
-      ctx.arc(cx, cy - hh * 0.1, shaftW + hw * 0.2, -Math.PI * 0.5, 0, false)
+      ctx.moveTo(x(.85),y(1))
+      ctx.lineTo(x(.85),y(.08))
+      ctx.quadraticCurveTo(x(.85),y(-.69),x(-.14),y(-.69))
+      ctx.lineTo(x(-.14),y(-1))
+      ctx.lineTo(x(-1.15),y(-.5))
+      ctx.lineTo(x(-.14),y(0))
+      ctx.lineTo(x(-.14),y(-.31))
+      ctx.quadraticCurveTo(x(.24),y(-.31),x(.24),y(.08))
+      ctx.lineTo(x(.24),y(1))
       ctx.closePath()
       ctx.fill()
       break
-
-    case 'RIGHT':
-      // ↱ 右转箭头：竖线 + 弧形箭头（镜像）
-      ctx.beginPath()
-      ctx.moveTo(cx - shaftW, cy + hh)
-      ctx.lineTo(cx - shaftW, cy - hh * 0.1)
-      ctx.arc(cx, cy - hh * 0.1, shaftW + hw * 0.5, Math.PI, -Math.PI * 0.5, false)
-      ctx.lineTo(cx + hw, cy - hh * 0.6)
-      ctx.lineTo(cx + hw * 0.3, cy - hh)
-      ctx.lineTo(cx + hw * 0.3, cy - hh * 0.3)
-      ctx.arc(cx, cy - hh * 0.1, shaftW + hw * 0.2, -Math.PI * 0.5, Math.PI, true)
-      ctx.closePath()
-      ctx.fill()
-      break
+    }
 
     case 'U_TURN':
       // ↩ 掉头箭头：竖线 + U 形弧

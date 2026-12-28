@@ -318,20 +318,20 @@ test('S04: Worker reset and start replay initial traffic', async t => {
   assert.deepEqual(errors,[])
 })
 
-test('S03: a drawn junction renders the Worker head along the edited guide and updates its lamps', async t => {
+for (const y of [-40,40]) test(`S03 ${y>0?'U24 right':'left'}: a drawn junction renders the Worker head along the edited guide and updates its lamps`, async t => {
   const {page,click,key,segments,errors} = await drawingFixture(t)
   await click(-40,0)
   await click(0,0)
   await segments(1)
-  await click(0,-40)
+  await click(0,y)
   await segments(2)
   await key('t')
   await click(0,0)
   await page.getByLabel('信控策略').waitFor()
-  await page.evaluate(async () => {
+  await page.evaluate(async y => {
     const [a,b] = road.segments.values()
     const [from,,to] = road.lanes.keys()
-    rules.addLaneConnector({id:'turn',fromLaneId:from,toLaneId:to,fromAnchor:{x:-20,y:0},toAnchor:{x:0,y:-20}})
+    rules.addLaneConnector({id:'turn',fromLaneId:from,toLaneId:to,fromAnchor:{x:-20,y:0},toAnchor:{x:0,y:y/2}})
     const [light] = rules.trafficLights.values()
     rules.updateTrafficLight(light.id,{steps:[{...light.steps[0],greenLanes:[from],minGreenTime:5,
       maxGreenTime:5,yellowTime:2,allRedTime:1}]})
@@ -364,7 +364,7 @@ test('S03: a drawn junction renders the Worker head along the edited guide and u
       return head?.lamps.map(({start})=>bulbs.material.color.clone()
         .fromBufferAttribute(bulbs.geometry.attributes.color,start).getHex())
     }
-  })
+  },y)
   await key('l')
   await page.evaluate(()=>{
     window.drawnGuide = world.children.find(o=>o.userData.connectorId==='turn').geometry.attributes.position.array.slice()
@@ -750,7 +750,7 @@ test('U22: dragging down with the middle button moves the camera towards screen 
   assert.deepEqual(errors,[])
 })
 
-test('U20 U21: urban viaduct ramps, divided street, signal and skyline',async t=>{
+test('U20 U21 U23 U24: urban viaduct ramps, divided street, signal and skyline',async t=>{
   const {page,errors}=await drawingFixture(t)
   page.on('console',msg=>{
     if(/Shader Error|INVALID_OPERATION|VALIDATE_STATUS false/.test(msg.text())) errors.push(msg.text())
@@ -776,7 +776,16 @@ test('U20 U21: urban viaduct ramps, divided street, signal and skyline',async t=
         }
       }
       const piers=world.getObjectByName('section:viaduct').children.filter(o=>o.name==='pier')
-      return {paths,piers:piers.map(o=>[o.position.x,o.position.z]),issues:validateRules(createValidationContext()).issues,
+      const heads=world.getObjectByName('signal-lenses').userData.heads
+      const light=input.ruleSets.find(r=>r.nodeId==='n1').trafficLight
+      const approaches=['under_e','under_w'].map(arm=>
+        [...rules.movements.junctions.get('n1').incoming.values()].filter(r=>r.lane.segmentId===arm)
+          .sort((a,b)=>a.lane.index-b.lane.index).map(({lane,directions})=>[
+            directions,heads.filter(h=>h.laneId===lane.id).map(h=>h.left),
+            light.steps.filter(s=>s.greenLanes.includes(lane.id)).map(s=>s.movement),
+            !!world.getObjectByName('arrow:n1:'+lane.id),
+          ]))
+      return {paths,approaches,piers:piers.map(o=>[o.position.x,o.position.z]),issues:validateRules(createValidationContext()).issues,
         forks:[...graph.cuts.values()].filter(j=>j?.transition).length,
         steps:input.ruleSets.find(r=>r.nodeId==='n1').trafficLight.steps.length,
         signs:['w','e'].every(side=>world.getObjectByName('section:high_'+side).getObjectByName('viaduct-exit')),
@@ -787,6 +796,8 @@ test('U20 U21: urban viaduct ramps, divided street, signal and skyline',async t=
     assert.deepEqual(result.issues,[])
     assert.equal(result.forks,4)
     assert.equal(result.steps,4)
+    for(const lanes of result.approaches) assert.deepEqual(lanes,
+      ['STRAIGHT','STRAIGHT','LEFT','STRAIGHT','RIGHT'].map(d=>[[d],[d==='LEFT'],[d==='LEFT'?'LEFT':'THROUGH'],true]))
     assert.ok(result.sky && result.signs && result.caps===result.piers.length)
     assert.ok(result.piers.length>=12 && result.piers.every(([x,y])=>Math.abs(x)>18 && Math.abs(y)<.01))
     for(const [i,path] of result.paths.entries()) assert.ok(path.includes(['ramp_e_down','ramp_e_up','ramp_w_down','ramp_w_up'][i%4]))
@@ -819,13 +830,47 @@ test('U20 U21: urban viaduct ramps, divided street, signal and skyline',async t=
       if(!f.vehicleCount) break
     }
     await worker.reset()
-    return {visited:[...visited],arrived}
+    const turns=[]
+    for(const side of ['e','w']) for(const right of [false,true]){
+      const toNodeId='n_ext_'+((side==='e')===right?'n':'s')
+      const path=graph.plan('high_end_'+side,toNodeId,'CAR',()=>true,()=>0)
+      const start=graph.lanes.get(path[0].laneId)
+      await worker.init(topology,input,od,DEFAULT_IDM,DEFAULT_MOBIL,mix,new ArrayBuffer(MAX_VEHICLES*stride*4),1972,
+        [{laneIndex:start.bufferIndex,reverse:start.reverse,type:'CAR',speed:10,progress:.15,toNodeId}])
+      await worker.start()
+      let approach,completed=0
+      const frames=[]
+      for(let i=0;i<1800;i++){
+        const f=await worker.tick(.1), data=f.vehicleData
+        if(!f.vehicleCount){completed=f.stats.completedVehicles;break}
+        const lane=topology.lanes[data[s.laneIndex]]
+        if(lane.segmentId==='under_'+side) approach=lane.index-3+1
+        if(right && data[s.guided] && Math.abs(data[s.headX])<=25.01 && Math.abs(data[s.headY])<=25.01)
+          frames.push([data[s.headX],data[s.headY],data[s.heading]])
+      }
+      await worker.reset()
+      turns.push({side,right,approach,completed,frames})
+    }
+    return {visited:[...visited],arrived,turns}
   })
   assert.ok(drive.visited.includes('ramp_e_down') && drive.visited.includes('ramp_w_up'),JSON.stringify(drive))
   assert.equal(drive.arrived,2)
+  for(const {side,right,approach,completed,frames} of drive.turns){
+    assert.equal(completed,1)
+    assert.equal(approach,right?5:3)
+    if(!right) continue
+    const angles=frames.slice(1).map(([,,a],i)=>a-frames[i][2]).map(a=>Math.atan2(Math.sin(a),Math.cos(a)))
+    const steps=frames.slice(1).map(([x,y],i)=>Math.hypot(x-frames[i][0],y-frames[i][1]))
+    console.log('U24',side,'frames',frames.length,'peak degrees',Math.max(...angles)*180/Math.PI,'peak metres',Math.max(...steps))
+    assert.ok(angles.filter(a=>a>.01).length>=24)
+    assert.ok(Math.min(...angles)>-.001 && Math.max(...angles)<.075)
+    assert.ok(Math.abs(angles.reduce((a,b)=>a+b,0)-Math.PI/2)<.08)
+    assert.ok(Math.max(...steps)<.42)
+  }
   await page.getByLabel('显示网格').uncheck()
   for(const [name,pos,target] of [
-    ['viaduct',[385,55,76],[224,3,0]],['underpass',[55,2.4,10],[0,4,10]],['skyline',[-398,11,7],[-310,11,6]],
+    ['viaduct',[480,55,76],[319,3,0]],['underpass',[53,6,-11.25],[21,1,-11.25]],['skyline',[-493,11,7],[-405,11,6]],
+    ['widen',[115,6,-12],[66,1,-12]],['approach',[41,7,-11.25],[27,0,-11.25]],
   ]){
     await page.evaluate(([p,q])=>{viewCamera.position.set(...p);viewCamera.lookAt(...q)},[pos,target])
     await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/'+name+'.png',import.meta.url))})
@@ -1993,6 +2038,9 @@ test('R05b: asymmetric template survives refresh and can be brushed onto the roa
 
 test('R05b: a failed template save keeps the draft and selection intact', async t => {
   const {page, errors} = await openEditor(t)
+  const names = page.locator('.asset-name')
+  const before = await names.allTextContents()
+  assert.ok(before.some(name=>name.includes('默认双车道')))
   await page.route('**/api/templates', route => route.request().method() === 'POST'
     ? route.fulfill({status:400, json: {code:400, message:'已存在同名自定义模板', data:null}})
     : route.fallback())
@@ -2004,7 +2052,7 @@ test('R05b: a failed template save keeps the draft and selection intact', async 
   await page.getByText('已存在同名自定义模板').waitFor()
   assert.equal(await panel.locator('.lane-strip').count(), 3)
   assert.equal(await page.evaluate(() => editor.activeProfileId), 'default-2lane')
-  assert.equal(await page.locator('.asset-name').count(), 2)
+  assert.deepEqual(await names.allTextContents(),before)
   assert.deepEqual(errors, [])
 })
 
@@ -3048,7 +3096,7 @@ test('T01: directed cross, drag and click, manual arrows, ban, locate and replay
   assert.deepEqual(auto.overrides,[])
   assert.deepEqual(auto.arrows,[{nodeId:hub,laneId:west,allowedDirections:['LEFT','STRAIGHT','RIGHT'],isManualOverride:false}])
   assert.deepEqual(await page.evaluate(()=>world.children.filter(o=>o.userData.connectorId)
-    .map(o=>o.geometry.attributes.position.count)),[25,25,25])
+    .map(o=>o.geometry.attributes.position.count)),[65,65,65])
   const pointer = await page.evaluate(()=>editor.historyPointer)
   await tap(west)
   await tap(east)
