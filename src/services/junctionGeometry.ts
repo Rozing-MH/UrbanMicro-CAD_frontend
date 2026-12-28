@@ -2,7 +2,8 @@ import type { MeshData, Point2D, RoadNode, RoadSegment, TangentHandleData } from
 import { cutAt, roadSections, type RoadSection } from './roadElevation'
 import { distance } from './polylineGeometry'
 import { computeDefaultTangentHandles } from './tangentHandleService'
-import { rampGrade, transitionLayout, transitionSurface, type Transition } from './rampTransition'
+import { rampGrade, transitionLayout, transitionSurface, type Transition, type JunctionPath } from './rampTransition'
+import { alignRamp, drawnRampLayout, drawnRampSurface, type DrawnRamp } from './drawnRamp'
 
 interface Arm {
   id: string
@@ -12,7 +13,9 @@ interface Arm {
   width: number
 }
 export interface JunctionLayout {
+  previousVertices?: Point2D[]
   transition?: Transition
+  drawnRamp?: DrawnRamp
   arms: Arm[]
   vertices: Point2D[]
 }
@@ -25,7 +28,7 @@ const offset = (p: Point2D, angle: number, r: number) => ({
 /** 每臂依次保存切口右端、左端、到下一臂之间的可调拐点。起始臂按连接顺序固定。 */
 export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment>): JunctionLayout | null {
   if (node.connectedSegmentIds.length < 2) return null
-  const paths: (Omit<Arm, 'section'> & { sections: RoadSection[]; length: number })[] = []
+  const paths: JunctionPath[] = []
   for (const id of node.connectedSegmentIds) {
     const seg = segments.get(id)
     if (!seg || seg.centerLine.length < 2) return null
@@ -39,6 +42,20 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
   }
   const fork = transitionLayout(node,segments,paths)
   if (fork && validFan(node.position,fork.vertices)) return fork
+  const drawn = drawnRampLayout(node,segments,paths)
+  if (drawn && validFan(node.position,drawn.vertices)) {
+    const old = ordinaryLayout(node,paths)
+    if (old && matchesLayout(node,old)) {
+      if (node.tangentHandles?.length || old.vertices.some((v,i)=>distance(v,node.polygonVertices[i])>1e-5)) return old
+      // 历史工程中可精确复算的自动切口只替换显示，不改写工程。
+      drawn.previousVertices = old.vertices
+    }
+    return drawn
+  }
+  return ordinaryLayout(node,paths)
+}
+
+function ordinaryLayout(node: RoadNode, paths:JunctionPath[]): JunctionLayout | null {
   const first = paths[0].heading
   paths.sort((a, b) => gap(first, a.heading) - gap(first, b.heading))
   const n = paths.length
@@ -130,12 +147,16 @@ type Layouts = ReadonlyMap<string, JunctionLayout | null>
 export function travelSections(seg: RoadSegment, cuts: Layouts): RoadSection[] {
   const full = roadSections(seg.centerLine, seg.elevation ?? {startZ:0,endZ:0})
   const a = cuts.get(seg.startNodeId), b = cuts.get(seg.endNodeId)
-  const levelStart = !!a?.transition?.branches.some(p=>p.id===seg.id)
-  const levelEnd = !!b?.transition?.branches.some(p=>p.id===seg.id)
+  const drawnStart = !!a?.drawnRamp?.branches.some(p=>p.id===seg.id)
+  const drawnEnd = !!b?.drawnRamp?.branches.some(p=>p.id===seg.id)
+  const levelStart = drawnStart || !!a?.transition?.branches.some(p=>p.id===seg.id)
+  const levelEnd = drawnEnd || !!b?.transition?.branches.some(p=>p.id===seg.id)
   if (!levelStart && !levelEnd) return full
   const from = a?.arms.find(p=>p.id===seg.id)?.section ?? full[0]
   const to = b?.arms.find(p=>p.id===seg.id)?.section ?? full.at(-1)!
-  return rampGrade(full,from,to,levelStart,levelEnd)
+  const graded = rampGrade(full,from,to,levelStart,levelEnd)
+  return drawnStart || drawnEnd ? alignRamp(graded,from,to,
+    drawnStart ? a?.drawnRamp?.trunk.section : undefined, drawnEnd ? b?.drawnRamp?.trunk.section : undefined) : graded
 }
 
 export function clippedSections(seg: RoadSegment, cuts: Layouts): RoadSection[] | undefined {
@@ -212,6 +233,9 @@ export function junctionSurface(node: RoadNode, layout: JunctionLayout): MeshDat
   const vertices = node.polygonVertices
   if (!matchesLayout(node, layout) || !validFan(node.position, vertices)) return null
   if (layout.transition) return transitionSurface(layout.transition)
+  if (layout.drawnRamp && !node.tangentHandles?.length && vertices.every((p,i)=>distance(p,layout.vertices[i])<1e-5)) {
+    return drawnRampSurface(node,layout.drawnRamp)
+  }
   const ring = []
   for (const [i, arm] of layout.arms.entries()) {
     const k = i*3

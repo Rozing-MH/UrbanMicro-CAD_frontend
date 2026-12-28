@@ -169,7 +169,7 @@ import { dividerBounds, editDivider } from '@/services/dividerRanges'
 import { interval } from '@/utils/junctionMarkings'
 import { buildSegmentGeometry, createSegmentFromPoints } from '@/utils/roadGeometry'
 import { connectorNode, turnAt, turnBan, turnLabel } from '@/services/laneMovements'
-import { getProfileById, laneLayout } from '@/utils/roadProfiles'
+import { getProfileById, laneLayout, isRampProfile } from '@/utils/roadProfiles'
 import { buildMarkingSpecs } from '@/utils/roadMarkings'
 import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
 import {
@@ -777,7 +777,8 @@ function beginDrawAt(target: DrawSnapTarget, continuedProfile?: CrossSectionProf
   const inherited = node?.connectedSegmentIds.length === 1
     ? roadStore.getSegment(node.connectedSegmentIds[0])?.profile
     : undefined
-  pendingProfile = continuedProfile ?? inherited ?? getProfileById(editorStore.activeProfileId)
+  const selected = getProfileById(editorStore.activeProfileId)
+  pendingProfile = continuedProfile ?? (isRampProfile(selected) ? selected : inherited ?? selected)
   pendingAngles = drawAnchorAngles(target.point, startNodeId, target.segmentId, roadStore.segments, roadStore.nodes)
   roadStore.startDrawing(ctx.mode, { ...target.point }, startNodeId, node?.elevation ?? startElevation)
   lastPreviewTarget = target
@@ -818,6 +819,14 @@ function continueFromNode(nodeId: string, profile: CrossSectionProfile): void {
   }
   beginDrawAt({ kind: 'NODE', point: { ...node.position }, nodeId, distancePx: 0 }, profile)
 }
+
+// 连续画完主路后切换到匝道，已有起点也按新选择预览和落笔。
+watch(()=>editorStore.activeProfileId,id=>{
+  const selected = getProfileById(id)
+  if (!pendingProfile || !isRampProfile(selected) && !isRampProfile(pendingProfile)) return
+  pendingProfile = selected
+  if (lastDrawRaw) updateDrawPreview(lastDrawRaw,false)
+})
 
 interface LaneAnchor {
   nodeId: string
@@ -2707,7 +2716,7 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
     let surface = layout && junctionSurface(node, layout)
     if (!surface && layout && !node.tangentHandles?.length && !matchesLayout(node,layout)) {
       // 只替换能按旧算法复算的自动边界。保持工程、历史与手工边界不变。
-      const legacy = legacyBoundary(node,segments)
+      const legacy = layout.previousVertices ?? legacyBoundary(node,segments)
       if (legacy.length === node.polygonVertices.length &&
         legacy.every(v => node.polygonVertices.some(p => distance(v,p) < 1e-5))) {
         surface = junctionSurface({...node,polygonVertices:layout.vertices},layout)

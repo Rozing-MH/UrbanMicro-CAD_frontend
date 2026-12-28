@@ -2,6 +2,10 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U30 手绘匝道
+
+运行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U30|U15|U20|U01|R01/R02|G04" e2e/editor.test.mjs`。六车道端头接两条曲线匝道，检查三条道路的六个切口端点、两次撤销重做、保存重开、旧局部并集轮廓回读。贯通段单侧接双车道匝道，内边与主路步道外缘至少相隔 1 m，保留中分带、黄线与分道线。查看 e2e/.cache/g04/hand-ramp.png 和 hand-merge.png。立交模板回归按 U09 实库步骤运行。
+
 ## U29 两点画标线
 
 在 Frontend 运行 `node --test --test-name-pattern "U29|U28|checkChanges" e2e/editor.test.mjs`。用双向四车道检查反向点选、长度预览、误点、Esc、局部覆盖、三步历史及整段模式。十字信控进口从 30 m 改成 12、40、18 m，读取 Three.js 实线网格并重开。S02 在固定位置对比缩短进口实线及增加中段实线后的真实换道。执行下方 T02 时指定含 U29 校验的后端 jar。

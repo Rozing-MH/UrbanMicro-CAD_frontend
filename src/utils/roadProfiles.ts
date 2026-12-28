@@ -29,6 +29,10 @@ export function mainRoadProfile(count: MainLaneCount): CrossSectionProfile {
   return profile
 }
 
+export function isRampProfile(profile?:CrossSectionProfile) {
+  return profile?.id==='ramp-1lane' || profile?.id==='ramp-2lane'
+}
+
 // 与立交样例的匝道一致，沿绘制方向单行，不附带人行道或中央分隔带。
 export function rampProfile(count: 1 | 2): CrossSectionProfile {
   const profile: CrossSectionProfile = {

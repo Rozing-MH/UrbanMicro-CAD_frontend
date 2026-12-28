@@ -11,10 +11,10 @@ export interface Transition {
   edge: number
 }
 
-type Path = Omit<Arm,'section'> & { sections: RoadSection[]; length: number }
+export type JunctionPath = Omit<Arm,'section'> & { sections: RoadSection[]; length: number }
 
 // 从两条同轴主路和左右平行匝道恢复渐变段。普通十字口和手调切口仍走通用布局。
-export function transitionLayout(node: RoadNode, roads: Map<string,RoadSegment>, paths: Path[]): JunctionLayout | undefined {
+export function transitionLayout(node: RoadNode, roads: Map<string,RoadSegment>, paths: JunctionPath[]): JunctionLayout | undefined {
   if (paths.length !== 4 || node.tangentHandles?.length) return
   const main = paths.filter(p=>(roads.get(p.id)?.profile?.lanes?.length ?? 0) >= 2)
   const ramps = paths.filter(p=>roads.get(p.id)?.profile?.lanes?.length === 1 && p.sections.length >= 7)

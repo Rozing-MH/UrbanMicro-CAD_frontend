@@ -98,9 +98,11 @@ export function useRoadFurniture() {
       mesh.name = band.name
       surface.add(mesh)
     }
-    if (fork) {
-      const main = roads.get(fork.through.id)!
-      const a = fork.entry.section, b = fork.through.section
+    const through = fork?.through ?? layout.drawnRamp?.trunk
+    const entry = fork?.entry ?? layout.drawnRamp?.opposite
+    if (through && entry) {
+      const main = roads.get(through.id)!
+      const a = entry.section, b = through.section
       const arc = Math.hypot(b.x-a.x,b.y-a.y)
       const axis = {nx:(a.y-b.y)/arc,ny:(b.x-a.x)/arc}
       for (const band of sectionBands(main)) {

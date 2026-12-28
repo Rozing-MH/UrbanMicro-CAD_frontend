@@ -3186,6 +3186,106 @@ async function lanePoint(page, id) {
   }, id)
 }
 
+test('U30: hand-drawn curved ramps meet a six-lane road without crossing its curbs', async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  await key('q')
+  await page.evaluate(()=>editor.setActiveProfile('main-6lane'))
+  await click(0,0)
+  await click(90,0)
+  await segments(1)
+  await page.getByText('单车道匝道',{exact:true}).click()
+  await key('c')
+  await click(0,0)
+  await click(22,-32)
+  await click(7,-26)
+  await segments(2)
+  await click(30,19)
+  await click(0,0)
+  await click(12,6)
+  await segments(3)
+  await key('v')
+  const check=async()=>{
+    const [hub]=await junctions(page)
+    assert.ok(hub?.aligned)
+    const stats=await page.evaluate(id=>{
+      const surface=world.children.find(o=>o.userData.isIntersection && o.userData.nodeId===id)
+      const p=surface.geometry.attributes.position
+      const cuts=[...road.segments.values()].map(s=>{
+        const geo=world.children.find(o=>o.userData.segmentId===s.id && !o.userData.isRoadMarking && o.isMesh).geometry
+        const a=geo.attributes.position
+        const k=s.startNodeId===id?0:a.count-2
+        return [k,k+1].map(j=>[a.getX(j),a.getY(j),a.getZ(j)])
+      })
+      const shared=cuts.flat().every(([x,y,z])=>Array.from({length:p.count},(_,i)=>i)
+        .some(i=>Math.abs(x-p.getX(i))+Math.abs(y-p.getY(i))+Math.abs(z-p.getZ(i))<1e-4))
+      return {cuts,shared,details:surface.children.map(c=>c.name),count:p.count}
+    },hub.id)
+    assert.ok(stats.shared && stats.count>30 && stats.details.includes('corner-edge'),JSON.stringify(stats))
+    return stats
+  }
+  await inspectScene(page,'hand-ramp',[15,70,5],[15,0,-3])
+  assert.deepEqual(await page.evaluate(()=>[...road.segments.values()].map(s=>s.profile.totalWidth)),[27,3.5,3.5])
+  const drawn=await check()
+  await key('Control+z')
+  await segments(2)
+  await key('Control+z')
+  await segments(1)
+  await key('Control+y')
+  await segments(2)
+  await key('Control+y')
+  await segments(3)
+  assert.deepEqual(await check(),drawn)
+  await reopenRoads(page,3)
+  assert.deepEqual(await check(),drawn)
+  // 旧工程保存的是局部并集轮廓。重开时只派生新切口，不改写历史中的旧顶点。
+  const saved=await page.evaluate(async()=>{
+    const {legacyBoundary}=await import('/src/services/topologyHealingService.ts')
+    const hub=[...road.nodes.values()].find(n=>n.connectedSegmentIds.length===3)
+    const ring=legacyBoundary(hub,road.segments)
+    road.updateNodeBoundary(hub.id,ring)
+    return ring
+  })
+  await reopenRoads(page,3)
+  assert.deepEqual((await junctions(page))[0].polygon,saved)
+  assert.deepEqual(await check(),drawn)
+  assert.deepEqual(errors,[])
+})
+
+test('U30: draw a two-lane ramp on a through road, keep the median and lane lines',async t=>{
+  const {page,click,segments,key,errors}=await drawingFixture(t)
+  await key('q')
+  await page.evaluate(()=>editor.setActiveProfile('main-6lane'))
+  await click(-85,0)
+  await click(85,0)
+  await segments(1)
+  await page.getByText('双车道匝道',{exact:true}).click()
+  await click(0,0)
+  await click(75,29)
+  await segments(3)
+  await key('v')
+  const check=async()=>{
+    const [node]=await junctions(page)
+    assert.ok(node?.aligned)
+    const gap=await page.evaluate(()=>{
+      const [ramp]=[...road.segments.values()].filter(s=>s.profile.id==='ramp-2lane')
+      const p=world.children.find(o=>o.userData.segmentId===ramp.id && !o.userData.isRoadMarking && o.isMesh)
+        .geometry.attributes.position
+      return Math.min(...Array.from({length:p.count},(_,i)=>p.getZ(i)))-13.5
+    })
+    assert.ok(gap>1,'ramp inner edge must stay outside the sidewalk, gap='+gap)
+    const children=await page.evaluate(id=>world.children.find(o=>o.userData.isIntersection &&
+      o.userData.nodeId===id).children.map(o=>o.name),node.id)
+    for (const name of ['corner-edge','median:CONCRETE','lane-divider','lane-divider-yellow']) {
+      assert.ok(children.includes(name),JSON.stringify(children))
+    }
+  }
+  await inspectScene(page,'hand-merge',[8,68,15],[8,0,6])
+  await check()
+  await reopenRoads(page,3)
+  await check()
+  assert.deepEqual(errors,[])
+})
+
 test('U15 U17: draw single and double lane ramps, keep dividers across a two-arm node',async t=>{
   const {page,click,segments,key,errors}=await drawingFixture(t)
   const search=page.locator('.panel-search input')

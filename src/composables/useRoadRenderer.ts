@@ -325,7 +325,7 @@ export function useRoadRenderer(
     const lines = junctionDividers(layout,surface.geometry,segments,overrides)
     add('lane-divider',lines.white)
     add('lane-divider-yellow',lines.yellow,markingYellowMaterial)
-    if (!layout.transition) add('guide',guideLines(node,layout,segments))
+    if (!layout.transition && !layout.drawnRamp) add('guide',guideLines(node,layout,segments))
     if (node.controlMode !== 'TRAFFIC_LIGHT') return
     for (const arm of layout.arms) {
       const seg = segments.get(arm.id)!

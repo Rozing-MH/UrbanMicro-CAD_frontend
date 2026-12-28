@@ -139,10 +139,11 @@ function fanHeight(surface:THREE.BufferGeometry) {
 export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeometry,
   roads:Map<string,RoadSegment>, overrides:MarkingOverrides) {
   const fork = layout.transition
-  const arms = fork ? [fork.entry,fork.through] : layout.arms
+  const drawn = layout.drawnRamp
+  const arms = fork ? [fork.entry,fork.through] : drawn ? (drawn.opposite ? [drawn.opposite,drawn.trunk] : []) : layout.arms
   const crossing = arms.length>2
   const taper = medianShift(layout,roads)
-  const height = fork ? () => fork.entry.section.z : fanHeight(surface)
+  const height = fork ? () => fork.entry.section.z : drawn ? ()=>drawn.trunk.section.z : fanHeight(surface)
   const white:number[] = [], yellow:number[] = []
   for (const [i,a] of arms.entries()) for (const b of arms.slice(i+1)) {
     if (!fork && Math.cos(a.heading-b.heading) > (crossing ? -.94 : -.65)) continue
@@ -192,7 +193,13 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
           }
         }
       }
-      if (line.style===other.style) paint(0,length,line.style)
+      const rampEdge = line.kind==='WHITE_SOLID' && drawn?.branches.some(({section:s})=>
+        ((s.x-q.x)*q.nx+(s.y-q.y)*q.ny)*sb*line.offset>0)
+      if (rampEdge && line.style==='SOLID_WHITE' && other.style==='SOLID_WHITE') {
+        // 渐变侧允许分合流，到导流鼻前恢复连续边线。
+        paint(0,length*.7,'DASHED_WHITE')
+        paint(length*.7,length,'SOLID_WHITE')
+      } else if (line.style===other.style) paint(0,length,line.style)
       else {
         paint(0,length/2,line.style)
         paint(length/2,length,other.style)
