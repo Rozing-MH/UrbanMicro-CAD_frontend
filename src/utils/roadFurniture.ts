@@ -71,8 +71,8 @@ export function sectionBands({profile, elevation}: RoadSegment): Band[] {
 }
 
 /** 与路面共用断面采样及切口，平面、侧壁和端盖各用独立顶点，保留硬边法线。 */
-export function sweepBand(sections: RoadSection[], band: Band): THREE.BufferGeometry {
-  const {lo,hi,base,top,name} = band
+export function sweepBand(sections: RoadSection[], band: Band, entry?:Band): THREE.BufferGeometry {
+  const {base,name} = band
   const positions: number[] = [], indices: number[] = []
   const quad = (...points: number[][]) => {
     const i = positions.length/3
@@ -80,6 +80,13 @@ export function sweepBand(sections: RoadSection[], band: Band): THREE.BufferGeom
     indices.push(i,i+1,i+2, i,i+2,i+3)
   }
   const rings = sections.map(s => {
+    let {lo,hi,top}=band
+    if (entry) {
+      const t=s.arc/sections.at(-1)!.arc, u=1-t*t*(3-2*t)
+      lo+=(entry.lo-lo)*u
+      hi+=(entry.hi-hi)*u
+      top+=(entry.top-top)*u
+    }
     const height = name === 'lining' ? Math.min(top, Math.max(.2, -s.z-.1)) : top
     const point = (d: number, h: number) => [s.x+s.nx*d, s.z+h, s.y+s.ny*d]
     return [point(lo,base),point(lo,height),point(hi,height),point(hi,base)]

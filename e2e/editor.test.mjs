@@ -3270,6 +3270,135 @@ async function lanePoint(page, id) {
   }, id)
 }
 
+test('U33: taper the median to zero and reject widening over a nearby ramp endpoint',async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  const profile=id=>page.evaluate(id=>editor.setActiveProfile(id),id)
+  await profile('default-2lane')
+  await click(-90,0)
+  await click(0,0)
+  await segments(1)
+  await profile('main-6lane')
+  await click(90,0)
+  await segments(2)
+  await key('Escape')
+  await key('q')
+  await profile('ramp-1lane')
+  await click(0,0)
+  await page.keyboard.down('Alt')
+  await click(-72,-11)
+  await page.keyboard.up('Alt')
+  await segments(3)
+  await click(0,0)
+  await click(75,42)
+  await segments(4)
+  await key('v')
+  const before=await sectionState(page)
+  const widths=await page.evaluate(()=>{
+    const hub=world.children.find(o=>o.userData.isIntersection)
+    const p=hub.children.find(o=>o.name==='median:CONCRETE').geometry.attributes.position
+    const width=i=>Math.abs(p.getZ(i)-p.getZ(i+2))
+    return [width(0),width(4)].sort()
+  })
+  assert.deepEqual(widths,[0,2])
+  await profile('main-6lane')
+  await key('u')
+  await click(-60,0)
+  await page.locator('.toast').filter({hasText:/匝道间距不足|匝道转弯过急/}).waitFor({timeout:3000})
+  assert.deepEqual(await sectionState(page),before)
+  await key('Control+z')
+  await segments(3)
+  await key('Control+y')
+  await segments(4)
+  await reopenRoads(page,4)
+  assert.deepEqual(await sectionState(page),before)
+  await inspectScene(page,'opposed-median',[0,75,1],[0,0,0])
+  assert.deepEqual(errors,[])
+})
+
+test('U33: widen a graded trunk, branch towards both ends, change width and reopen',async t=>{
+  const {page,click,move,key,segments,errors}=await drawingFixture(t)
+  const profile=id=>page.evaluate(id=>editor.setActiveProfile(id),id)
+  await profile('main-4lane')
+  await click(-90,0)
+  await click(0,0)
+  await segments(1)
+  await profile('main-6lane')
+  await key('PageUp')
+  await move(90,0)
+  assert.match(await page.locator('.hud-metrics').innerText(),/宽 27m/)
+  await click(90,0)
+  await segments(2)
+  await key('Escape')
+  await key('F1')
+  await key('q')
+  const check=async count=>{
+    const [hub]=await junctions(page)
+    assert.ok(hub?.aligned && hub.arms.length===count)
+    return page.evaluate(id=>{
+      const mesh=world.children.find(o=>o.userData.isIntersection && o.userData.nodeId===id)
+      const p=mesh.geometry.attributes.position
+      const ports=[...road.segments.values()].map(s=>{
+        const a=world.children.find(o=>o.userData.segmentId===s.id && !o.userData.isRoadMarking && o.isMesh)
+          .geometry.attributes.position
+        const k=s.startNodeId===id ? 0 : a.count-2
+        for (const j of [k,k+1]) {
+          if (!Array.from({length:p.count},(_,i)=>i).some(i=>Math.abs(a.getX(j)-p.getX(i))+
+            Math.abs(a.getY(j)-p.getY(i))+Math.abs(a.getZ(j)-p.getZ(i))<1e-4)) throw Error('切口未共边 '+s.id)
+        }
+        const remote=s.centerLine.at(s.startNodeId===id ? -1 : 0)
+        const x=a.getX(k)
+        if (x*remote.x<=0) throw Error('匝道接错主路方向')
+        return [x,a.getY(k),a.getZ(k),a.getZ(k+1),s.profile.totalWidth]
+      })
+      for (const [x,z] of ports.slice(2)) {
+        const host=ports[x<0?0:1]
+        if (x!==host[0] || z!==host[1]) throw Error('切面错位 '+JSON.stringify(ports))
+      }
+      for (const name of ['corner-edge','median:CONCRETE','lane-divider','lane-divider-yellow']) {
+        if (!mesh.children.some(o=>o.name===name)) throw Error(name)
+      }
+      return ports
+    },hub.id)
+  }
+  await profile('ramp-1lane')
+  await click(0,0)
+  await click(80,-44)
+  await segments(3)
+  const first=await check(3)
+  assert.deepEqual(first.slice(0,2).map(p=>p[4]),[20,27])
+  await profile('ramp-2lane')
+  await click(-80,-42)
+  await click(0,0)
+  await segments(4)
+  await check(4)
+  await profile('ramp-1lane')
+  await click(0,0)
+  await click(-75,46)
+  await segments(5)
+  await key('v')
+  const widened=await check(5)
+  await profile('main-6lane')
+  await key('u')
+  await click(-65,0)
+  await page.waitForFunction(()=>[...road.segments.values()][0].profile.totalWidth===27)
+  const equal=await check(5)
+  assert.notDeepEqual(equal,widened)
+  await key('Control+z')
+  assert.deepEqual(await check(5),widened)
+  await key('Control+z')
+  await segments(4)
+  await key('Control+y')
+  await segments(5)
+  await key('Control+y')
+  assert.deepEqual(await check(5),equal)
+  await key('Control+z')
+  await reopenRoads(page,5)
+  assert.deepEqual(await check(5),widened)
+  await inspectScene(page,'opposed',[0,94,0],[0,0,-1])
+  await inspectScene(page,'opposed-angle',[58,31,58],[0,0,0])
+  assert.deepEqual(errors,[])
+})
+
 test('U31 U32: a short curved ramp keeps its mouth and follows the edited preview', async t=>{
   const {page,click,key,move,segments,errors}=await drawingFixture(t)
   await key('q')

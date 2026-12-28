@@ -18,8 +18,8 @@ export interface DrawnRamp {
   branches: Arm[]
   ring: PavedPoint[]
   spine?: RoadSection[]
-  grade: number
-  neighbors: Map<string,Neighbor>
+  frontCount: number
+  connections: Map<string,{branch:Arm,host:Arm,grade:number,neighbor:Neighbor}>
 }
 
 const ease = (t:number)=>t*t*(3-2*t)
@@ -33,15 +33,16 @@ function grade(path:JunctionPath) {
 }
 
 // 两切面间用三次 Hermite 曲线接顺主线。纵断面经过节点，接回两侧原纵坡。
-function mainSpine(a:RoadSection,b:RoadSection,back:number,front:number,z:number) {
+function mainSpine(a:RoadSection,b:RoadSection,back:number,front:number,z:number,both:boolean) {
   const length=back+front, ga=(z-a.z)/back, gb=(b.z-z)/front
   const g=ga*gb>0 ? 2*ga*gb/(ga+gb) : 0
   // 给凹入的导流鼻留出最后一排独立三角形。
   const step=Math.min(2,length/4)
-  const count=Math.max(8,Math.ceil((length-step)/.9))
+  const first=both ? step : 0
+  const count=Math.max(8,Math.ceil((length-step-first)/.9))
   const rows=[a]
-  for (let i=1;i<=count;i++) {
-    const arc=(length-step)*i/count, t=arc/length, u=1-t
+  for (let i=both?0:1;i<=count;i++) {
+    const arc=first+(length-step-first)*i/count, t=arc/length, u=1-t
     const pos=(p:number,q:number,v:number,w:number)=>p+(q-p)*ease(t)+length*t*u*(u*v-t*w)
     const dir=(p:number,q:number,v:number,w:number)=>6*t*u*(q-p)/length+u*(1-3*t)*v+t*(3*t-2)*w
     const dx=dir(a.x,b.x,a.ny,b.ny), dy=dir(a.y,b.y,-a.nx,-b.nx)
@@ -54,46 +55,34 @@ function mainSpine(a:RoadSection,b:RoadSection,back:number,front:number,z:number
   return [...rows,b]
 }
 
-/** 在主路真实切面外排布分口，从内到外累计各匝道的全宽和导流鼻间距。 */
-export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, paths:JunctionPath[]): JunctionLayout | undefined {
-  const ramps = paths.filter(p=>isRampProfile(roads.get(p.id)!.profile))
-  const main = paths.filter(p=>!ramps.includes(p))
-  if (!ramps.length || !main.length || main.length>2) return
-  if (main.some(p=>p.width!==main[0].width || p.width<=Math.max(...ramps.map(r=>r.width)) ||
-    (roads.get(p.id)!.profile?.lanes?.length ?? 0)<2)) return
-  const origin = node.position
-  const sample = (p:JunctionPath,reach:number)=>cutAt(p.sections,p.start?reach:p.length-reach)
-  const probes = ramps.map(p=>sample(p,Math.min(40,p.length*.7)))
-  const along = (p:Point2D,angle:number)=>(p.x-origin.x)*Math.cos(angle)+(p.y-origin.y)*Math.sin(angle)
-  const [front,back] = main.sort((a,b)=>along(probes[0],b.heading)-along(probes[0],a.heading))
-  const theta = front.heading
-  if (back && Math.cos(theta-back.heading)>-.65) return
-  const reach = Math.min(front.width*.8,front.length*.4,...probes.map(p=>along(p,theta)*.55))
-  if (reach<2) return
-  const arm = (p:JunctionPath,d:number):Arm=>({
-    id:p.id,start:p.start,heading:p.heading,width:p.width,section:sample(p,d),
-  })
-  const trunk = arm(front,reach)
-  const run = back ? Math.min(back.length*.45,front.width*1.8) : 0
-  const opposite = back && arm(back,run)
-  const head = oriented(trunk,true,reach+run)
-  const spine = opposite && mainSpine(oriented(opposite,false,0),head,run,reach,node.elevation)
-  const slope = grade(front)
+type Probe = {path:JunctionPath,point:Point2D}
+const sample = (p:JunctionPath,reach:number)=>cutAt(p.sections,p.start?reach:p.length-reach)
+const arm = (p:JunctionPath,d:number):Arm=>({
+  id:p.id,start:p.start,heading:p.heading,width:p.width,section:sample(p,d),
+})
+function along(origin:Point2D,p:Point2D,heading:number) {
+  return (p.x-origin.x)*Math.cos(heading)+(p.y-origin.y)*Math.sin(heading)
+}
+
+// 每端按离开节点的方向独立放置切口。端内从右到左排列，恰好组成逆时针外轮廓。
+function rampEnd(origin:Point2D,host:JunctionPath,probes:Probe[],reach:number,
+  connections:DrawnRamp['connections']) {
+  const trunk=arm(host,reach)
+  const head=oriented(trunk,true,0)
+  const slope=grade(host)
   const at = (x:number,y:number)=>{
     const p=across(head,y)
     return {x:p.x+head.ny*x,y:p.y-head.nx*x,z:head.z+slope*x}
   }
-  const branches:Arm[] = []
-  const neighbors=new Map<string,Neighbor>()
   const inner=new Map<number,{rows:RoadSection[],width:number}>()
-  const trunkRows=front.start ? [trunk.section,...front.sections.filter(s=>s.arc>trunk.section.arc)]
-    : [...front.sections.filter(s=>s.arc<trunk.section.arc),trunk.section]
+  const trunkRows=host.start ? [trunk.section,...host.sections.filter(s=>s.arc>trunk.section.arc)]
+    : [...host.sections.filter(s=>s.arc<trunk.section.arc),trunk.section]
   const mouths = [{arm:trunk,offset:0}]
-  const ordered = ramps.map((p,i)=>{
-    const q=probes[i]
-    const base=sample(front,Math.min(front.length,along(q,theta)))
+  const ordered = probes.map(({path:p,point:q})=>{
+    const advance=along(origin,q,host.heading)
+    const base=sample(host,Math.min(host.length,advance))
     const lateral=(q.x-base.x)*head.nx+(q.y-base.y)*head.ny
-    return {p,lateral,angle:Math.atan2(Math.abs(lateral),along(q,theta))}
+    return {p,lateral,angle:Math.atan2(Math.abs(lateral),advance)}
   }).sort((a,b)=>a.angle-b.angle || a.p.id.localeCompare(b.p.id))
   let low=-trunk.width, high=trunk.width
   for (const [i,{p,lateral}] of ordered.entries()) {
@@ -105,12 +94,11 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
     const sign = p.start ? 1 : -1
     branch.section = {...branch.section,...at(0,offset),nx:head.nx*sign,ny:head.ny*sign}
     branch.heading = Math.atan2(-head.nx,head.ny)
-    branches.push(branch)
     mouths.push({arm:branch,offset})
     const side=Math.sign(offset)
     const adjacent=inner.get(side) ?? {rows:trunkRows,width:trunk.width}
     const neighbor={rows:adjacent.rows,spacing:p.width+adjacent.width}
-    neighbors.set(p.id,neighbor)
+    connections.set(p.id,{branch,host:trunk,grade:slope,neighbor})
     // 下一条匝道以已经接顺的内侧道路为界，避免两条独立渐变在切口外再次相交。
     if (ordered.slice(i+1).some(o=>Math.sign(o.lateral)===side)) {
       const a=p.start?branch.section:p.sections[0], b=p.start?p.sections.at(-1)!:branch.section
@@ -119,51 +107,105 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
     }
   }
   mouths.sort((a,b)=>a.offset-b.offset)
-  const arms = mouths.map(m=>m.arm)
-  if (opposite) arms.push(opposite)
-  const vertices:Point2D[] = [], ring:PavedPoint[] = []
-  const push=(...points:PavedPoint[])=>vertices.push(...points.map(({x,y})=>({x,y})))
-  function corner(a:PavedPoint,b:PavedPoint,curve:(t:number)=>PavedPoint,mid=curve(.5)) {
-    push(a,b,mid)
-    ring.push(a,b)
-    for (let i=1;i<24;i++) ring.push(curve(i/24))
-  }
-  for (const [i,{arm,offset}] of mouths.entries()) {
-    const a = at(0,offset-arm.width), b = at(0,offset+arm.width)
-    const next = mouths[i+1]
-    if (next) {
-      const radius = (next.offset-next.arm.width-offset-arm.width)/2
-      corner(a,b,t=>at(-radius*Math.sin(Math.PI*t),offset+arm.width+radius*(1-Math.cos(Math.PI*t))),
-        at(0,offset+arm.width+radius))
-    } else if (!spine) {
-      const radius = (high-low)/2
-      corner(a,b,t=>at(-radius*Math.sin(Math.PI*t),(high+low)/2+radius*Math.cos(Math.PI*t)))
-    } else {
-      const side=(s:RoadSection,start:number,end:number)=>across(s,start+(end-start)*ease(s.arc/head.arc))
-      const mid=cutAt(spine,head.arc/2)
-      // 保存的控制点按半程取值，两侧轮廓与车道线使用同一组纵断面。
-      push(a,b,side(mid,trunk.width,high))
-      push(across(spine[0],trunk.width),across(spine[0],-trunk.width),side(mid,-trunk.width,low))
-      ring.push(a,b,...spine.slice(0,-1).reverse().map(s=>side(s,trunk.width,high)),
-        ...spine.slice(0,-1).map(s=>side(s,-trunk.width,low)))
-    }
-  }
-  return {arms,vertices,drawnRamp:{trunk,opposite,branches,ring,spine,grade:slope,neighbors}}
+  return {trunk,mouths,at,low,high,reach}
 }
 
-/** 贯通段按同里程左右两点成带，避免跨弯坡长三角切穿标线。仅凹鼻与端头单独剖分。 */
+type RampEnd=NonNullable<ReturnType<typeof rampEnd>>
+
+/** 单臂端头或贯通主路。按前探点在两条主路切向的投影分组，反向绘制不改变去向。 */
+export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, paths:JunctionPath[]): JunctionLayout | undefined {
+  const ramps=paths.filter(p=>isRampProfile(roads.get(p.id)!.profile))
+  const main=paths.filter(p=>!ramps.includes(p))
+  if (!ramps.length || !main.length || main.length>2) return
+  if (main.some(p=>(roads.get(p.id)!.profile?.lanes?.length ?? 0)<2)) return
+  if (main.length===2 && Math.cos(main[0].heading-main[1].heading)>-.65) return
+  const origin=node.position
+  const groups=main.map(host=>({host,probes:[] as Probe[]}))
+  for (const path of ramps) {
+    const point=sample(path,Math.min(40,path.length*.7))
+    const score=(i:number)=>along(origin,point,main[i].heading)
+    const group=groups[main.length===2 && score(1)>score(0)?1:0]
+    if (path.width>=group.host.width) return
+    group.probes.push({path,point})
+  }
+  if (!groups[0].probes.length) groups.reverse()
+  const both=groups.length===2 && groups[1].probes.length>0
+  const width=Math.max(...main.map(p=>p.width))
+  const connections:DrawnRamp['connections']=new Map()
+  function build({host,probes}:typeof groups[number]) {
+    // 两端都有导流鼻时，给中间变宽段留出距离，同时保留各匝道接回原线的空间。
+    const reach=probes.length
+      ? Math.min(width*(both ? 1.6 : .8),host.length*.4,
+        ...probes.map(p=>along(origin,p.point,host.heading)*(both ? .72 : .55)))
+      : Math.min(host.length*.45,width*1.8)
+    if (reach<2) return
+    return rampEnd(origin,host,probes,reach,connections)
+  }
+  const front=build(groups[0]), back=groups[1] && build(groups[1])
+  if (!front || (groups[1] && !back)) return
+  const trunk=front.trunk, opposite=back?.trunk
+  const spine=back && mainSpine(oriented(back.trunk,false,0),oriented(trunk,true,front.reach+back.reach),
+    back.reach,front.reach,node.elevation,both)
+  const arms:Arm[]=[], vertices:Point2D[]=[], ring:PavedPoint[]=[]
+  const push=(...points:PavedPoint[])=>vertices.push(...points.map(({x,y})=>({x,y})))
+  let frontCount=0
+  function appendEnd({mouths,at,low,high}:RampEnd,side?:{mid:PavedPoint,points:PavedPoint[]}) {
+    for (const [i,{arm,offset}] of mouths.entries()) {
+      arms.push(arm)
+      const a=at(0,offset-arm.width), b=at(0,offset+arm.width)
+      const next=mouths[i+1]
+      ring.push(a,b)
+      if (!next && side) {
+        if (!frontCount) frontCount=ring.length
+        push(a,b,side.mid)
+        ring.push(...side.points)
+        continue
+      }
+      const radius=next ? (next.offset-next.arm.width-offset-arm.width)/2 : (high-low)/2
+      const center=next ? offset+arm.width+radius : (high+low)/2
+      // 导流鼻凹入铺面，端头绕过节点闭合。保留旧自动控制点位置。
+      push(a,b,at(next?0:-radius,center))
+      for (let j=1;j<24;j++) {
+        const angle=Math.PI*j/24
+        ring.push(at(-radius*Math.sin(angle),center+(next?-1:1)*radius*Math.cos(angle)))
+      }
+    }
+  }
+  if (back && spine) {
+    const side=(start:number,end:number,reverse:boolean)=>{
+      const length=spine.at(-1)!.arc
+      const edge=(s:RoadSection)=>across(s,start+(end-start)*ease(s.arc/length))
+      const points=spine.slice(1,-1).map(edge)
+      return {mid:edge(cutAt(spine,length/2)),points:reverse?points.reverse():points}
+    }
+    // 背向切口的局部右侧对应整段的左侧。
+    appendEnd(front,side(-back.low,front.high,true))
+    appendEnd(back,side(-back.high,front.low,false))
+  } else appendEnd(front)
+  const branches=Array.from(connections.values(),c=>c.branch)
+  return {arms,vertices,drawnRamp:{trunk,opposite,branches,ring,spine,frontCount,connections}}
+}
+
+/** 中间按里程逐排成带，独立剖分两端凹鼻，禁止长三角形跨越整个变坡区。 */
 export function drawnRampSurface(node:RoadNode, ramp:DrawnRamp): MeshData {
-  const ring=ramp.ring, n=ring.length
-  const points = [{...node.position,z:node.elevation},...ring]
-  const steps=(ramp.spine?.length ?? 1)-1
-  const cap=ring.slice(0,steps ? n-2*steps+1 : n)
-  if (steps) cap.push(ring[n-1])
-  const faces = ShapeUtils.triangulateShape(cap.map(p=>new Vector2(Math.fround(p.x),Math.fround(p.y))),[])
-  const index=(i:number)=>steps && i===cap.length-1 ? n : i+1
-  const indices=faces.flatMap(([a,b,c])=>[index(a),index(c),index(b)])
-  for (let i=1;i<steps;i++) {
-    const lo=n+1-i, hi=n-2*steps+i
-    indices.push(lo-1,hi,lo,lo-1,hi+1,hi)
+  const {ring,spine,frontCount}=ramp
+  const points=[{...node.position,z:node.elevation},...ring]
+  const indices:number[]=[]
+  function cap(ids:number[]) {
+    const polygon=ids.map(i=>new Vector2(Math.fround(points[i].x),Math.fround(points[i].y)))
+    for (const [a,b,c] of ShapeUtils.triangulateShape(polygon,[])) indices.push(ids[a],ids[c],ids[b])
+  }
+  const ids=ring.map((_,i)=>i+1)
+  if (!spine) cap(ids)
+  else {
+    const steps=spine.length-1, n=ring.length
+    // 每端最靠近切口的一排封住导流鼻，其余断面沿外环两侧相向编号。
+    cap([n,...ids.slice(0,frontCount+1)])
+    cap(ids.slice(frontCount+steps-2,n-steps+2))
+    for (let i=1;i<steps-1;i++) {
+      const lo=n+1-i, hi=frontCount+i
+      indices.push(lo-1,hi,lo,lo-1,hi+1,hi)
+    }
   }
   return {
     positions:new Float32Array(points.flatMap(p=>[p.x,p.z,p.y])),

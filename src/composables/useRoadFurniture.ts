@@ -105,9 +105,20 @@ export function useRoadFurniture() {
       const a = entry.section, b = through.section
       const arc = Math.hypot(b.x-a.x,b.y-a.y)
       const axis = {nx:(a.y-b.y)/arc,ny:(b.x-a.x)/arc}
-      for (const band of sectionBands(main)) {
-        if (!band.name.startsWith('median:')) continue
-        const geo = sweepBand(layout.drawnRamp?.spine ?? [{...a,...axis,arc:0},{...b,...axis,arc}],band)
+      const spine=layout.drawnRamp?.spine
+      const median=(road:RoadSegment,reverse:boolean)=>{
+        const band=sectionBands(road).find(s=>s.name.startsWith('median:'))
+        return band && reverse ? {...band,lo:-band.hi,hi:-band.lo} : band
+      }
+      const endBand=median(main,!!spine && !through.start)
+      const startBand=spine && median(roads.get(entry.id)!,entry.start)
+      const template=endBand ?? startBand
+      if (template) {
+        // 无中分带的一端收尖到路面，偏心断面按行进方向镜像。
+        const tip={...template,lo:0,hi:0,top:0}
+        const band=endBand ?? tip
+        const geo = sweepBand(spine ?? [{...a,...axis,arc:0},{...b,...axis,arc}],band,
+          spine ? startBand ?? tip : undefined)
         const mesh = new THREE.Mesh(geo,material(band.color))
         mesh.name = band.name
         surface.add(mesh)

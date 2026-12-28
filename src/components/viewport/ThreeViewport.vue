@@ -821,11 +821,10 @@ function continueFromNode(nodeId: string, profile: CrossSectionProfile): void {
   beginDrawAt({ kind: 'NODE', point: { ...node.position }, nodeId, distancePx: 0 }, profile)
 }
 
-// 连续画完主路后切换到匝道，已有起点也按新选择预览和落笔。
+// 端点默认继承前一段断面。起笔后明确切换断面时，主路变宽和匝道均按新选择落笔。
 watch(()=>editorStore.activeProfileId,id=>{
-  const selected = getProfileById(id)
-  if (!pendingProfile || !isRampProfile(selected) && !isRampProfile(pendingProfile)) return
-  pendingProfile = selected
+  if (!pendingProfile) return
+  pendingProfile = getProfileById(id)
   if (lastDrawRaw) updateDrawPreview(lastDrawRaw,false)
 })
 

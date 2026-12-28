@@ -119,6 +119,32 @@ function boundaries(arm:Arm, entering:boolean, seg:RoadSegment, overrides:Markin
   })
 }
 
+type Boundary=ReturnType<typeof boundaries>[number]
+
+// 变宽段以分向线为基准，从内向外配对。单侧增减的车道在窄端外缘渐入或收束。
+function taperPairs(from:Boundary[],to:Boundary[]) {
+  const pairs=new Map<Boundary,Boundary>()
+  function split(lines:Boundary[]) {
+    const yellow=lines.filter(l=>l.kind==='YELLOW_SOLID')
+    const center=yellow.length ? yellow.reduce((sum,l)=>sum+l.offset,0)/yellow.length : 0
+    return (side:number,kind:Boundary['kind'])=>lines.filter(l=>l.kind===kind && (l.offset-center)*side>0)
+      .sort((l,r)=>side*(l.offset-r.offset))
+  }
+  const start=split(from),end=split(to)
+  for (const side of [-1,1]) {
+    const yellowA=start(side,'YELLOW_SOLID')[0],yellowB=end(side,'YELLOW_SOLID')[0]
+    if (yellowA && yellowB) pairs.set(yellowA,yellowB)
+    const a=start(side,'WHITE_SOLID')[0],b=end(side,'WHITE_SOLID')[0]
+    if (!a || !b) continue
+    pairs.set(a,b)
+    const first=start(side,'WHITE_DASHED'),last=end(side,'WHITE_DASHED')
+    for (let k=0;k<Math.max(first.length,last.length);k++) {
+      pairs.set(first[k] ?? {...last[k],offset:a.offset},last[k] ?? {...first[k],offset:b.offset})
+    }
+  }
+  return pairs
+}
+
 // 普通路口的中心、切口与圆角可能不等高。按实际扇形三角面插值，避免坡口吞线。
 function fanHeight(surface:THREE.BufferGeometry) {
   const pos = surface.getAttribute('position')
@@ -159,13 +185,14 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
     const length=drawn?.spine?.at(-1)?.arc ?? Math.hypot(p.x-q.x,p.y-q.y)
     if (length<.3) continue
     const sa=a.start ? -1 : 1, sb=b.start ? 1 : -1
-    for (const line of from) {
+    const pairs=drawn && taperPairs(from,to)
+    for (const line of pairs?.keys() ?? from) {
       // 渐变区已有黄线、外缘与分岔线，横向路口保留原有中心导向线。
       if ((fork || crossing) && line.kind!=='WHITE_DASHED') continue
       if (line.kind==='WHITE_SOLID' && Math.abs(line.offset)+MARKING_WIDTH/2>=a.width-1e-5) continue
       const shift = line.kind==='WHITE_SOLID' ? undefined : taper
       const target = fiveToThree ? [5,3,-1,1,-1,0][line.laneIndex ?? -1] : undefined
-      const other=to.find(r=>r.kind===line.kind && (fiveToThree ? r.laneIndex===target :
+      const other=pairs ? pairs.get(line) : to.find(r=>r.kind===line.kind && (fiveToThree ? r.laneIndex===target :
         Math.abs(r.offset-line.offset-(shift?.shift ?? 0))<.001))
       if (!other) continue
       const point=(s:number,d:number)=>{
@@ -197,12 +224,20 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
           }
         }
       }
-      const rampEdge = line.kind==='WHITE_SOLID' && drawn?.branches.some(({section:s})=>
-        ((s.x-q.x)*q.nx+(s.y-q.y)*q.ny)*sb*line.offset>0)
-      if (rampEdge && line.style==='SOLID_WHITE' && other.style==='SOLID_WHITE') {
-        // 渐变侧允许分合流，到导流鼻前恢复连续边线。
-        paint(0,length*.7,'DASHED_WHITE')
-        paint(length*.7,length,'SOLID_WHITE')
+      const joins=(arm:typeof a,sign:number)=>drawn?.branches.some(branch=>{
+        if (drawn.connections.get(branch.id)?.host!==arm) return false
+        const s=branch.section, h=arm.section
+        return ((s.x-h.x)*h.nx+(s.y-h.y)*h.ny)*sign*line.offset>0
+      })
+      const atStart=line.kind==='WHITE_SOLID' && joins(a,sa)
+      const atEnd=line.kind==='WHITE_SOLID' && joins(b,sb)
+      if (drawn && !from.includes(line)) paint(length*.3,length,other.style)
+      else if (drawn && !to.includes(other)) paint(0,length*.7,line.style)
+      else if ((atStart || atEnd) && line.style==='SOLID_WHITE' && other.style==='SOLID_WHITE') {
+        const lo=atStart ? length*.3 : 0, hi=atEnd ? length*.7 : length
+        paint(0,lo,'SOLID_WHITE')
+        paint(lo,hi,'DASHED_WHITE')
+        paint(hi,length,'SOLID_WHITE')
       } else if (line.style===other.style) paint(0,length,line.style)
       else {
         paint(0,length/2,line.style)

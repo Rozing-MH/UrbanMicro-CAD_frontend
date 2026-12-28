@@ -29,6 +29,53 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   return {node,roads,ramp,main,lateral,add,point,origin}
 }
 
+describe('U33 变宽与双向分口',()=>{
+  for (const mixed of [false,true]) for (const widened of [false,true]) for (const reverse of [false,true]) {
+    it(`主路变宽 ${widened}，双向 ${mixed}，反画 ${reverse}`,()=>{
+      const {node,roads,add,point,origin}=fixture(6,true,1,reverse)
+      roads.clear()
+      node.connectedSegmentIds=[]
+      const east=add('east',mainRoadProfile(6),buildQuadraticCenterLine(origin,point(60,0),point(120,13)),10)
+      const west=add('west',mainRoadProfile(widened?4:6),buildQuadraticCenterLine(origin,point(-60,0),point(-120,8)),4)
+      const links=[
+        [add('out',rampProfile(1),[origin,point(95,48)],6),east],
+        [add('in',rampProfile(2),[origin,point(mixed?-100:100,-52)],7),mixed?west:east],
+      ]
+      if (mixed) {
+        links.push([add('north',rampProfile(1),[origin,point(-105,52)],3),west])
+        links.push([add('south',rampProfile(1),[origin,point(90,74)],9),east])
+      }
+      const layout=junctionLayout(node,roads)!
+      expect(layout?.drawnRamp).toBeDefined()
+      checkRampFit(node,roads,layout)
+      const mesh=junctionSurface({...node,polygonVertices:layout.vertices},layout)!
+      expect(mesh.indices.length).toBe((mesh.positions.length/3-3)*3)
+      const cuts=new Map([[node.id,layout]])
+      for (const arm of layout.arms) {
+        const s=arm.section
+        for (const sign of [-1,1]) {
+          const x=Math.fround(s.x+sign*arm.width*s.nx),y=Math.fround(s.y+sign*arm.width*s.ny)
+          expect(mesh.indices.some(i=>mesh.positions[3*i]===x && mesh.positions[3*i+2]===y &&
+            mesh.positions[3*i+1]===Math.fround(s.z))).toBe(true)
+        }
+      }
+      for (const [branch,host] of links) {
+        const rows=clippedSections(branch,cuts)!
+        const main=clippedSections(host,cuts)!
+        const [port,next]=reverse ? rows.slice(-2).reverse() : rows
+        const head=main.at(reverse?-1:0)!
+        expect(port.z).toBeCloseTo(head.z,6)
+        expect(port.nx).toBeCloseTo(head.nx,6)
+        expect(port.ny).toBeCloseTo(head.ny,6)
+        const slope=(host.elevation[reverse?'startZ':'endZ']-node.elevation)/host.length
+        expect((next.z-port.z)/Math.abs(next.arc-port.arc)).toBeCloseTo(slope,2)
+        expect(Math.min(...rows.map(s=>distance(s,projectOnPolyline(s,main)!))))
+          .toBeGreaterThan((host.profile.totalWidth+branch.profile.totalWidth)/2)
+      }
+    })
+  }
+})
+
 describe('U31 弯坡主路同侧分口',()=>{
   for (const side of [1,-1]) for (const reverse of [true,false]) for (const through of [true,false]) {
     it(`方向 ${side}，反画 ${reverse}，贯通 ${through}`,()=>{

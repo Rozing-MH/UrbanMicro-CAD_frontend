@@ -209,6 +209,12 @@ export class UpgradeSegmentCommand implements ICommand {
       for (const id of [segment.startNodeId, segment.endNodeId]) {
         const node = store.getNode(id)
         if (!node || node.connectedSegmentIds.length < 2) continue
+        try {
+          checkRampFit(node,segments)
+        } catch (error) {
+          this.conflictMessage=error instanceof Error ? error.message : '主路与匝道之间空间不足'
+          throw error
+        }
         boundaries.set(id, node)
         updated.set(id, sectionBoundary(node, store.nodes, store.segments, segments))
       }
