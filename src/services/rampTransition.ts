@@ -55,15 +55,16 @@ export function transitionLayout(node: RoadNode, roads: Map<string,RoadSegment>,
   return {arms,vertices,transition:{entry,through,branches,edge:end}}
 }
 
-/** 保留原里程，分合流端以零坡进出，另一端若接普通切口则保留原纵坡。
+/** 保留原里程，分合流端跟随主路纵坡（模板默认零坡），普通切口保留原纵坡。
  * 两段抛物线之间匀坡，按坡度曲线下的面积反算中段坡度，避免过冲。 */
 export function rampGrade(full: RoadSection[], from: RoadSection, to: RoadSection,
-  levelStart: boolean, levelEnd: boolean): RoadSection[] {
+  levelStart: boolean, levelEnd: boolean, startGrade=0, endGrade=0): RoadSection[] {
   const length = to.arc-from.arc
-  if (length < 1e-6 || from.z===to.z) return full
+  if (length < 1e-6 || (from.z===to.z && !startGrade && !endGrade &&
+    full[0].z===from.z && full.at(-1)!.z===to.z)) return full
   const ease = Math.min(12,length/4)
   const grade = (full.at(-1)!.z-full[0].z)/full.at(-1)!.arc
-  const start = levelStart ? 0 : grade, end = levelEnd ? 0 : grade
+  const start = levelStart ? startGrade : grade, end = levelEnd ? endGrade : grade
   const cruise = (to.z-from.z-(start+end)*ease/2)/(length-ease)
   function height(arc: number) {
     const x = arc-from.arc, y = to.arc-arc

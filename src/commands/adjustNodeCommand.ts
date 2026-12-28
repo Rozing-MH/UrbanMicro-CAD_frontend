@@ -4,7 +4,7 @@ import type { LaneConnector } from '@/types/traffic-rule'
 import type { ICommand } from '@/types/commands'
 import type { Point2D, Point3D, RoadNode, RoadSegment } from '@/types/road-network'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
-import { junctionHandles, junctionLayout, junctionSurface, matchesLayout, rebaseJunction } from '@/services/junctionGeometry'
+import { checkRampFit, junctionHandles, junctionLayout, junctionSurface, matchesLayout, rebaseJunction } from '@/services/junctionGeometry'
 import { recalculateBoundary, reshapeWarning } from '@/services/topologyHealingService'
 import { polylineLength } from '@/services/polylineGeometry'
 import { rebuildCurvedCenterLine } from '@/utils/roadGeometry'
@@ -54,6 +54,7 @@ function planMove(node: RoadNode, from: Point3D, to: Point3D): NodeChanges {
   for (const id of affected) {
     const original = store.getNode(id)!
     const candidate = { ...nodes.get(id)!, polygonVertices: recalculateBoundary(id, nodes, segments) }
+    checkRampFit(candidate,segments)
     if (junctionLayout(original, store.segments) && !junctionLayout(candidate, segments)) {
       throw new Error('路口切口相交，请增大夹角或延长路段')
     }

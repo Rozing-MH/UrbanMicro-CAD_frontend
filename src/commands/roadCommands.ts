@@ -1,4 +1,4 @@
-import { rebaseJunction } from '@/services/junctionGeometry'
+import { checkRampFit, rebaseJunction } from '@/services/junctionGeometry'
 import type { ICommand } from '@/types/commands'
 import type {
   CrossSectionProfile,
@@ -270,6 +270,7 @@ export class UpdateSegmentCommand implements ICommand {
         const node = store.getNode(id)
         if (!node) continue
         const polygonVertices = recalculateBoundary(id, store.nodes, segments)
+        checkRampFit(node,segments)
         changes.set(id, rebaseJunction(node, { ...node, polygonVertices }, store.segments, segments))
         this.boundaries.set(id, node)
       }

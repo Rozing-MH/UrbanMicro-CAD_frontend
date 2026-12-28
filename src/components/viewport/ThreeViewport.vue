@@ -130,7 +130,7 @@ import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
 import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
 import { connectorGuide, lanePort } from '@/services/connectorGuide'
-import { junctionLayout, junctionSurface, junctionHandles, matchesLayout, travelSections } from '@/services/junctionGeometry'
+import { checkRampFit, clippedSections, junctionLayout, junctionSurface, junctionHandles, matchesLayout, travelSections } from '@/services/junctionGeometry'
 import { heatScales, useHeatmap } from '@/composables/useHeatmap'
 import { useFlightLines } from '@/composables/useFlightLines'
 import { LOS_COLORS } from '@/types/evaluation'
@@ -172,13 +172,14 @@ import { connectorNode, turnAt, turnBan, turnLabel } from '@/services/laneMoveme
 import { getProfileById, laneLayout, isRampProfile } from '@/utils/roadProfiles'
 import { buildMarkingSpecs } from '@/utils/roadMarkings'
 import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
+import { bendHandle, bendRoad } from '@/services/roadBend'
 import {
   snapAngle, drawAnchorAngles, smallestJunctionAngle,
   type SnapResult, type GuideLine,
 } from '@/services/snapService'
 import { legacyBoundary, sectionBoundary, planSegmentNode, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
-import { sameElevation, roadSections, cutAt } from '@/services/roadElevation'
+import { sameElevation, roadSections, cutAt, type RoadSection } from '@/services/roadElevation'
 import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS } from '@/services/roadTopologyError'
 import {
   adjustElevation,
@@ -352,7 +353,7 @@ const hint = computed(() => {
     case 'ROAD_UPGRADE': return '点击路段，使用左侧当前断面原位升级'
     case 'PARALLEL_ROAD': return '输入偏移后点击路段，或从选中路段生成 · 负值换侧'
     case 'BULLDOZER': return '点击或框选路段中点、节点。删除节点会同时删除相接路段'
-    case 'ROAD_EDIT': return '左键选择节点拖动调整'
+    case 'ROAD_EDIT': return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : '选路段调弯 · 拖动节点调整位置'
     case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
     case 'TRAFFIC_LIGHT': return '点击交叉口添加或编辑信号灯'
     case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，重复连接可移除，红线表示冲突' : '点击或拖动蓝色进口锚点连接车道'
@@ -407,7 +408,7 @@ function screenToWorld(event: Pick<MouseEvent, 'clientX' | 'clientY'>): Point2D 
   const drawing = editorStore.activeTool === 'ROAD_DRAW'
   if (drawing) drawPointer = { clientX: event.clientX, clientY: event.clientY }
   pointerPlane.constant = drawing ? -roadStore.drawingContext.endElevation
-    : curveEdit.value ? -curveEdit.value.source.elevation.endZ : -(nodeGesture?.node.elevation ?? 0)
+    : curveEdit.value ? -bendHeight(curveEdit.value.source) : -(nodeGesture?.node.elevation ?? 0)
   if (raycaster.ray.intersectPlane(pointerPlane, target)) {
     return { x: target.x, y: target.z }
   }
@@ -524,7 +525,7 @@ function snapPointForDraw(raw: Point2D, controlOnly = false): DrawSnapTarget {
   const halfHeight = container.clientHeight / 2
   const clip = new THREE.Vector4()
   const matrix = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
-  const elevation = roadStore.drawingContext.endElevation
+  const elevation = curveEdit.value ? bendHeight(curveEdit.value.source) : roadStore.drawingContext.endElevation
   const target = resolveDrawSnap({
     raw,
     elevation,
@@ -845,15 +846,18 @@ let simTickInFlight = false
 const curveEnd = shallowRef<DrawSnapTarget | null>(null)
 const curveOverlay = shallowRef<SVGSVGElement | null>(null)
 const editableCurve = computed(() => {
-  if (editorStore.activeTool !== 'SELECT' || roadStore.selectedSegmentIds.size !== 1) return null
+  if (!['SELECT','ROAD_EDIT'].includes(editorStore.activeTool) || roadStore.selectedSegmentIds.size !== 1) return null
   const segment = roadStore.getSegment([...roadStore.selectedSegmentIds][0])
-  return segment?.isCurved && segment.controlPoint ? segment : null
+  return segment && segment.centerLine.length>=2 ? segment : null
 })
+function bendHeight(seg:RoadSegment) {
+  return (seg.elevation.startZ+seg.elevation.endZ)/2
+}
 const curveEdit = shallowRef<{ source: RoadSegment; point: Point2D; session: HistorySessionId } | null>(null)
 const curveGuide = computed(() => {
   const seg = editableCurve.value
-  if (seg?.controlPoint) {
-    return [seg.centerLine[0], curveEdit.value?.point ?? seg.controlPoint, seg.centerLine[seg.centerLine.length - 1]]
+  if (seg) {
+    return [seg.centerLine[0], curveEdit.value?.point ?? bendHandle(seg), seg.centerLine[seg.centerLine.length - 1]]
   }
   const ctx = roadStore.drawingContext
   if (ctx.startPoint && ctx.controlPoint && curveEnd.value) {
@@ -871,7 +875,8 @@ function positionCurveGuide(): void {
   const width = svg.clientWidth, height = svg.clientHeight
   const ctx = roadStore.drawingContext
   const elevation = editableCurve.value?.elevation ?? { startZ: ctx.startElevation, endZ: ctx.endElevation }
-  const points = guide.map((p, i) => new THREE.Vector3(p.x, i === 0 ? elevation.startZ : elevation.endZ, p.y).project(camera))
+  const midZ = editableCurve.value ? bendHeight(editableCurve.value) : elevation.endZ
+  const points = guide.map((p, i) => new THREE.Vector3(p.x, [elevation.startZ,midZ,elevation.endZ][i], p.y).project(camera))
   svg.style.visibility = points[1].z > 1 ? 'hidden' : 'visible'
   const screen = points.map(p => [(1 + p.x) * width / 2, (1 - p.y) * height / 2])
   svg.querySelector('polyline')?.setAttribute('points', screen.map(p => p.join(',')).join(' '))
@@ -883,8 +888,8 @@ function positionCurveGuide(): void {
 function beginCurveEdit(event: PointerEvent): void {
   const source = editableCurve.value
   const session = editorStore.historySessionId
-  if (event.button !== 0 || !source?.controlPoint || session === null) return
-  curveEdit.value = { source, point: source.controlPoint, session }
+  if (event.button !== 0 || !source || session === null) return
+  curveEdit.value = { source, point: bendHandle(source), session }
 }
 
 function previewCurveEdit(raw: Point2D): void {
@@ -893,14 +898,27 @@ function previewCurveEdit(raw: Point2D): void {
   const point = snapPointForDraw(raw, true).point
   curveEdit.value = { ...edit, point }
   const seg = edit.source
-  const line = buildQuadraticCenterLine(seg.centerLine[0], point, seg.centerLine[seg.centerLine.length - 1])
-  const reason = reshapeWarning(seg, line, roadStore.segments)
+  const line = bendRoad(seg,point).centerLine
+  let reason = reshapeWarning(seg, line, roadStore.segments)
+  let preview: RoadSection[] | undefined
+  const ends = [seg.startNodeId,seg.endNodeId].map(id=>roadStore.getNode(id)!)
+  if (!reason && ends.some(n=>n.connectedSegmentIds.some(id=>isRampProfile(roadStore.getSegment(id)?.profile)))) {
+    const candidate = {...seg,centerLine:line,length:polylineLength(line)}
+    const roads = new Map(roadStore.segments).set(seg.id,candidate)
+    const cuts = new Map(ends.map(n=>[n.id,junctionLayout(n,roads)]))
+    if (isRampProfile(seg.profile)) preview = clippedSections(candidate,cuts)
+    try {
+      for (const node of ends) checkRampFit(node,roads,cuts.get(node.id))
+    } catch (error) {
+      reason = error instanceof Error ? error.message : '匝道空间不足'
+    }
+  }
   drawHud.value = {
     snapLabel: `控制点 (${point.x.toFixed(1)}, ${point.y.toFixed(1)})`,
     metrics: `长度 ${polylineLength(line).toFixed(1)}m`,
     reason, invalid: !!reason,
   }
-  drawPreviewRoad(line, seg.profile, seg.elevation)
+  drawPreviewRoad(preview ?? line, seg.profile, seg.elevation,preview)
 }
 
 function cancelCurveEdit(): void {
@@ -916,16 +934,16 @@ async function commitCurveEdit(): Promise<void> {
   const { source, point, session } = edit
   const warning = drawHud.value?.reason
   if (warning) editorStore.showNotification({ type: 'warning', message: warning, durationMs: 3000 })
-  if (warning || !source.controlPoint || distance(point, source.controlPoint) < 1e-6) {
+  if (warning || distance(point, bendHandle(source)) < 1e-6) {
     cancelCurveEdit()
     return
   }
-  const line = buildQuadraticCenterLine(source.centerLine[0], point, source.centerLine[source.centerLine.length - 1])
+  const {centerLine:line, controlPoint} = bendRoad(source,point)
   try {
     const meshData = await buildSegmentGeometry(line, source.profile, source.elevation)
     if (curveEdit.value !== edit || editableCurve.value !== source || !isCurrentHistorySession(session)) return
     await executeHistoryCommand(new UpdateSegmentCommand(source.id, {
-      controlPoint: point, centerLine: line, length: polylineLength(line), meshData,
+      isCurved: true, controlPoint, centerLine: line, length: polylineLength(line), meshData,
     }), session)
   } catch (err) {
     if (isCurrentHistorySession(session)) editorStore.showNotification({
@@ -1448,7 +1466,7 @@ async function handleMeasure(event: MouseEvent, sessionId: HistorySessionId): Pr
   clearMeasureState()
 }
 
-function drawPreviewRoad(pts: Point2D[], profile: CrossSectionProfile, elevation: ElevationProfile): void {
+function drawPreviewRoad(pts: Point2D[], profile: CrossSectionProfile, elevation: ElevationProfile, rows?: RoadSection[]): void {
   const scene = sceneRef.value
   if (!scene) return
   clearPreview()
@@ -1457,7 +1475,7 @@ function drawPreviewRoad(pts: Point2D[], profile: CrossSectionProfile, elevation
 
   const start = pts[0], end = pts[pts.length - 1]
   const halfWidth = profile.totalWidth / 2
-  const sections = roadSections(pts, elevation)
+  const sections = rows ?? roadSections(pts, elevation)
   const slopePct = slopePercent(elevation.startZ, elevation.endZ, length)
   const slopeLimit = SLOPE_LIMITS[elevation.mode]
   const surfaceMat = drawHud.value?.invalid ? previewSurfaceOverLimitMaterial
@@ -2189,6 +2207,7 @@ function handleRoadEdit(event: MouseEvent): void {
   const picked = pickSceneObject(event)
   if (!picked?.nodeId) {
     roadStore.clearSelection()
+    if (picked?.segmentId) roadStore.selectSegment(picked.segmentId)
     return
   }
   roadStore.clearSelection()

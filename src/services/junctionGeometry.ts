@@ -1,6 +1,6 @@
 import type { MeshData, Point2D, RoadNode, RoadSegment, TangentHandleData } from '@/types/road-network'
 import { cutAt, roadSections, type RoadSection } from './roadElevation'
-import { distance } from './polylineGeometry'
+import { distance, projectOnPolyline } from './polylineGeometry'
 import { computeDefaultTangentHandles } from './tangentHandleService'
 import { rampGrade, transitionLayout, transitionSurface, type Transition, type JunctionPath } from './rampTransition'
 import { alignRamp, drawnRampLayout, drawnRampSurface, type DrawnRamp } from './drawnRamp'
@@ -43,7 +43,7 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
   const fork = transitionLayout(node,segments,paths)
   if (fork && validFan(node.position,fork.vertices)) return fork
   const drawn = drawnRampLayout(node,segments,paths)
-  if (drawn && validFan(node.position,drawn.vertices)) {
+  if (drawn) {
     const old = ordinaryLayout(node,paths)
     if (old && matchesLayout(node,old)) {
       if (node.tangentHandles?.length || old.vertices.some((v,i)=>distance(v,node.polygonVertices[i])>1e-5)) return old
@@ -53,6 +53,34 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
     return drawn
   }
   return ordinaryLayout(node,paths)
+}
+
+// 自动画出的导流鼻不要求对节点星形可见。检查实际铺面和切口外的车道，
+// 让空间不足的绘制或调弯在写入历史前退出，不改变旧工程载入行为。
+export function checkRampFit(node:RoadNode, roads:Map<string,RoadSegment>, layout=junctionLayout(node,roads)) {
+  const ramp=layout?.drawnRamp
+  if (!layout || !ramp || node.tangentHandles?.length) return
+  const {positions:p,indices}=drawnRampSurface(node,ramp)
+  for (let i=0;i<indices.length;i+=3) {
+    const a=indices[i]*3,b=indices[i+1]*3,c=indices[i+2]*3
+    if ((p[b+2]-p[a+2])*(p[c]-p[a]) <= (p[b]-p[a])*(p[c+2]-p[a+2])) {
+      throw new Error('分流处弯度过大，请减小主路弯度或延长路段')
+    }
+  }
+  const cuts=new Map([[node.id,layout]])
+  for (const arm of ramp.branches) {
+    const rows=clippedSections(roads.get(arm.id)!,cuts)!
+    const neighbor=ramp.neighbors.get(arm.id)!
+    for (const [i,s] of rows.entries()) {
+      const prev=rows[i-1]
+      if (prev && distance(prev,s)<=arm.width*Math.hypot(prev.nx-s.nx,prev.ny-s.ny)) {
+        throw new Error('匝道转弯过急，请延长匝道或减小弯度')
+      }
+      if (distance(s,projectOnPolyline(s,neighbor.rows)!)<neighbor.spacing-1e-5) {
+        throw new Error('匝道间距不足，请将端点向外移或增大分叉角度')
+      }
+    }
+  }
 }
 
 function ordinaryLayout(node: RoadNode, paths:JunctionPath[]): JunctionLayout | null {
@@ -113,6 +141,10 @@ export function rebaseJunction(
   replacements = new Map<string, RoadSegment[]>(),
 ): RoadNode {
   const old = junctionLayout(before, previous), next = junctionLayout(after, current)
+  if (old?.drawnRamp && !next?.drawnRamp && before.connectedSegmentIds.length===after.connectedSegmentIds.length &&
+    before.connectedSegmentIds.every(id=>previous.get(id)?.profile===current.get(id)?.profile)) {
+    throw new Error('调整后无法保留匝道切口，请减小弯度或增大分叉角度')
+  }
   const result = { ...after }
   delete result.tangentHandles
   if (!next) {
@@ -154,9 +186,11 @@ export function travelSections(seg: RoadSegment, cuts: Layouts): RoadSection[] {
   if (!levelStart && !levelEnd) return full
   const from = a?.arms.find(p=>p.id===seg.id)?.section ?? full[0]
   const to = b?.arms.find(p=>p.id===seg.id)?.section ?? full.at(-1)!
-  const graded = rampGrade(full,from,to,levelStart,levelEnd)
+  const graded = rampGrade(full,from,to,levelStart,levelEnd,
+    drawnStart ? a!.drawnRamp!.grade : 0,drawnEnd ? -b!.drawnRamp!.grade : 0)
   return drawnStart || drawnEnd ? alignRamp(graded,from,to,
-    drawnStart ? a?.drawnRamp?.trunk.section : undefined, drawnEnd ? b?.drawnRamp?.trunk.section : undefined) : graded
+    drawnStart ? a?.drawnRamp?.trunk.section : undefined, drawnEnd ? b?.drawnRamp?.trunk.section : undefined,
+    a?.drawnRamp?.neighbors.get(seg.id) ?? b?.drawnRamp?.neighbors.get(seg.id)) : graded
 }
 
 export function clippedSections(seg: RoadSegment, cuts: Layouts): RoadSection[] | undefined {
@@ -231,11 +265,12 @@ function automaticCorner(center: Point2D, a: Point2D, b: Point2D, left: Arm, rig
 
 export function junctionSurface(node: RoadNode, layout: JunctionLayout): MeshData | null {
   const vertices = node.polygonVertices
-  if (!matchesLayout(node, layout) || !validFan(node.position, vertices)) return null
-  if (layout.transition) return transitionSurface(layout.transition)
+  if (!matchesLayout(node, layout)) return null
   if (layout.drawnRamp && !node.tangentHandles?.length && vertices.every((p,i)=>distance(p,layout.vertices[i])<1e-5)) {
     return drawnRampSurface(node,layout.drawnRamp)
   }
+  if (!validFan(node.position, vertices)) return null
+  if (layout.transition) return transitionSurface(layout.transition)
   const ring = []
   for (const [i, arm] of layout.arms.entries()) {
     const k = i*3

@@ -2,6 +2,12 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U31 弯坡分口与 U32 成路后调弯
+
+运行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U31|U32|U30|R04" e2e/editor.test.mjs`。U31 先画六车道弯坡主路，再从外到内接两条单车道匝道，调弯后核对四个切面、标线、分隔带、撤销重做与保存重开。查看 e2e/.cache/g04/graded-ramps.png 和 graded-angle.png。另按 Alt 在主路内选匝道终点，确认拒绝后可换位置继续。几何用例覆盖同侧三支混宽、反画、两侧镜像、端头与贯通。U32 在 E 和 V 下分别调直路、手绘与切分段，核对两点标线、端点、取消及历史。R04 复核已有曲线控制点。
+
+短回弯用例在 E 下点击已画匝道路面，拖动原控制点，比较预览与落地的两侧边缘，检查 e2e/.cache/g04/short-bend.png。
+
 ## U30 手绘匝道
 
 运行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U30|U15|U20|U01|R01/R02|G04" e2e/editor.test.mjs`。六车道端头接两条曲线匝道，检查三条道路的六个切口端点、两次撤销重做、保存重开、旧局部并集轮廓回读。贯通段单侧接双车道匝道，内边与主路步道外缘至少相隔 1 m，保留中分带、黄线与分道线。查看 e2e/.cache/g04/hand-ramp.png 和 hand-merge.png。立交模板回归按 U09 实库步骤运行。

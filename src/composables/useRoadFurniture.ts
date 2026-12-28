@@ -107,7 +107,7 @@ export function useRoadFurniture() {
       const axis = {nx:(a.y-b.y)/arc,ny:(b.x-a.x)/arc}
       for (const band of sectionBands(main)) {
         if (!band.name.startsWith('median:')) continue
-        const geo = sweepBand([{...a,...axis,arc:0},{...b,...axis,arc}],band)
+        const geo = sweepBand(layout.drawnRamp?.spine ?? [{...a,...axis,arc:0},{...b,...axis,arc}],band)
         const mesh = new THREE.Mesh(geo,material(band.color))
         mesh.name = band.name
         surface.add(mesh)

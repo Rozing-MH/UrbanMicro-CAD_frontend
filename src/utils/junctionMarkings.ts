@@ -143,7 +143,7 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
   const arms = fork ? [fork.entry,fork.through] : drawn ? (drawn.opposite ? [drawn.opposite,drawn.trunk] : []) : layout.arms
   const crossing = arms.length>2
   const taper = medianShift(layout,roads)
-  const height = fork ? () => fork.entry.section.z : drawn ? ()=>drawn.trunk.section.z : fanHeight(surface)
+  const height = fork ? () => fork.entry.section.z : fanHeight(surface)
   const white:number[] = [], yellow:number[] = []
   for (const [i,a] of arms.entries()) for (const b of arms.slice(i+1)) {
     if (!fork && Math.cos(a.heading-b.heading) > (crossing ? -.94 : -.65)) continue
@@ -156,7 +156,7 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
       return arm.start && profile.id==='viaduct-approach' && profile.lanes.length===8
     })
     const p=a.section, q=b.section
-    const length=Math.hypot(p.x-q.x,p.y-q.y)
+    const length=drawn?.spine?.at(-1)?.arc ?? Math.hypot(p.x-q.x,p.y-q.y)
     if (length<.3) continue
     const sa=a.start ? -1 : 1, sb=b.start ? 1 : -1
     for (const line of from) {
@@ -171,6 +171,10 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
       const point=(s:number,d:number)=>{
         const t=s/length, u=1-t
         d+=(other.offset-line.offset)*t*t*(3-2*t)
+        if (drawn?.spine) {
+          const row=cutAt(drawn.spine,s)
+          return [row.x+d*row.nx,row.z+.035,row.y+d*row.ny]
+        }
         const x=p.x*u+q.x*t+d*(p.nx*sa*u+q.nx*sb*t)
         const y=p.y*u+q.y*t+d*(p.ny*sa*u+q.ny*sb*t)
         const z=height(x,y)

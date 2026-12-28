@@ -1,4 +1,4 @@
-import { rebaseJunction } from '@/services/junctionGeometry'
+import { checkRampFit, rebaseJunction } from '@/services/junctionGeometry'
 import type { Point2D, RoadNetwork, RoadNode, RoadSegment } from '@/types/road-network'
 import { buildHalfEdgesForSegment, createLanesForSegment, laneArrowKey } from '@/utils/roadGeometry'
 import { healOnSegmentAdd, recalculateBoundary, splitSegmentAtPoints } from '@/services/topologyHealingService'
@@ -98,6 +98,7 @@ export function planDrawRoadTopology(
     const polygonVertices = recalculateBoundary(id, planned.nodes, planned.segments)
     const original = base.nodes.get(id)
     const updated = { ...node, polygonVertices }
+    checkRampFit(updated,planned.segments)
     planned.nodes.set(id, original ? rebaseJunction(original, updated, base.segments, planned.segments, splitHosts) : updated)
   }
 

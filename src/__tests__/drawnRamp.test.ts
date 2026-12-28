@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { mainRoadProfile, rampProfile } from '@/utils/roadProfiles'
-import { clippedSections, junctionLayout, junctionSurface, travelSections } from '@/services/junctionGeometry'
+import { checkRampFit, clippedSections, junctionLayout, junctionSurface, travelSections } from '@/services/junctionGeometry'
 import { cutAt } from '@/services/roadElevation'
-import { polylineLength } from '@/services/polylineGeometry'
+import { distance, polylineLength, projectOnPolyline } from '@/services/polylineGeometry'
+import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
 import type { RoadNode, RoadSegment, Point2D } from '@/types/road-network'
 
 function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
@@ -25,8 +26,47 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   if (through) add('back',mainRoadProfile(count),[origin,point(-100,0)],6)
   else add('other',rampProfile(1),[origin,point(8,-22*side),point(22,-32*side)],6)
   const ramp = add('ramp',rampProfile(through?2:1),[origin,point(120,30*side)],0)
-  return {node,roads,ramp,main,lateral}
+  return {node,roads,ramp,main,lateral,add,point,origin}
 }
+
+describe('U31 弯坡主路同侧分口',()=>{
+  for (const side of [1,-1]) for (const reverse of [true,false]) for (const through of [true,false]) {
+    it(`方向 ${side}，反画 ${reverse}，贯通 ${through}`,()=>{
+      const {node,roads,add,point,origin}=fixture(6,through,side,reverse)
+      roads.clear()
+      node.connectedSegmentIds=[]
+      const main=add('front',mainRoadProfile(6),buildQuadraticCenterLine(origin,point(50,0),point(100,25*side)),10)
+      if (through) add('back',mainRoadProfile(6),buildQuadraticCenterLine(origin,point(-50,0),point(-100,15*side)),2)
+      const outer=add('outer',rampProfile(1),[origin,point(100,61*side)],4)
+      const inner=add('inner',rampProfile(2),[origin,point(100,46*side)],6)
+      const middle=add('middle',rampProfile(1),[origin,point(100,54*side)],9)
+      const layout=junctionLayout(node,roads)!
+      const ramp=layout.drawnRamp!
+      checkRampFit(node,roads,layout)
+      expect(ramp.branches.map(a=>a.id)).toEqual(['inner','middle','outer'])
+      const mesh=junctionSurface({...node,polygonVertices:layout.vertices},layout)!
+      const p=mesh.positions
+      for (let i=0;i<mesh.indices.length;i+=3) {
+        const a=mesh.indices[i]*3,b=mesh.indices[i+1]*3,c=mesh.indices[i+2]*3
+        expect((p[b+2]-p[a+2])*(p[c]-p[a])-(p[b]-p[a])*(p[c+2]-p[a+2])).toBeGreaterThan(0)
+      }
+      const cuts=new Map([[node.id,layout]])
+      let previous=main
+      for (const branch of [inner,middle,outer]) {
+        const rows=clippedSections(branch,cuts)!
+        const inside=clippedSections(previous,cuts)!
+        const [port,next]=reverse ? rows.slice(-2).reverse() : rows
+        expect(port.z).toBeCloseTo(ramp.trunk.section.z,6)
+        expect(port.nx).toBeCloseTo(ramp.trunk.section.nx,6)
+        expect((next.z-port.z)/Math.abs(next.arc-port.arc)).toBeCloseTo(4/main.length,2)
+        const gap=Math.min(...rows.map(r=>distance(r,projectOnPolyline(r,inside)!)))-
+          (branch.profile.totalWidth+previous.profile.totalWidth)/2
+        expect(gap,branch.id).toBeGreaterThan(.4)
+        previous=branch
+      }
+    })
+  }
+})
 
 describe('U30 手绘匝道',()=>{
   for (const count of [2,4,6] as const) for (const through of [false,true]) for (const reverse of [false,true]) {
