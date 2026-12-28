@@ -188,7 +188,14 @@ export async function checkChanges(page) {
   assert.ok(stopped.frames.every(([ego])=>!ego.changing))
   const upstream = await run(page,approach,{initial:pair,steps:1})
   assert.equal(upstream.frames[0][0].changing,1)
-  approach.rules.ruleSets[0].laneRestrictions[0].restriction.markingType='NONE'
+  const divider = approach.rules.ruleSets[0].laneRestrictions[0].restriction
+  divider.markingRanges = [{start:.3,end:.4,type:'SOLID_WHITE'},{start:.94,end:1,type:'SOLID_WHITE'}]
+  const shortened = await run(page,approach,{initial:queue,steps:1})
+  assert.equal(shortened.frames[0][0].changing,1)
+  const middle = await run(page,approach,{initial:pair,steps:1})
+  assert.equal(middle.frames[0][0].changing,0)
+  delete divider.markingRanges
+  divider.markingType='NONE'
   const erased = await run(page,approach,{initial:queue,steps:1})
   assert.equal(erased.frames[0][0].changing,1)
   const median = straight({},target)

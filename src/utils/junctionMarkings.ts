@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { stopEdges } from '@/services/crosswalks'
 import type { LaneMarkingType } from '@/types/traffic-rule'
+import type { DividerRule } from '@/services/dividerRanges'
 import { buildMarkingSpecs, DASH_GAP, DASH_LENGTH, MARKING_WIDTH } from './roadMarkings'
 import { laneLayout } from './roadProfiles'
 import type { JunctionLayout } from '@/services/junctionGeometry'
@@ -78,7 +79,7 @@ export function guideLines(node: RoadNode, layout: JunctionLayout, segments: Map
 }
 
 type Arm = JunctionLayout['arms'][number]
-export type MarkingOverrides = (segmentId:string) => ReadonlyMap<number,LaneMarkingType> | undefined
+export type MarkingOverrides = (segmentId:string) => ReadonlyMap<number,DividerRule> | undefined
 
 // 两臂平行顺接、等宽绿化带偏移时，分道线和绿化带共用横向渐变。
 export function medianShift(layout:JunctionLayout, roads:Map<string,RoadSegment>) {
@@ -109,7 +110,9 @@ function boundaries(arm:Arm, entering:boolean, seg:RoadSegment, overrides:Markin
   return buildMarkingSpecs(seg.profile).map(({offset,kind,laneIndex})=>{
     const inset = kind==='WHITE_SOLID' ? (offset===start ? 1 : -1) :
       kind==='YELLOW_SOLID' && medianWidth ? Math.sign(offset-medianCenter) : 0
-    const style = laneIndex===undefined ? undefined : custom?.get(laneIndex)
+    const rule = laneIndex===undefined ? undefined : custom?.get(laneIndex)
+    const edge = arm.section.arc/seg.length
+    const style = rule?.markingRanges?.find(r=>r.start<=edge && edge<=r.end)?.type ?? rule?.markingType
     const fallback:LaneMarkingType = kind==='WHITE_DASHED' ? 'DASHED_WHITE' :
       kind==='YELLOW_SOLID' ? 'SOLID_YELLOW' : 'SOLID_WHITE'
     return {kind,laneIndex,offset:sign*(offset+inset*MARKING_WIDTH/2),style:style ?? fallback}

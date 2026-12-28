@@ -1,7 +1,7 @@
 import { roadSections, cutAt, sectionInterval, type RoadSection, type RoadPath } from '@/services/roadElevation'
 import * as THREE from 'three'
 import { laneLayout } from './roadProfiles'
-import { APPROACH_SOLID_LENGTH, crosswalkDepth, stopEdges } from '@/services/crosswalks'
+import { dividerRuns, type DividerRule, type SignalEnds } from '@/services/dividerRanges'
 import type { LaneMarkingType } from '@/types/traffic-rule'
 import type { CrossSectionProfile, Point2D } from '@/types/road-network'
 
@@ -101,8 +101,6 @@ export function isWhiteDivider(profile:CrossSectionProfile, index:number, type:L
     laneLayout(profile).medianIndex!==index+1
 }
 
-// undefined 为无信控，布尔值表示该端有信控且是否有横道。
-interface SignalEnds { start?:boolean; end?:boolean }
 
 /**
  * 构建单条路段的标线几何。同一种颜色/线型的标线合并为一个 geometry，
@@ -114,8 +112,10 @@ export function buildMarkingGeometries(
   elevation: RoadPath['elevation'] | number = 0,
   lift = 0,
   clipped?: RoadSection[],
-  overrides?: ReadonlyMap<number,LaneMarkingType>,
+  overrides?: ReadonlyMap<number,DividerRule>,
   signals: SignalEnds = {},
+  startCut = 0,
+  fullLength?: number,
 ): { kind: MarkingKind; geometry: THREE.BufferGeometry }[] {
   if (centerLine.length < 2) return []
 
@@ -130,29 +130,22 @@ export function buildMarkingGeometries(
   }
   for (const spec of buildMarkingSpecs(profile)) {
     const index = spec.laneIndex
-    const type = index===undefined ? undefined : overrides?.get(index)
-    if (type && (spec.kind!=='WHITE_DASHED' || (type!=='SOLID_WHITE' && type!=='DASHED_WHITE'))) continue
+    const rule = index===undefined ? undefined : overrides?.get(index)
+    if (rule && (spec.kind!=='WHITE_DASHED' || rule.markingType.includes('YELLOW'))) continue
     if (spec.kind === 'WHITE_DASHED' && index!==undefined) {
-      const direction = profile.lanes[index].direction
-      const a = signals.start!==undefined && direction!=='FORWARD' && stopEdges(length,signals.start)
-      const b = signals.end!==undefined && direction!=='BACKWARD' && stopEdges(length,signals.end)
-      const lo = a ? a.far : signals.start ? crosswalkDepth(length) : 0
-      const hi = length-(b ? b.far : signals.end ? crosswalkDepth(length) : 0)
-      const from = lo+(a ? APPROACH_SOLID_LENGTH : 0)
-      const to = hi-(b ? APPROACH_SOLID_LENGTH : 0)
-      function solid(x:number,y:number) {
-        if (y<=x) return
-        const slice = [cutAt(sections,x),...sections.filter(s=>s.arc>x && s.arc<y),cutAt(sections,y)]
-        appendRibbon(buffer('WHITE_SOLID'),slice,spec.offset,lift)
-      }
-      if (type==='SOLID_WHITE' || from>=to) solid(lo,hi)
-      else {
-        solid(lo,from)
-        solid(to,hi)
-        // 首尾留白，避免第一划虚线紧贴实线，使视觉禁变道区多出一划。
-        const dashes = splitDashes(sections,from+(a ? DASH_GAP/2 : 0),to-(b ? DASH_GAP/2 : 0))
-        for (const dash of dashes) appendRibbon(buffer(spec.kind),dash,spec.offset,lift)
-      }
+      const runs = dividerRuns(length,profile.lanes[index].direction,signals,rule,startCut,fullLength)
+      runs.forEach(({start,end,type},i)=>{
+        if (type==='SOLID_WHITE') {
+          const slice = [cutAt(sections,start),...sections.filter(s=>s.arc>start && s.arc<end),cutAt(sections,end)]
+          appendRibbon(buffer('WHITE_SOLID'),slice,spec.offset,lift)
+        } else if (type==='DASHED_WHITE') {
+          // 避免首尾紧贴实线。短虚线区间也保留一划。
+          const gap = Math.min(DASH_GAP/2,(end-start)/3)
+          const from = start + (runs[i-1]?.type==='SOLID_WHITE' ? gap : 0)
+          const to = end - (runs[i+1]?.type==='SOLID_WHITE' ? gap : 0)
+          for (const dash of splitDashes(sections,from,to)) appendRibbon(buffer(spec.kind),dash,spec.offset,lift)
+        }
+      })
     } else {
       // 外缘与隔离带标线向车道内缩半线宽，整条色带留在车行道上。
       let inset = 0

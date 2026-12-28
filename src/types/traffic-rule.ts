@@ -54,6 +54,13 @@ export type LaneMarkingType =
 /** @deprecated Use LaneMarkingType */
 export type MarkingType = LaneMarkingType
 
+/** 相对完整路段中心线的弧长比例，按路段起点到终点排序，与行驶方向无关。 */
+export interface MarkingRange {
+  start: number
+  end: number
+  type: 'SOLID_WHITE' | 'DASHED_WHITE' | 'NONE'
+}
+
 export interface LaneRestriction {
   laneId: string
   speedLimit: number          // km/h
@@ -61,6 +68,7 @@ export interface LaneRestriction {
   allowLeftChange: boolean
   allowRightChange: boolean
   markingType: LaneMarkingType
+  markingRanges?: MarkingRange[]
   isBusOnly: boolean
 }
 

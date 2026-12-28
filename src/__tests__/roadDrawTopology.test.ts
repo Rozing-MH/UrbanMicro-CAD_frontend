@@ -96,6 +96,30 @@ function crossCommand(height = 0) {
 }
 
 describe('split road regressions', () => {
+  it('U29 clips a stroke to each child road and replays the original range', () => {
+    const road = useRoadNetworkStore()
+    const rules = useTrafficRuleStore()
+    const a = makeNode('n1',0), b = makeNode('n2',100)
+    road.addNode(a)
+    road.addNode(b)
+    road.addSegment(makeSegment('s1',a.id,b.id,[a.position,b.position],makeProfile(3)))
+    rules.setLaneRestriction({...limit('s1:lane:1'),markingType:'DASHED_WHITE',
+      markingRanges:[{start:.25,end:.625,type:'SOLID_WHITE'},{start:.75,end:1,type:'NONE'}]})
+    const before = rules.serialize()
+    const cmd = crossCommand()
+    cmd.execute()
+    const ranges = (id:string) => {
+      const s = [...road.segments.values()].find(s=>s.startNodeId===id || s.endNodeId===id)!
+      return rules.laneRestrictions.get(s.id+':lane:1')!.markingRanges
+    }
+    expect(ranges('n1')).toEqual([{start:.5,end:1,type:'SOLID_WHITE'}])
+    expect(ranges('n2')).toEqual([{start:0,end:.25,type:'SOLID_WHITE'},{start:.5,end:1,type:'NONE'}])
+    const after = rules.serialize()
+    cmd.undo()
+    expect(rules.serialize()).toEqual(before)
+    cmd.execute()
+    expect(rules.serialize()).toEqual(after)
+  })
   it.each([
     [makeNode('a', 4, -40), makeNode('b', 4, 40), /5m/],
     [makeNode('a', 50, -4), makeNode('b', 50, 40), /5m/],

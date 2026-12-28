@@ -3,6 +3,9 @@
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
     <div v-if="editorStore.activeTool === 'LANE_RESTRICTION'" class="parallel-offset marking-brush"
       role="group" aria-label="标线画笔" @pointerdown.stop @pointerup.stop @mousedown.stop @wheel.stop>
+      <button type="button" :aria-pressed="!wholeDivider" @click="wholeDivider=false">两点</button>
+      <button type="button" :aria-pressed="wholeDivider" title="覆盖整段及已有分段标线" @click="wholeDivider=true">整段</button>
+      <span class="brush-separator"></span>
       <button v-for="brush in markingBrushes" :key="brush.type" type="button"
         :aria-pressed="brush.type===markingBrush" @click="markingBrush=brush.type">
         {{ brush.label }}
@@ -161,7 +164,9 @@ import {
   type SegmentSplitPlacement,
 } from '@/commands/roadCommands'
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
-import { pointAtArc, projectOnPolyline } from '@/services/polylineGeometry'
+import { pointAtArc, projectTOnSegment } from '@/services/polylineGeometry'
+import { dividerBounds, editDivider } from '@/services/dividerRanges'
+import { interval } from '@/utils/junctionMarkings'
 import { buildSegmentGeometry, createSegmentFromPoints } from '@/utils/roadGeometry'
 import { connectorNode, turnAt, turnBan, turnLabel } from '@/services/laneMovements'
 import { getProfileById, laneLayout } from '@/utils/roadProfiles'
@@ -173,7 +178,7 @@ import {
 } from '@/services/snapService'
 import { legacyBoundary, sectionBoundary, planSegmentNode, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
-import { sameElevation, roadSections } from '@/services/roadElevation'
+import { sameElevation, roadSections, cutAt } from '@/services/roadElevation'
 import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS } from '@/services/roadTopologyError'
 import {
   adjustElevation,
@@ -203,7 +208,7 @@ import { SLOPE_LIMITS } from '@/types/road-network'
 import { calculateAngleAnnotation, segmentDirectionAtNode } from '@/services/angleAnnotationService'
 import { MeasurementCommand } from '@/commands/MeasurementCommand'
 import type { MeasurementResult } from '@/commands/MeasurementCommand'
-import type { LaneMarkingType, TurnRestriction as TurnRestrictionType } from '@/types/traffic-rule'
+import type { LaneRestriction, TurnRestriction as TurnRestrictionType } from '@/types/traffic-rule'
 
 
 const containerRef = ref<HTMLDivElement | null>(null)
@@ -223,12 +228,12 @@ const cameraRef = computed(() => renderer.state.value?.camera ?? null) as Ref<TH
 
 // Pass scene/camera refs to all dependant composables
 const markingOverrides = computed(() => {
-  const bySegment = new Map<string, Map<number,LaneMarkingType>>()
+  const bySegment = new Map<string, Map<number,LaneRestriction>>()
   for (const [id,rule] of trafficRuleStore.laneRestrictions) {
     const lane = roadStore.lanes.get(id)
     if (!lane) continue
-    const indices = bySegment.get(lane.segmentId) ?? new Map<number,LaneMarkingType>()
-    indices.set(lane.index,rule.markingType)
+    const indices = bySegment.get(lane.segmentId) ?? new Map<number,LaneRestriction>()
+    indices.set(lane.index,rule)
     bySegment.set(lane.segmentId, indices)
   }
   return bySegment
@@ -352,7 +357,10 @@ const hint = computed(() => {
     case 'TRAFFIC_LIGHT': return '点击交叉口添加或编辑信号灯'
     case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，重复连接可移除，红线表示冲突' : '点击或拖动蓝色进口锚点连接车道'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
-    case 'LANE_RESTRICTION': return '点击高亮的同向分界线，沿整段绘制 · 信控进口自动收为实线 · Esc 退出'
+    case 'LANE_RESTRICTION':
+      if (wholeDivider.value) return '点击分界线覆盖整段 · 白虚线在信控进口自动转实 · Esc 退出'
+      if (!dividerStart.value) return '点击同向分界线选起点 · 贴停止线画实线可调整进口长度 · Esc 退出'
+      return (dividerLength.value ? dividerLength.value.toFixed(1)+' m · ' : '')+'在同一分界线上选终点 · Esc 取消本笔'
     case 'TURN_RESTRICTION': return '点击交叉口节点设置转向限制'
     case 'MEASURE': return '依次点击起点和终点测量距离'
     default: return ''
@@ -1665,7 +1673,7 @@ function clearPreview(): void {
     scene.remove(previewGroup)
     previewGroup.traverse((child) => {
       if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
-        child.geometry.dispose()
+        if (child.geometry!==dividerMarker) child.geometry.dispose()
       }
       if (child instanceof THREE.Sprite) {
         if (child.material instanceof THREE.SpriteMaterial && child.material.map) {
@@ -1951,7 +1959,7 @@ function onWheel(event: WheelEvent): void {
 
 /** 鼠标离开视口 / 窗口失焦：取消未确认段，不退出工具 */
 function onPointerLeave(event: Event): void {
-  if (editorStore.activeTool==='LANE_RESTRICTION') clearPreview()
+  if (editorStore.activeTool==='LANE_RESTRICTION') cancelDivider()
   if (connectorPress) {
     clearLaneConnectorState()
     updateLaneAnchorMeshes()
@@ -2035,7 +2043,18 @@ const markingBrushes = [
   {type:'AUTO',label:'恢复默认'},
 ] as const
 const markingBrush = ref<typeof markingBrushes[number]['type']>('SOLID_WHITE')
+const wholeDivider = ref(false)
+type DividerHit = NonNullable<ReturnType<typeof pickDivider>>
+const dividerStart = shallowRef<DividerHit | null>(null)
+const dividerLength = ref(0)
+const dividerMarker = new THREE.SphereGeometry(.48,12,8)
 const dividerHighlight = new THREE.MeshBasicMaterial({color:0x48dfff,side:THREE.DoubleSide,transparent:true,opacity:.8})
+
+function cancelDivider() {
+  dividerStart.value = null
+  dividerLength.value = 0
+  if (previewGroup?.name.startsWith('divider:')) clearPreview()
+}
 
 function pickDivider(event:MouseEvent) {
   const hit = pickSceneObject(event)
@@ -2047,50 +2066,106 @@ function pickDivider(event:MouseEvent) {
   for (const {kind,laneIndex,offset} of buildMarkingSpecs(seg.profile)) {
     if (kind!=='WHITE_DASHED' || laneIndex===undefined) continue
     const path = sections.map(s=>({x:s.x+s.nx*offset,y:s.y+s.ny*offset}))
-    const p = projectOnPolyline(hit.point,path)
-    if (!p) continue
-    const d = distance(p,hit.point)
-    if (d<best) {
+    // 先投影到偏移后的分界线，再插值同一对断面的中心线里程，弯道内外侧长度并不相等。
+    for (let i=1;i<path.length;i++) {
+      const a = path[i-1], b = path[i]
+      const t = projectTOnSegment(hit.point,a,b)
+      const d = distance(hit.point,{x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t})
+      if (d>=best) continue
       best = d
-      chosen = {seg,sections,offset,laneIndex}
+      const raw = sections[i-1].arc + (sections[i].arc-sections[i-1].arc)*t
+      const bounds = dividerBounds(sections.at(-1)!.arc,seg.profile.lanes[laneIndex].direction,roadRenderer.signalEnds(seg))
+      const {lo,hi} = bounds
+      const snap = Math.min(1,(hi-lo)/4)
+      const arc = raw<=lo+snap ? lo : raw>=hi-snap ? hi : raw
+      chosen = {seg,sections,offset,laneIndex,arc,bounds}
     }
   }
   return chosen ?? null
 }
 
-function previewDivider(target:ReturnType<typeof pickDivider>) {
-  const key = target && 'divider:'+target.seg.id+':'+target.laneIndex
-  if (key && previewGroup?.name===key) return
+function sameDivider(a:DividerHit,b:DividerHit) {
+  return a.seg.id===b.seg.id && a.laneIndex===b.laneIndex
+}
+
+function previewDivider(hit:DividerHit | null) {
+  const start = dividerStart.value
+  const target = start && (!hit || !sameDivider(start,hit)) ? start : hit
   clearPreview()
-  if (!target || !sceneRef.value || !key) return
-  const ribbon = triangulateRibbon(target.sections,.18,target.offset,.08)
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position',new THREE.BufferAttribute(ribbon.positions,3))
-  geometry.setIndex(new THREE.BufferAttribute(ribbon.indices,1))
+  dividerLength.value = 0
+  if (!target || !sceneRef.value) return
+  const {seg,laneIndex,sections,offset,arc,bounds} = target
+  const from = wholeDivider.value ? bounds.lo : start?.arc ?? arc
+  const to = wholeDivider.value ? bounds.hi : arc
   previewGroup = new THREE.Group()
-  previewGroup.name = key
-  previewGroup.add(new THREE.Mesh(geometry,dividerHighlight))
+  previewGroup.name = 'divider:'+seg.id+':'+laneIndex
+  dividerLength.value = Math.abs(to-from)
+  if (dividerLength.value>=.1) {
+    const slice = interval(sections,Math.min(from,to),Math.max(from,to))
+    const ribbon = triangulateRibbon(slice,.18,offset,.08)
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position',new THREE.BufferAttribute(ribbon.positions,3))
+    geometry.setIndex(new THREE.BufferAttribute(ribbon.indices,1))
+    previewGroup.add(new THREE.Mesh(geometry,dividerHighlight))
+  }
+  for (const point of new Set([from,to])) {
+    const s = cutAt(sections,point)
+    const marker = new THREE.Mesh(dividerMarker,dividerHighlight)
+    marker.position.set(s.x+s.nx*offset,s.z+.1,s.y+s.ny*offset)
+    previewGroup.add(marker)
+  }
   sceneRef.value.add(previewGroup)
 }
 
 async function paintDivider(event:MouseEvent,session:HistorySessionId) {
   const target = pickDivider(event)
-  clearPreview()
   if (!target) return
-  const {seg,laneIndex} = target
+  const {seg,laneIndex,arc,bounds} = target
   const lane = roadStore.getLanesBySegment(seg.id).find(l=>l.index===laneIndex)
   if (!lane) return
   const previous = trafficRuleStore.laneRestrictions.get(lane.id)
   const defaults = defaultRestriction(lane,seg.profile)
   const base = previous ?? defaults
   const brush = markingBrush.value
-  const auto = brush==='AUTO'
-  const type = auto ? defaults.markingType : brush
-  const reset = auto && previous && previous.speedLimit===defaults.speedLimit &&
-    previous.isBusOnly===defaults.isBusOnly && previous.allowedVehicleTypes.join()===defaults.allowedVehicleTypes.join()
-  if (!reset && type===base.markingType) return
-  await executeHistoryCommand(new SetLaneRestrictionCommand(reset ? {laneId:lane.id,reset:true}
-    : {...base,...markingRule(type)}),session)
+  let next:LaneRestriction
+  if (wholeDivider.value) {
+    next = {...base,...markingRule(brush==='AUTO' ? defaults.markingType : brush)}
+    delete next.markingRanges
+  } else {
+    const anchor = dividerStart.value
+    if (anchor && !sameDivider(anchor,target)) return
+    if (base.markingType.includes('YELLOW')) {
+      editorStore.showNotification({type:'warning',message:'请先用整段模式恢复默认，再分段绘制白线'})
+      return
+    }
+    if (!anchor) {
+      dividerStart.value = target
+      previewDivider(target)
+      return
+    }
+    if (Math.abs(anchor.arc-arc)<.1) return
+    const cut = roadRenderer.startCut(seg)
+    const lo = Math.min(anchor.arc,arc), hi = Math.max(anchor.arc,arc)
+    const start = lo===bounds.lo ? 0 : Math.max(0,(cut+lo)/seg.length)
+    const end = hi===bounds.hi ? 1 : Math.min(1,(cut+hi)/seg.length)
+    if (end<=start) return
+    // 旧整段实线、擦除转成显式区间，局部改回虚线时不再沿用整段禁变道。
+    let ranges = base.markingRanges ?? []
+    next = {...base}
+    if (base.markingType==='SOLID_WHITE' || base.markingType==='NONE') {
+      ranges = [{start:0,end:1,type:base.markingType}]
+      Object.assign(next,markingRule(defaults.markingType))
+    }
+    next.markingRanges = editDivider(ranges,start,end,brush,bounds,cut,seg.length)
+    if (!next.markingRanges.length) delete next.markingRanges
+  }
+  cancelDivider()
+  if (JSON.stringify(base)===JSON.stringify(next)) return
+  const reset = brush==='AUTO' && next.markingType===defaults.markingType && !next.markingRanges &&
+    next.allowLeftChange===defaults.allowLeftChange && next.allowRightChange===defaults.allowRightChange &&
+    next.speedLimit===defaults.speedLimit && next.isBusOnly===defaults.isBusOnly &&
+    next.allowedVehicleTypes.join()===defaults.allowedVehicleTypes.join()
+  await executeHistoryCommand(new SetLaneRestrictionCommand(reset ? {laneId:lane.id,reset:true} : next),session)
 }
 
 function handleSelect(event: MouseEvent): void {
@@ -2820,7 +2895,10 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Escape') {
-    if (editorStore.activeTool==='LANE_RESTRICTION') editorStore.setActiveTool('SELECT')
+    if (editorStore.activeTool==='LANE_RESTRICTION') {
+      if (dividerStart.value) return cancelDivider()
+      editorStore.setActiveTool('SELECT')
+    }
     if (curveEdit.value) {
       cancelCurveEdit()
       return
@@ -2843,6 +2921,7 @@ function onKeyDown(event: KeyboardEvent): void {
   } else if ((event.ctrlKey || event.metaKey) && event.key === 'z' && !event.shiftKey) {
     event.preventDefault()
     // 画路：先取消未确认段，未确认段不存在时才撤销上一段
+    if (dividerStart.value) return cancelDivider()
     if (editorStore.activeTool === 'ROAD_DRAW') {
       if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value) {
         cancelCurrentSegment()
@@ -3059,9 +3138,8 @@ watch(
 
 watch(() => editorStore.showGrid, visible => groundGrid.setVisible(visible))
 watch(() => editorStore.activeTool, cancelDeleteGesture)
-watch([() => editorStore.activeTool, () => roadStore.topologyVersion, markingBrush],()=>{
-  if (previewGroup?.name.startsWith('divider:')) clearPreview()
-})
+watch([() => editorStore.activeTool, () => roadStore.topologyVersion, markingBrush, wholeDivider,
+  markingOverrides, () => trafficRuleStore.crossings, () => editorStore.historySessionId],cancelDivider)
 watch([() => editorStore.activeTool, () => nodeAdjustStore.gizmoMode], cancelNodeGesture)
 watch(() => props.deletionPreview, ids => roadRenderer.highlightSegments(new Set(ids)))
 watch(() => roadStore.drawingContext.mode, clearDrawInteraction)
@@ -3239,6 +3317,7 @@ onBeforeUnmount(() => {
   clearPreview()
   previewSurfaceMaterial.dispose()
   dividerHighlight.dispose()
+  dividerMarker.dispose()
   previewNearLimitMaterial.dispose()
   previewSurfaceOverLimitMaterial.dispose()
   previewLaneDividerMaterial.dispose()
@@ -3352,6 +3431,7 @@ onBeforeUnmount(() => {
 .parallel-offset button { cursor: pointer; background: #215f9f; }
 .parallel-offset button:disabled { opacity: 0.5; cursor: default; }
 .marking-brush { gap: 5px; }
+.brush-separator { height: 22px; border-left: 1px solid #516584; margin: 0 3px; }
 .marking-brush button { background: #222f42; }
 .marking-brush button[aria-pressed=true] { background: #185f9d; border-color: #66b9ff; }
 .draw-hud {

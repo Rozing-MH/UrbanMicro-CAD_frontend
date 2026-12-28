@@ -116,7 +116,9 @@
             :value="rule.speedLimit"
             @change="onLaneSpeedChange(lane.id, $event)"
           />
-          <select aria-label="车道标线" :value="rule.markingType" @change="onLaneMarkingChange(lane.id, $event)">
+          <select aria-label="车道标线" :value="rule.markingRanges?.length ? 'PARTIAL' : rule.markingType"
+            title="选取线型会覆盖整段标线" @change="onLaneMarkingChange(lane.id, $event)">
+            <option v-if="rule.markingRanges?.length" disabled value="PARTIAL">分段标线</option>
             <option value="DASHED_WHITE">白虚线</option>
             <option value="SOLID_WHITE">白实线</option>
             <option value="SOLID_YELLOW">黄实线</option>
@@ -651,7 +653,9 @@ async function onSegmentCurvedChange(ev: Event): Promise<void> {
 function setLaneRestriction(laneId: string, patch: Partial<LaneRestriction>): void {
   const row = selectedLaneRules.value.find(r => r.lane.id === laneId)
   if (!row) return
-  void executePanelCommand(new SetLaneRestrictionCommand({ ...row.rule, ...patch, laneId }))
+  const next = { ...row.rule, ...patch, laneId }
+  if (patch.markingType) delete next.markingRanges
+  void executePanelCommand(new SetLaneRestrictionCommand(next))
 }
 
 function readFiniteNumber(ev: Event): number | null {

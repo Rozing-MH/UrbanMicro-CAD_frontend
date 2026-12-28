@@ -174,16 +174,17 @@ export class TrafficStep {
     if (!lane.leftLaneId && !lane.rightLaneId) return null
     // 在进口实线开始前完成横移，也不从路段入口把车尾直接伸入上游。
     if (car.progress * lane.length < lane.startCut + VEHICLE_SPECS[car.type].length + this.params.minGap) return null
-    const room = lineDistance(lane,car) - (CHANGE_SECONDS + .1) * this.limit(lane.id,car.type)
-    if (room<=0) return null
+    const distance = (CHANGE_SECONDS + .1) * this.limit(lane.id,car.type)
+    if (lineDistance(lane,car)<=distance) return null
+    const position = car.progress * lane.length
     const {bSafe,politenessFactor,threshold} = this.mobil
     const current = this.acceleration(car,lane,this.leader(car,lane))
     let best = threshold
     let target: string | null = null
     for (const id of [lane.leftLaneId,lane.rightLaneId]) {
       if (!id || !this.routes.allows(id,car.type)) continue
-      const solid = id===lane.leftLaneId ? lane.leftSolidLength : lane.rightSolidLength
-      if (room<=(solid ?? 0)) continue
+      const solids = id===lane.leftLaneId ? lane.leftSolids : lane.rightSolids
+      if (solids?.some(r=>position<r.end && position+distance>=r.start)) continue
       const other = this.lane(id)
       if (!this.validExit(car,other)) continue
       const ahead = this.leader(car,other)

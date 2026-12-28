@@ -1,3 +1,4 @@
+import { sliceRanges } from '@/services/dividerRanges'
 import type { RoadNetwork, RoadSegment } from '@/types/road-network'
 import type { SegmentRules } from '@/types/traffic-rule'
 import { laneArrowKey } from '@/utils/roadGeometry'
@@ -59,9 +60,20 @@ export function migrateSplitRules(
   return {
     laneRestrictions: rules.laneRestrictions.flatMap(rule => {
       const children = laneChildren.get(rule.laneId)
-      return children ? children.map(laneId => ({
-        ...rule, laneId, allowedVehicleTypes: [...rule.allowedVehicleTypes],
-      })) : [rule]
+      if (!children) return [rule]
+      const lengths = children.map(id=>network.segments.get(network.lanes.get(id)!.segmentId)!.length)
+      const total = lengths.reduce((a,b)=>a+b,0)
+      let cursor = 0
+      return children.map((laneId,i) => {
+        const child = {...rule, laneId, allowedVehicleTypes: [...rule.allowedVehicleTypes]}
+        const start = cursor / total
+        cursor += lengths[i]
+        if (rule.markingRanges) {
+          child.markingRanges = sliceRanges(rule.markingRanges,start,cursor/total)
+          if (!child.markingRanges.length) delete child.markingRanges
+        }
+        return child
+      })
     }),
     laneConnectors: rules.laneConnectors.map(connector => {
       const { fromLaneId, toLaneId } = connector

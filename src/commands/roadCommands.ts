@@ -406,6 +406,7 @@ export class UpdateNodeCommand implements ICommand {
 function cloneLaneRestriction(restriction: LaneRestriction): LaneRestriction {
   return {
     ...restriction,
+    ...(restriction.markingRanges && { markingRanges: restriction.markingRanges.map(r => ({...r})) }),
     allowedVehicleTypes: [...restriction.allowedVehicleTypes],
   }
 }

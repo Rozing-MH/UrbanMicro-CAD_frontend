@@ -128,7 +128,7 @@ describe('G04 道路断面与构件', () => {
     const surface = new THREE.BufferGeometry()
     surface.setAttribute('position',new THREE.BufferAttribute(junctionSurface(n,layout)!.positions,3))
     const {white,yellow} = junctionDividers(layout,surface,roads,
-      id=>new Map([[0,id===a.id ? 'SOLID_YELLOW' : 'NONE']]))
+      id=>new Map([[0,{markingType:id===a.id ? 'SOLID_YELLOW' : 'NONE'}]]))
     expect(white).toBeUndefined()
     const points = yellow!.getAttribute('position')
     const xs = Array.from({length:points.count},(_,i)=>points.getX(i))

@@ -1,3 +1,4 @@
+import { validRanges } from '@/services/dividerRanges'
 import { vehicleRule, vehicleTypes } from '@/services/laneRestrictions'
 import type {
   RoadNetwork,
@@ -39,6 +40,9 @@ function normalizeMarkingType(type: LaneRestriction['markingType']): LaneRestric
 
 /** 归一化车道限制 */
 export function normalizeLaneRestriction(restriction: LaneRestriction): LaneRestriction {
+  if (restriction.markingRanges !== undefined && !validRanges(restriction.markingRanges)) {
+    throw new Error('车道标线区间无效，请检查起终点、线型和重叠区间')
+  }
   return {
     ...restriction,
     // 旧工程空数组表示不限车型，公交专用标志优先。

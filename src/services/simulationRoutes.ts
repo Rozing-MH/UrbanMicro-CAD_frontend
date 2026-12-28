@@ -5,7 +5,8 @@ import { buildLaneMovements, laneArrowKey } from './laneMovements'
 import { movementConflict } from './signalPlan'
 import { connectorGuide, lanePort } from './connectorGuide'
 import { junctionLayout } from './junctionGeometry'
-import { APPROACH_SOLID_LENGTH, crosswalkArms, stopEdges } from './crosswalks'
+import { crosswalkArms, stopEdges } from './crosswalks'
+import { dividerRuns } from './dividerRanges'
 import { laneLayout } from '@/utils/roadProfiles'
 
 export interface DirectedLane {
@@ -25,8 +26,8 @@ export interface DirectedLane {
   startCut: number
   endCut: number
   stopOffset: number
-  leftSolidLength?: number
-  rightSolidLength?: number
+  leftSolids?: {start:number; end:number}[]
+  rightSolids?: {start:number; end:number}[]
 }
 
 type Departure = RouteWaypoint[] | DepartureFailure
@@ -111,11 +112,21 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
       const boundary = restrictions.get(i < index ? id : lane.id)
       if (boundary?.markingType?.includes('SOLID')) return null
       if (!boundary && physical.get(lanes.get(id)!.physicalId)!.direction !== physical.get(lane.physicalId)!.direction) return null
-      if (nodes.get(lane.endNodeId)?.controlMode==='TRAFFIC_LIGHT' && lane.stopOffset>lane.endCut &&
-          (!boundary || boundary.markingType==='DASHED_WHITE')) {
-        const length = Math.min(APPROACH_SOLID_LENGTH,lane.length-lane.startCut-lane.stopOffset)
-        if (i===index-side) lane.leftSolidLength = length
-        else lane.rightSolidLength = length
+      const seg = segments.get(segmentId)!
+      const signal = (node:string) => nodes.get(node)?.controlMode==='TRAFFIC_LIGHT'
+        ? crossings.get(node)?.has(segmentId) ?? false : undefined
+      const signals = {start:signal(seg.startNodeId),end:signal(seg.endNodeId)}
+      const cut = lane.reverse ? lane.endCut : lane.startCut
+      const length = lane.length-lane.startCut-lane.endCut
+      if ((!boundary || boundary.markingType==='DASHED_WHITE') &&
+          (signals.start!==undefined || signals.end!==undefined || boundary?.markingRanges?.length)) {
+        const solids = dividerRuns(length,physical.get(lane.physicalId)!.direction,signals,boundary,cut,lane.length)
+          .filter(r=>r.type==='SOLID_WHITE')
+          .map(({start,end})=>lane.reverse
+            ? {start:lane.length-cut-end,end:lane.length-cut-start}
+            : {start:cut+start,end:cut+end})
+        if (i===index-side) lane.leftSolids = solids
+        else lane.rightSolids = solids
       }
       return id
     }

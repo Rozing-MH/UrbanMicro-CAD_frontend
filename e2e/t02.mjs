@@ -41,7 +41,8 @@ await runRuleTest('T02 车道和路口', async (page, {key,click,ready,save,curr
       // 2+4 潮汐断面的第三、四车道分界在 x=0.5。画笔只改这一道的标线。
       await key('r')
       await click(.5,50)
-      await page.waitForFunction(()=>rules.laneRestrictions.get('s1:lane:2')?.markingType==='SOLID_WHITE')
+      await click(.5,70)
+      await page.waitForFunction(()=>rules.laneRestrictions.get('s1:lane:2')?.markingRanges?.length===1)
       await key('v')
     } else {
       await row.locator('select').selectOption('SOLID_WHITE')
@@ -76,6 +77,13 @@ await runRuleTest('T02 车道和路口', async (page, {key,click,ready,save,curr
     const laneId = count===12?'s1:lane:2':'s1:lane:3'
     const rule = {laneId,speedLimit:30,allowedVehicleTypes:count===12?all.filter(t=>t!=='TRUCK'):['BUS'],
       isBusOnly:count===10,markingType:'SOLID_WHITE',allowLeftChange:false,allowRightChange:false}
+    if (count===12) {
+      const [r]=byLane(final)[laneId].markingRanges
+      const length=await page.evaluate(()=>road.getSegment('s1').length)
+      assert.ok(Math.abs((r.end-r.start)*length-20)<.5)
+      assert.equal(r.type,'SOLID_WHITE')
+      Object.assign(rule,{markingType:'DASHED_WHITE',allowLeftChange:true,allowRightChange:true,markingRanges:[r]})
+    }
     assert.deepEqual(byLane(final),{...defaults,[laneId]:rule})
     const expectedDecals = await decals()
     assert.equal(expectedDecals.length,1)

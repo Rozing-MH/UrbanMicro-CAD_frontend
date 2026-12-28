@@ -27,6 +27,11 @@ export function useRoadRenderer(
   const layouts = shallowReactive(new Map<string, JunctionLayout>())
   const getSections = (seg: RoadSegment) => clippedSections(seg, layouts)
   const segmentMeshes: Map<string, THREE.Mesh> = new Map()
+  const startCut = (seg:RoadSegment) => layouts.get(seg.startNodeId)?.arms.find(a=>a.id===seg.id)?.section.arc ?? 0
+  function signalEnds(seg:RoadSegment) {
+    const signal = (id:string)=>hasSignal(id) ? hasCrosswalk(id,seg.id) : undefined
+    return {start:signal(seg.startNodeId),end:signal(seg.endNodeId)}
+  }
   /** 每条路段的默认车道标线 mesh（由断面派生，不进入 store） */
   const segmentMarkings: Map<string, THREE.Mesh[]> = new Map()
   const nodeMarkers: Map<string, THREE.Mesh> = new Map()
@@ -127,9 +132,8 @@ export function useRoadRenderer(
   function addMarkings(seg: RoadSegment, sections?: RoadSection[]): void {
     if (!scene.value || !seg.centerLine || seg.centerLine.length < 2) return
     const meshes: THREE.Mesh[] = []
-    const signal = (id:string)=>hasSignal(id) ? hasCrosswalk(id,seg.id) : undefined
-    const ends = {start:signal(seg.startNodeId),end:signal(seg.endNodeId)}
-    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation, MARKING_Y_OFFSET, sections, overrides(seg.id),ends)) {
+    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation,
+      MARKING_Y_OFFSET, sections, overrides(seg.id),signalEnds(seg),startCut(seg),seg.length)) {
       const mesh = new THREE.Mesh(geometry, getMarkingMaterial(kind))
       mesh.renderOrder = 2
       mesh.userData.segmentId = seg.id
@@ -378,7 +382,7 @@ export function useRoadRenderer(
   }
 
   return {
-    addSegment, layouts, getSections,
+    addSegment, layouts, getSections, startCut, signalEnds,
     removeSegment,
     addNode,
     removeNode,

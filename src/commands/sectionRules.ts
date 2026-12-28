@@ -35,6 +35,15 @@ export function planSectionRules(
     return replacements.get(id)?.id ?? id
   }
   const anchors = laneAnchors(target)
+  for (const rule of rules.laneRestrictions) {
+    const lane = replacements.get(rule.laneId)
+    if (!lane || !rule.markingRanges?.length) continue
+    const old = oldLanes.find(l=>l.id===rule.laneId)!
+    const next = oldLanes.find(l=>l.index===old.index+1)
+    if (!next || replacements.get(next.id)?.index!==lane.index+1) {
+      throw new Error('断面变更会移除手绘分界线，请先恢复该标线默认值。')
+    }
+  }
   // 历史快照按不可变约定复用未涉及本段的规则，避免每刷一段都复制全网控制器和连接器。
   const affected = (id: string) => replacements.has(id) || removed.has(id)
   const nextArrows = arrows.map(a => ({ ...a, laneId: migrate(a.laneId, '箭头') }))

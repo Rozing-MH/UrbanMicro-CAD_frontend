@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { dividerBounds, dividerRuns, editDivider, paintRange, validRanges } from '@/services/dividerRanges'
 import type { CrossSectionProfile, Point2D } from '@/types/road-network'
 import { buildMarkingSpecs, buildMarkingGeometries, MARKING_WIDTH } from '@/utils/roadMarkings'
 
@@ -83,9 +84,53 @@ describe('buildMarkingSpecs', () => {
 })
 
 describe('buildMarkingGeometries', () => {
+  it('U29 局部覆盖、相邻合并、擦除与恢复不修改历史',()=>{
+    const original = paintRange([],0,.5,'SOLID_WHITE')
+    const merged = paintRange(original,.5,.8,'SOLID_WHITE')
+    expect(original).toEqual([{start:0,end:.5,type:'SOLID_WHITE'}])
+    expect(merged).toEqual([{start:0,end:.8,type:'SOLID_WHITE'}])
+    const erased = paintRange(merged,.2,.4,'NONE')
+    expect(erased.map(r=>r.type)).toEqual(['SOLID_WHITE','NONE','SOLID_WHITE'])
+    expect(paintRange(erased,.2,.8,'AUTO')).toEqual([{start:0,end:.2,type:'SOLID_WHITE'}])
+    expect(validRanges(erased)).toBe(true)
+    expect(validRanges([...original,...merged])).toBe(false)
+    expect(validRanges([{start:.4,end:Infinity,type:'NONE'}])).toBe(false)
+  })
+
+  it('U29 反向进口按原路段里程裁切，避开横道，显式虚线优先于自动实线',()=>{
+    const runs = dividerRuns(80,'BACKWARD',{start:true},{markingType:'DASHED_WHITE',
+      markingRanges:[{start:0,end:.26,type:'SOLID_WHITE'},{start:.6,end:.8,type:'NONE'}]},10,100)
+    expect(runs).toEqual([
+      {start:3.9,end:16,type:'SOLID_WHITE'},{start:16,end:50,type:'DASHED_WHITE'},
+      {start:50,end:70,type:'NONE'},{start:70,end:80,type:'DASHED_WHITE'},
+    ])
+    expect(dividerRuns(80,'BACKWARD',{start:true},{markingType:'DASHED_WHITE',
+      markingRanges:[{start:.25,end:.5,type:'DASHED_WHITE'}]})).toEqual([
+      {start:3.9,end:20,type:'SOLID_WHITE'},{start:20,end:80,type:'DASHED_WHITE'},
+    ])
+  })
+
+  it('U29 反向短实线擦除靠停止线的一截，不回填 30 米也不覆盖另一笔',()=>{
+    const bounds = dividerBounds(80,'BACKWARD',{start:true})
+    const markingRanges = editDivider([{start:0,end:.26,type:'SOLID_WHITE'},{start:.34,end:.4,type:'NONE'}],
+      0,.19,'NONE',bounds,10,100)
+    expect(validRanges(markingRanges)).toBe(true)
+    const runs = dividerRuns(80,'BACKWARD',{start:true},{markingType:'DASHED_WHITE',markingRanges},10,100)
+    expect(runs.filter(r=>r.type==='SOLID_WHITE')).toEqual([{start:9,end:16,type:'SOLID_WHITE'}])
+    expect(runs.filter(r=>r.type==='NONE')).toEqual([{start:3.9,end:9,type:'NONE'},{start:24,end:30,type:'NONE'}])
+  })
+
+  it('U29 弯坡中段实线保留中间断面和插值高程',()=>{
+    const geos=buildMarkingGeometries([{x:0,y:0},{x:10,y:0},{x:10,y:30}],FOUR_LANE_MEDIAN,
+      {startZ:2,endZ:-2},0,undefined,new Map([[0,{markingType:'DASHED_WHITE',
+        markingRanges:[{start:.125,end:.5,type:'SOLID_WHITE'}]}]]))
+    const p=geos.find(g=>g.kind==='WHITE_SOLID')!.geometry.getAttribute('position')
+    expect(Array.from({length:6},(_,i)=>p.getY(p.count-6+i))).toEqual([1.5,1.5,1,1,0,0])
+    geos.forEach(g=>g.geometry.dispose())
+  })
   it('U26 两端分别按来车方向画 30 米实线，反向端有横道，限速附带的白虚线不覆盖进口',()=>{
     const result = buildMarkingGeometries([{x:0,y:0},{x:100,y:0}],FOUR_LANE_MEDIAN,0,0,undefined,
-      new Map([[2,'DASHED_WHITE']]),{start:true,end:false})
+      new Map([[2,{markingType:'DASHED_WHITE'}]]),{start:true,end:false})
     const p = result.find(g=>g.kind==='WHITE_SOLID')!.geometry.getAttribute('position')
     const ranges = (side:number)=>Array.from({length:p.count},(_,i)=>i)
       .filter(i=>Math.abs(p.getZ(i)-side*4.25)<.1).map(i=>Number(p.getX(i).toFixed(2)))
@@ -103,7 +148,7 @@ describe('buildMarkingGeometries', () => {
   it('U26 短段实线截到切口，手动擦除不回填，反向仍保留虚线',()=>{
     for(const erase of [false,true]) {
       const result = buildMarkingGeometries(STRAIGHT_20M,FOUR_LANE_MEDIAN,0,0,undefined,
-        erase ? new Map([[0,'NONE']]) : undefined,{end:false})
+        erase ? new Map([[0,{markingType:'NONE'}]]) : undefined,{end:false})
       const solid = result.find(g=>g.kind==='WHITE_SOLID')!.geometry.getAttribute('position')
       expect(solid.count).toBe(erase ? 8 : 12)
       const dash = result.find(g=>g.kind==='WHITE_DASHED')!.geometry.getAttribute('position')
