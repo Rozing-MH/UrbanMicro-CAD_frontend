@@ -21,7 +21,7 @@ function markingColor(type: LaneMarkingType): string {
 /**
  * 创建车道转向箭头纹理。
  * 128×128 Canvas，透明背景，白色 Path2D 矢量箭头。
- * 多方向组合绘制（如 STRAIGHT+LEFT 两个箭头并排）。
+ * 多方向共用箭杆，直行向前，左右转及掉头从杆上分支。
  */
 export function createArrowTexture(directions: TurnDirection[]): THREE.CanvasTexture {
   const size = 128
@@ -32,96 +32,51 @@ export function createArrowTexture(directions: TurnDirection[]): THREE.CanvasTex
 
   ctx.clearRect(0, 0, size, size)
 
-  const sorted = [...directions].sort()
-  const count = sorted.length
-  const colWidth = size / Math.max(count, 1)
-
-  sorted.forEach((dir, i) => {
-    const cx = colWidth * (i + 0.5)
-    const cy = size * 0.5
-    drawArrow(ctx, dir, cx, cy, colWidth * 0.8, size * 0.7)
-  })
+  const turns = new Set(directions)
+  if (turns.size) drawCombinedArrow(ctx,turns)
 
   const texture = new THREE.CanvasTexture(canvas)
   texture.needsUpdate = true
   return texture
 }
 
-/** 用 Path2D 绘制单个方向箭头 */
-function drawArrow(
-  ctx: CanvasRenderingContext2D,
-  direction: TurnDirection,
-  cx: number,
-  cy: number,
-  width: number,
-  height: number,
-): void {
-  ctx.save()
-  ctx.fillStyle = COLOR_WHITE
-  ctx.strokeStyle = COLOR_WHITE
-  ctx.lineWidth = 3
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-
-  const hw = width * 0.35
-  const hh = height * 0.4
-  const shaftW = width * 0.12
-
-  switch (direction) {
-    case 'STRAIGHT':
-      // ↑ 直行箭头：竖线 + 三角箭头
-      ctx.beginPath()
-      ctx.moveTo(cx - shaftW, cy + hh)
-      ctx.lineTo(cx - shaftW, cy - hh * 0.3)
-      ctx.lineTo(cx - hw, cy - hh * 0.3)
-      ctx.lineTo(cx, cy - hh)
-      ctx.lineTo(cx + hw, cy - hh * 0.3)
-      ctx.lineTo(cx + shaftW, cy - hh * 0.3)
-      ctx.lineTo(cx + shaftW, cy + hh)
-      ctx.closePath()
-      ctx.fill()
-      break
-
-    case 'LEFT':
-    case 'RIGHT': {
-      // 弯箭头共用一个闭合轮廓，避免箭杆收尖、箭头与弯曲段相交。
-      const sign = direction==='LEFT' ? 1 : -1
-      const x = (t:number)=>cx+sign*hw*t
-      const y = (t:number)=>cy+hh*t
-      ctx.beginPath()
-      ctx.moveTo(x(.85),y(1))
-      ctx.lineTo(x(.85),y(.08))
-      ctx.quadraticCurveTo(x(.85),y(-.69),x(-.14),y(-.69))
-      ctx.lineTo(x(-.14),y(-1))
-      ctx.lineTo(x(-1.15),y(-.5))
-      ctx.lineTo(x(-.14),y(0))
-      ctx.lineTo(x(-.14),y(-.31))
-      ctx.quadraticCurveTo(x(.24),y(-.31),x(.24),y(.08))
-      ctx.lineTo(x(.24),y(1))
-      ctx.closePath()
-      ctx.fill()
-      break
-    }
-
-    case 'U_TURN':
-      // ↩ 掉头箭头：竖线 + U 形弧
-      ctx.beginPath()
-      ctx.moveTo(cx - shaftW, cy + hh)
-      ctx.lineTo(cx - shaftW, cy - hh * 0.2)
-      ctx.arc(cx, cy - hh * 0.2, shaftW + hw * 0.4, Math.PI, 0, true)
-      ctx.lineTo(cx + shaftW + hw * 0.4, cy - hh * 0.6)
-      ctx.lineTo(cx + shaftW + hw * 0.4 + hw * 0.3, cy - hh * 0.2)
-      ctx.lineTo(cx + shaftW + hw * 0.4 + hw * 0.3, cy + hh * 0.1)
-      ctx.lineTo(cx + shaftW, cy + hh * 0.1)
-      ctx.lineTo(cx + shaftW, cy - hh * 0.1)
-      ctx.arc(cx, cy - hh * 0.2, shaftW + hw * 0.2, 0, Math.PI, false)
-      ctx.lineTo(cx + shaftW, cy + hh)
-      ctx.closePath()
-      ctx.fill()
-      break
+function drawCombinedArrow(ctx: CanvasRenderingContext2D, turns: Set<TurnDirection>) {
+  const straight = turns.has('STRAIGHT'), back = turns.has('U_TURN')
+  const left = turns.has('LEFT'), right = turns.has('RIGHT')
+  const offset = straight ? 14 : 24
+  const x = (left || back)===right ? 64 : right ? 64-offset : 64+offset
+  const branch = straight ? 64 : 34
+  const hook = left ? 84 : straight ? 62 : 38
+  const top = straight ? 30 : back && !left ? hook : branch+19
+  ctx.fillStyle = ctx.strokeStyle = COLOR_WHITE
+  ctx.lineWidth = 14
+  ctx.fillRect(x-7,top,14,116-top)
+  function head(ax:number,ay:number,bx:number,by:number,cx:number,cy:number) {
+    ctx.beginPath()
+    ctx.moveTo(ax,ay)
+    ctx.lineTo(bx,by)
+    ctx.lineTo(cx,cy)
+    ctx.closePath()
+    ctx.fill()
   }
-
-  ctx.restore()
+  if (straight) head(x,5,x-22,35,x+22,35)
+  for (const sign of [-1,1]) {
+    if (sign<0 ? !left : !right) continue
+    const y = back && left && straight ? 44 : branch
+    ctx.beginPath()
+    ctx.moveTo(x,y+19)
+    ctx.quadraticCurveTo(x,y,x+sign*20,y)
+    ctx.lineTo(x+sign*32,y)
+    ctx.stroke()
+    head(x+sign*56,y,x+sign*30,y-17,x+sign*30,y+17)
+  }
+  if (back) {
+    ctx.beginPath()
+    ctx.ellipse(x-19,hook,19,15,0,0,-Math.PI,true)
+    ctx.lineTo(x-38,hook+7)
+    ctx.stroke()
+    head(x-38,hook+24,x-54,hook+5,x-22,hook+5)
+  }
 }
 
 // ─── 斑马线纹理 ─────────────────────────────────────────────

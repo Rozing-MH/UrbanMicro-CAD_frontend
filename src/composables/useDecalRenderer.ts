@@ -7,6 +7,7 @@ import { roadSections, type RoadSection } from '@/services/roadElevation'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { interval } from '@/utils/junctionMarkings'
 import { laneLayout } from '@/utils/roadProfiles'
+import { isWhiteDivider } from '@/utils/roadMarkings'
 import { crosswalkDepth } from '@/services/crosswalks'
 import type { Ref } from 'vue'
 import type { TurnDirection, RoadSegment } from '@/types/road-network'
@@ -189,6 +190,7 @@ export function useDecalRenderer(
 
     const key = `marking:${segment.id}:${laneId}`
     removeDecal(key)
+    if (isWhiteDivider(segment.profile,lane.index,markingType)) return
     const texture = getMarkingTexture(textureCache, markingType)
     texture.wrapS = THREE.RepeatWrapping
     const material = getOrCreateMaterial(`marking:${markingType}`, texture)

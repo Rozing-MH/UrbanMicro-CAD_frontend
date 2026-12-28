@@ -178,6 +178,19 @@ export async function checkChanges(page) {
     assert.equal(result.frames[0][0].changing,expected)
   }
   const pair = initial.slice(0,2)
+  // U26 同样的跟车差距。信号口前 49 m 已不足以在 30 m 实线前完成两秒换道。
+  const approach = straight({},target)
+  const queue = [car(0,150,10),car(0,178,4,{type:'BIKE'})]
+  const free = await run(page,approach,{initial:queue,steps:1})
+  assert.equal(free.frames[0][0].changing,1)
+  approach.topology.nodes[1].controlMode='TRAFFIC_LIGHT'
+  const stopped = await run(page,approach,{initial:queue,steps:12})
+  assert.ok(stopped.frames.every(([ego])=>!ego.changing))
+  const upstream = await run(page,approach,{initial:pair,steps:1})
+  assert.equal(upstream.frames[0][0].changing,1)
+  approach.rules.ruleSets[0].laneRestrictions[0].restriction.markingType='NONE'
+  const erased = await run(page,approach,{initial:queue,steps:1})
+  assert.equal(erased.frames[0][0].changing,1)
   const median = straight({},target)
   median.topology.segments[0].profile.median = {type:'GRASS',width:1}
   for (const input of [

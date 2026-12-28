@@ -172,15 +172,18 @@ export class TrafficStep {
 
   private selectTarget(car: SimVehicle, lane: DirectedLane, missed: boolean) {
     if (!lane.leftLaneId && !lane.rightLaneId) return null
-    // 过渡期间不能跨越停止线，也不从路段入口把车尾直接伸入上游。
-    if (car.progress * lane.length < lane.startCut + VEHICLE_SPECS[car.type].length + this.params.minGap ||
-        lineDistance(lane,car) <= (CHANGE_SECONDS + .1) * this.limit(lane.id,car.type)) return null
+    // 在进口实线开始前完成横移，也不从路段入口把车尾直接伸入上游。
+    if (car.progress * lane.length < lane.startCut + VEHICLE_SPECS[car.type].length + this.params.minGap) return null
+    const room = lineDistance(lane,car) - (CHANGE_SECONDS + .1) * this.limit(lane.id,car.type)
+    if (room<=0) return null
     const {bSafe,politenessFactor,threshold} = this.mobil
     const current = this.acceleration(car,lane,this.leader(car,lane))
     let best = threshold
     let target: string | null = null
     for (const id of [lane.leftLaneId,lane.rightLaneId]) {
       if (!id || !this.routes.allows(id,car.type)) continue
+      const solid = id===lane.leftLaneId ? lane.leftSolidLength : lane.rightSolidLength
+      if (room<=(solid ?? 0)) continue
       const other = this.lane(id)
       if (!this.validExit(car,other)) continue
       const ahead = this.leader(car,other)

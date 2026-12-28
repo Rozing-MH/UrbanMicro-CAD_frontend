@@ -20,6 +20,7 @@ export function useRoadRenderer(
   scene: Ref<THREE.Scene | null>,
   overrides: MarkingOverrides,
   hasCrosswalk: (nodeId: string, segmentId: string) => boolean,
+  hasSignal: (nodeId: string) => boolean,
 ) {
   const furniture = useRoadFurniture()
   // 调整相邻道路也会改变匝道切口，让缓存的车辆断面随布局失效。
@@ -126,11 +127,14 @@ export function useRoadRenderer(
   function addMarkings(seg: RoadSegment, sections?: RoadSection[]): void {
     if (!scene.value || !seg.centerLine || seg.centerLine.length < 2) return
     const meshes: THREE.Mesh[] = []
-    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation, MARKING_Y_OFFSET, sections, overrides(seg.id))) {
+    const signal = (id:string)=>hasSignal(id) ? hasCrosswalk(id,seg.id) : undefined
+    const ends = {start:signal(seg.startNodeId),end:signal(seg.endNodeId)}
+    for (const { kind, geometry } of buildMarkingGeometries(seg.centerLine, seg.profile, seg.elevation, MARKING_Y_OFFSET, sections, overrides(seg.id),ends)) {
       const mesh = new THREE.Mesh(geometry, getMarkingMaterial(kind))
       mesh.renderOrder = 2
       mesh.userData.segmentId = seg.id
       mesh.userData.isRoadMarking = true
+      mesh.userData.markingKind = kind
       scene.value.add(mesh)
       meshes.push(mesh)
     }

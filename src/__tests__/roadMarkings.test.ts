@@ -83,6 +83,34 @@ describe('buildMarkingSpecs', () => {
 })
 
 describe('buildMarkingGeometries', () => {
+  it('U26 两端分别按来车方向画 30 米实线，反向端有横道，限速附带的白虚线不覆盖进口',()=>{
+    const result = buildMarkingGeometries([{x:0,y:0},{x:100,y:0}],FOUR_LANE_MEDIAN,0,0,undefined,
+      new Map([[2,'DASHED_WHITE']]),{start:true,end:false})
+    const p = result.find(g=>g.kind==='WHITE_SOLID')!.geometry.getAttribute('position')
+    const ranges = (side:number)=>Array.from({length:p.count},(_,i)=>i)
+      .filter(i=>Math.abs(p.getZ(i)-side*4.25)<.1).map(i=>Number(p.getX(i).toFixed(2)))
+    expect(ranges(-1)).toEqual([3.9,3.9,33.9,33.9])
+    expect(ranges(1)).toEqual([69.1,69.1,99.1,99.1])
+    const dash = result.find(g=>g.kind==='WHITE_DASHED')!.geometry.getAttribute('position')
+    for(let i=0;i<dash.count;i++) {
+      expect(dash.getX(i)).toBeGreaterThanOrEqual(3)
+      if (dash.getZ(i)<0) expect(dash.getX(i)).toBeGreaterThan(33.9)
+      else expect(dash.getX(i)).toBeLessThan(69.1)
+    }
+    result.forEach(g=>g.geometry.dispose())
+  })
+
+  it('U26 短段实线截到切口，手动擦除不回填，反向仍保留虚线',()=>{
+    for(const erase of [false,true]) {
+      const result = buildMarkingGeometries(STRAIGHT_20M,FOUR_LANE_MEDIAN,0,0,undefined,
+        erase ? new Map([[0,'NONE']]) : undefined,{end:false})
+      const solid = result.find(g=>g.kind==='WHITE_SOLID')!.geometry.getAttribute('position')
+      expect(solid.count).toBe(erase ? 8 : 12)
+      const dash = result.find(g=>g.kind==='WHITE_DASHED')!.geometry.getAttribute('position')
+      for(let i=0;i<dash.count;i++) expect(dash.getZ(i)).toBeLessThan(0)
+      result.forEach(g=>g.geometry.dispose())
+    }
+  })
   it('G02 keeps dash endpoints on the original grade, including an uneven bend', () => {
     const line = [{ x:0, y:0 }, { x:10, y:0 }, { x:10, y:30 }]
     const geometries = buildMarkingGeometries(line, FOUR_LANE_MEDIAN, {startZ:2, endZ:-2}, .03)

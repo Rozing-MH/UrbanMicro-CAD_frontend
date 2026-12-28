@@ -55,10 +55,12 @@ export function useSignalModels(scene: Ref<THREE.Scene | null>) {
       const place = (g: THREE.BufferGeometry,x:number,y:number,z=0) =>
         g.translate(x,y,z).rotateY(yaw).translate(s.x,s.z,s.y)
       const centers = laneLayout(seg.profile).centers
-      const pole = -seg.profile.totalWidth/2-.32
-      const reach = Math.max(...incoming.map(({i})=>-sign*centers[i]))+.82
+      // 局部 +X 是驾驶员右侧。立杆落在右侧步道内，零路肩时移到路外。
+      const walk = start ? seg.profile.sidewalk?.leftWidth : seg.profile.sidewalk?.rightWidth
+      const pole = seg.profile.totalWidth/2 + (walk && walk>=.8 ? .4-walk : .32)
+      const reach = Math.min(...incoming.map(({i})=>-sign*centers[i]))-.82
       frame.add(place(new THREE.CylinderGeometry(.10,.16,6.5,8),pole,3.25),0xb0bcca)
-      frame.add(place(new THREE.BoxGeometry(reach-pole,.16,.16),(reach+pole)/2,6.32),0xb0bcca)
+      frame.add(place(new THREE.BoxGeometry(pole-reach,.16,.16),(reach+pole)/2,6.32),0xb0bcca)
       for (const {i} of incoming) {
         const row = junction && [...junction.incoming.values()].find(r=>r.lane.segmentId===id && r.lane.index===i)
         const laneId = row?.lane.id ?? id+':lane:'+i

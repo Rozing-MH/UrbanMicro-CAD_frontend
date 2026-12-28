@@ -18,14 +18,19 @@ export function stopLine(seg: RoadSegment, sections: RoadSection[], start: boole
   if (!edges) return
   const slice = start ? interval(sections, edges.near, edges.far)
     : interval(sections, length - edges.far, length - edges.near)
-  const { centers } = laneLayout(seg.profile)
+  const { centers,order,medianIndex } = laneLayout(seg.profile)
   const positions: number[] = [], indices: number[] = []
   seg.profile.lanes.forEach((lane,i) => {
     if (lane.direction === (start ? 'FORWARD' : 'BACKWARD')) return
-    const w = lane.width/2 - .16
+    // 相邻进口车道共用一条连续停止线，仅在道路边缘和分隔带一侧退让。
+    const half = (step:number)=>{
+      const next = seg.profile.lanes[i+step]
+      const joined = next && next.direction!==(start?'FORWARD':'BACKWARD') && Math.max(i,i+step)!==medianIndex
+      return lane.width/2-(joined ? 0 : .16)
+    }
     const base = positions.length/3
     for (const [j,s] of slice.entries()) {
-      for (const d of [centers[i]+w,centers[i]-w]) {
+      for (const d of [centers[i]+half(order),centers[i]-half(-order)]) {
         positions.push(s.x+s.nx*d,s.z+.034,s.y+s.ny*d)
       }
       if (j) {

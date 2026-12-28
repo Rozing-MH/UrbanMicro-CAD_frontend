@@ -1,6 +1,13 @@
 <template>
   <div ref="containerRef" class="three-viewport" :style="{ cursor: drawCursorStyle }">
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
+    <div v-if="editorStore.activeTool === 'LANE_RESTRICTION'" class="parallel-offset marking-brush"
+      role="group" aria-label="标线画笔" @pointerdown.stop @pointerup.stop @mousedown.stop @wheel.stop>
+      <button v-for="brush in markingBrushes" :key="brush.type" type="button"
+        :aria-pressed="brush.type===markingBrush" @click="markingBrush=brush.type">
+        {{ brush.label }}
+      </button>
+    </div>
     <svg v-if="curveGuide" class="curve-guide" ref="curveOverlay">
       <polyline fill="none" stroke="#9bdfff" stroke-width="1.5" stroke-dasharray="6 4" />
       <circle r="8" fill="#1767af" stroke="#e6f8ff" stroke-width="2.5"
@@ -125,7 +132,7 @@ import { heatScales, useHeatmap } from '@/composables/useHeatmap'
 import { useFlightLines } from '@/composables/useFlightLines'
 import { LOS_COLORS } from '@/types/evaluation'
 import { METRIC_WINDOW_SECONDS } from '@/types/simulation'
-import { vehicleLabels } from '@/services/laneRestrictions'
+import { defaultRestriction, markingRule, vehicleLabels } from '@/services/laneRestrictions'
 import { filterFlights } from '@/services/flightLineService'
 import { useLOSBadges } from '@/composables/useLOSBadges'
 import { useGroundGrid } from '@/composables/useGroundGrid'
@@ -146,6 +153,7 @@ import {
   MoveNodeCommand,
   AdjustNodeCommand,
   SetLaneArrowCommand,
+  SetLaneRestrictionCommand,
   SetLaneConnectorCommand,
   RemoveLaneConnectorCommand,
   SetTurnRestrictionCommand,
@@ -153,7 +161,7 @@ import {
   type SegmentSplitPlacement,
 } from '@/commands/roadCommands'
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
-import { pointAtArc } from '@/services/polylineGeometry'
+import { pointAtArc, projectOnPolyline } from '@/services/polylineGeometry'
 import { buildSegmentGeometry, createSegmentFromPoints } from '@/utils/roadGeometry'
 import { connectorNode, turnAt, turnBan, turnLabel } from '@/services/laneMovements'
 import { getProfileById, laneLayout } from '@/utils/roadProfiles'
@@ -226,11 +234,18 @@ const markingOverrides = computed(() => {
   return bySegment
 })
 const roadRenderer = useRoadRenderer(sceneRef, id => markingOverrides.value.get(id),
-  (node, segment) => trafficRuleStore.crossings.get(node)?.has(segment) ?? false)
+  (node, segment) => trafficRuleStore.crossings.get(node)?.has(segment) ?? false,
+  node => roadStore.getNode(node)?.controlMode==='TRAFFIC_LIGHT')
 watch(() => trafficRuleStore.crossings, (current, previous) => {
   for (const id of new Set([...current.keys(), ...previous.keys()])) {
     const node = roadStore.nodes.get(id)
-    if (node?.controlMode === 'TRAFFIC_LIGHT') roadRenderer.updateJunctionDetails(node, roadStore.segments)
+    if (node?.controlMode === 'TRAFFIC_LIGHT') {
+      roadRenderer.updateJunctionDetails(node, roadStore.segments)
+      for (const segmentId of node.connectedSegmentIds) {
+        const seg = roadStore.getSegment(segmentId)
+        if (seg) roadRenderer.refreshMarkings(seg)
+      }
+    }
   }
 })
 watch(markingOverrides, (current, previous) => {
@@ -337,6 +352,7 @@ const hint = computed(() => {
     case 'TRAFFIC_LIGHT': return '点击交叉口添加或编辑信号灯'
     case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，重复连接可移除，红线表示冲突' : '点击或拖动蓝色进口锚点连接车道'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
+    case 'LANE_RESTRICTION': return '点击高亮的同向分界线，沿整段绘制 · 信控进口自动收为实线 · Esc 退出'
     case 'TURN_RESTRICTION': return '点击交叉口节点设置转向限制'
     case 'MEASURE': return '依次点击起点和终点测量距离'
     default: return ''
@@ -1935,6 +1951,7 @@ function onWheel(event: WheelEvent): void {
 
 /** 鼠标离开视口 / 窗口失焦：取消未确认段，不退出工具 */
 function onPointerLeave(event: Event): void {
+  if (editorStore.activeTool==='LANE_RESTRICTION') clearPreview()
   if (connectorPress) {
     clearLaneConnectorState()
     updateLaneAnchorMeshes()
@@ -1952,6 +1969,10 @@ function onPointerLeave(event: Event): void {
 }
 
 function onPointerMove(event: MouseEvent): void {
+  if (editorStore.activeTool==='LANE_RESTRICTION') {
+    previewDivider(event.buttons ? null : pickDivider(event))
+    return
+  }
   if (boxSelectStart.value) {
     if (event.buttons & 1) updateDeleteBox(event)
     else cancelDeleteGesture()
@@ -1984,7 +2005,7 @@ function onPointerMove(event: MouseEvent): void {
   clearSnapVisuals()
 }
 
-function pickSceneObject(event: MouseEvent): { segmentId?: string; nodeId?: string } | null {
+function pickSceneObject(event: MouseEvent) {
   const camera = cameraRef.value
   if (!camera || !containerRef.value) return null
   const rect = containerRef.value.getBoundingClientRect()
@@ -1999,11 +2020,77 @@ function pickSceneObject(event: MouseEvent): { segmentId?: string; nodeId?: stri
   if (intersects.length > 0) {
     const object = intersects[0].object
     return {
+      point: {x:intersects[0].point.x,y:intersects[0].point.z},
       segmentId: object.userData.segmentId as string | undefined,
       nodeId: object.userData.nodeId as string | undefined,
     }
   }
   return null
+}
+
+const markingBrushes = [
+  {type:'SOLID_WHITE',label:'白实线'},
+  {type:'DASHED_WHITE',label:'白虚线'},
+  {type:'NONE',label:'擦除'},
+  {type:'AUTO',label:'恢复默认'},
+] as const
+const markingBrush = ref<typeof markingBrushes[number]['type']>('SOLID_WHITE')
+const dividerHighlight = new THREE.MeshBasicMaterial({color:0x48dfff,side:THREE.DoubleSide,transparent:true,opacity:.8})
+
+function pickDivider(event:MouseEvent) {
+  const hit = pickSceneObject(event)
+  const seg = hit?.segmentId && roadStore.getSegment(hit.segmentId)
+  if (!seg || !hit) return null
+  const sections = roadRenderer.getSections(seg) ?? roadSections(seg.centerLine,seg.elevation)
+  let best = 1.5, chosen
+  // 与真实道路的裁切、曲率和车道顺序一致。只允许点中同向车道间的边界。
+  for (const {kind,laneIndex,offset} of buildMarkingSpecs(seg.profile)) {
+    if (kind!=='WHITE_DASHED' || laneIndex===undefined) continue
+    const path = sections.map(s=>({x:s.x+s.nx*offset,y:s.y+s.ny*offset}))
+    const p = projectOnPolyline(hit.point,path)
+    if (!p) continue
+    const d = distance(p,hit.point)
+    if (d<best) {
+      best = d
+      chosen = {seg,sections,offset,laneIndex}
+    }
+  }
+  return chosen ?? null
+}
+
+function previewDivider(target:ReturnType<typeof pickDivider>) {
+  const key = target && 'divider:'+target.seg.id+':'+target.laneIndex
+  if (key && previewGroup?.name===key) return
+  clearPreview()
+  if (!target || !sceneRef.value || !key) return
+  const ribbon = triangulateRibbon(target.sections,.18,target.offset,.08)
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position',new THREE.BufferAttribute(ribbon.positions,3))
+  geometry.setIndex(new THREE.BufferAttribute(ribbon.indices,1))
+  previewGroup = new THREE.Group()
+  previewGroup.name = key
+  previewGroup.add(new THREE.Mesh(geometry,dividerHighlight))
+  sceneRef.value.add(previewGroup)
+}
+
+async function paintDivider(event:MouseEvent,session:HistorySessionId) {
+  const target = pickDivider(event)
+  clearPreview()
+  if (!target) return
+  const {seg,laneIndex} = target
+  const lane = roadStore.getLanesBySegment(seg.id).find(l=>l.index===laneIndex)
+  if (!lane) return
+  const previous = trafficRuleStore.laneRestrictions.get(lane.id)
+  const defaults = defaultRestriction(lane,seg.profile)
+  const base = previous ?? defaults
+  const brush = markingBrush.value
+  const auto = brush==='AUTO'
+  const type = auto ? defaults.markingType : brush
+  const reset = auto && previous && previous.speedLimit===defaults.speedLimit &&
+    previous.isBusOnly===defaults.isBusOnly && previous.allowedVehicleTypes.join()===defaults.allowedVehicleTypes.join()
+  if (!reset && type===base.markingType) return
+  await executeHistoryCommand(new SetLaneRestrictionCommand(reset ? {laneId:lane.id,reset:true}
+    : {...base,...markingRule(type)}),session)
 }
 
 function handleSelect(event: MouseEvent): void {
@@ -2490,6 +2577,7 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
     return
   }
   if (event.button !== 0) return
+  if (editorStore.activeTool==='LANE_RESTRICTION' && event.shiftKey) return
   if (event.shiftKey && ['LANE_ARROW', 'LANE_CONNECTOR', 'TURN_RESTRICTION'].includes(editorStore.activeTool)) return
   const sessionId = editorStore.historySessionId
   if (sessionId === null) return
@@ -2507,6 +2595,7 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
     return
   }
   if (editorStore.activeTool === 'SELECT') handleSelect(event)
+  else if (editorStore.activeTool === 'LANE_RESTRICTION') await paintDivider(event,sessionId)
   else if (editorStore.activeTool === 'ROAD_UPGRADE') await handleRoadUpgrade(event, sessionId)
   else if (editorStore.activeTool === 'PARALLEL_ROAD') await createParallelRoad(pickSceneObject(event)?.segmentId)
   else if (editorStore.activeTool === 'BULLDOZER') {
@@ -2731,6 +2820,7 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Escape') {
+    if (editorStore.activeTool==='LANE_RESTRICTION') editorStore.setActiveTool('SELECT')
     if (curveEdit.value) {
       cancelCurveEdit()
       return
@@ -2969,6 +3059,9 @@ watch(
 
 watch(() => editorStore.showGrid, visible => groundGrid.setVisible(visible))
 watch(() => editorStore.activeTool, cancelDeleteGesture)
+watch([() => editorStore.activeTool, () => roadStore.topologyVersion, markingBrush],()=>{
+  if (previewGroup?.name.startsWith('divider:')) clearPreview()
+})
 watch([() => editorStore.activeTool, () => nodeAdjustStore.gizmoMode], cancelNodeGesture)
 watch(() => props.deletionPreview, ids => roadRenderer.highlightSegments(new Set(ids)))
 watch(() => roadStore.drawingContext.mode, clearDrawInteraction)
@@ -3145,6 +3238,7 @@ onBeforeUnmount(() => {
   // 画路预览：先移除场景节点并释放 geometry，再释放共享材质
   clearPreview()
   previewSurfaceMaterial.dispose()
+  dividerHighlight.dispose()
   previewNearLimitMaterial.dispose()
   previewSurfaceOverLimitMaterial.dispose()
   previewLaneDividerMaterial.dispose()
@@ -3257,6 +3351,9 @@ onBeforeUnmount(() => {
 .parallel-offset input { width: 76px; }
 .parallel-offset button { cursor: pointer; background: #215f9f; }
 .parallel-offset button:disabled { opacity: 0.5; cursor: default; }
+.marking-brush { gap: 5px; }
+.marking-brush button { background: #222f42; }
+.marking-brush button[aria-pressed=true] { background: #185f9d; border-color: #66b9ff; }
 .draw-hud {
   position: absolute;
   bottom: 24px;

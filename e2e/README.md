@@ -2,6 +2,10 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U25–U28 进口标线与信号杆
+
+运行 `node --test --test-name-pattern "U25|U28|checkChanges|T01|T02|G04" e2e/editor.test.mjs`。中式高架核对四向杆脚、灯头、进口四条 30 m 分道线、15 种箭头的共杆。查看 e2e/.cache 下的 combined.png、approach.png、queue.png。S02 同位置对比有无信控和擦除实线后的换道。U28 在双向四车道按 R，检查高亮、改线、保留限速、擦除、恢复、多步撤销重做和重开。按 T02 实库步骤复核潮汐断面第 3、4 道之间的实线。
+
 ## U23–U24 高架路口和右转轨迹
 
 在 Frontend 执行 `node --test --test-name-pattern "U23|U24|U01|S03|T01" e2e/editor.test.mjs`。三种主线宽度检查东西进口从内到外直、直、左、直、右，逐道核对箭头、灯头和步阶及 8 条上下桥路线。六车道主线从两端分别发车下桥，左转经第三道、右转经第五道到达。每 0.1 秒记录右转车头，在连接器内至少 24 帧有明显转向，单步小于 0.075 rad 和 0.42 m，合计转向约 90°。另检查手绘左右弯渲染、U14 让行和 T01 禁转。查看 e2e/.cache 下的 widen.png 和 approach.png。按下方 P03 环境验证 15 段样例编辑与重开。

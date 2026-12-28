@@ -36,8 +36,17 @@ await runRuleTest('T02 车道和路口', async (page, {key,click,ready,save,curr
     await speed.blur()
     if (count===12) await row.locator('input[value=TRUCK]').uncheck()
     else assert.equal(await row.getByLabel('公交专用').isChecked(),true)
-    await row.locator('select').selectOption('SOLID_WHITE')
     await page.evaluate(()=>document.activeElement.blur())
+    if(count===12) {
+      // 2+4 潮汐断面的第三、四车道分界在 x=0.5。画笔只改这一道的标线。
+      await key('r')
+      await click(.5,50)
+      await page.waitForFunction(()=>rules.laneRestrictions.get('s1:lane:2')?.markingType==='SOLID_WHITE')
+      await key('v')
+    } else {
+      await row.locator('select').selectOption('SOLID_WHITE')
+      await page.evaluate(()=>document.activeElement.blur())
+    }
     await click(0,0)
     const control = page.getByLabel('控制方式')
     assert.equal(await control.inputValue(),'YIELD')

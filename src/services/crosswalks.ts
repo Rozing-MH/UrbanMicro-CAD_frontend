@@ -26,3 +26,6 @@ export function stopEdges(length: number, crossing: boolean) {
   const inset = crossing ? crosswalkDepth(length) : 0
   if (length / 2 - inset >= 1) return {near:inset+.5, far:inset+.9}
 }
+
+/** 从停止线远边往上游量取。短进口在道路切口处截断。 */
+export const APPROACH_SOLID_LENGTH = 30

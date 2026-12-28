@@ -5,7 +5,7 @@ import { buildLaneMovements, laneArrowKey } from './laneMovements'
 import { movementConflict } from './signalPlan'
 import { connectorGuide, lanePort } from './connectorGuide'
 import { junctionLayout } from './junctionGeometry'
-import { crosswalkArms, stopEdges } from './crosswalks'
+import { APPROACH_SOLID_LENGTH, crosswalkArms, stopEdges } from './crosswalks'
 import { laneLayout } from '@/utils/roadProfiles'
 
 export interface DirectedLane {
@@ -25,6 +25,8 @@ export interface DirectedLane {
   startCut: number
   endCut: number
   stopOffset: number
+  leftSolidLength?: number
+  rightSolidLength?: number
 }
 
 type Departure = RouteWaypoint[] | DepartureFailure
@@ -109,6 +111,12 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
       const boundary = restrictions.get(i < index ? id : lane.id)
       if (boundary?.markingType?.includes('SOLID')) return null
       if (!boundary && physical.get(lanes.get(id)!.physicalId)!.direction !== physical.get(lane.physicalId)!.direction) return null
+      if (nodes.get(lane.endNodeId)?.controlMode==='TRAFFIC_LIGHT' && lane.stopOffset>lane.endCut &&
+          (!boundary || boundary.markingType==='DASHED_WHITE')) {
+        const length = Math.min(APPROACH_SOLID_LENGTH,lane.length-lane.startCut-lane.stopOffset)
+        if (i===index-side) lane.leftSolidLength = length
+        else lane.rightSolidLength = length
+      }
       return id
     }
     const rule = restrictions.get(lane.id)

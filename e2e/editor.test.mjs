@@ -750,7 +750,60 @@ test('U22: dragging down with the middle button moves the camera towards screen 
   assert.deepEqual(errors,[])
 })
 
-test('U20 U21 U23 U24: urban viaduct ramps, divided street, signal and skyline',async t=>{
+test('U28: paint the near divider, preserve restrictions, undo, redo and reopen',async t=>{
+  const {page,move,click,segments,key,errors}=await drawingFixture(t)
+  await page.evaluate(()=>editor.setActiveProfile('main-4lane'))
+  await click(-80,0)
+  await click(80,0)
+  await segments(1)
+  await key('v')
+  await click(0,4.5)
+  const speed=page.getByLabel('限速 km/h',{exact:true}).first()
+  await speed.fill('35')
+  await speed.blur()
+  const read=()=>page.evaluate(()=>[...rules.laneRestrictions.values()])
+  const before=await read()
+  assert.equal(before[0].speedLimit,35)
+  await key('r')
+  const tool=page.getByRole('group',{name:'标线画笔'})
+  await tool.waitFor()
+  await move(0,4.5)
+  const highlight=()=>page.evaluate(()=>world.children.filter(o=>o.name.startsWith('divider:')).length)
+  assert.equal(await highlight(),1)
+  await key('v')
+  assert.equal(await highlight(),0)
+  await key('r')
+  await click(0,0)
+  assert.deepEqual(await read(),before)
+  await click(0,4.5)
+  const solid=await read()
+  assert.deepEqual(solid,[{...before[0],markingType:'SOLID_WHITE',allowLeftChange:false,allowRightChange:false}])
+  await tool.getByText('擦除').click()
+  await click(0,4.5)
+  assert.equal((await read())[0].markingType,'NONE')
+  await tool.getByText('恢复默认').click()
+  await click(0,4.5)
+  assert.deepEqual(await read(),before)
+  await tool.getByText('白实线').click()
+  await click(0,-4.5)
+  assert.equal((await read()).length,2)
+  await tool.getByText('白虚线').click()
+  await click(0,-4.5)
+  assert.equal((await read())[1].markingType,'DASHED_WHITE')
+  await key('Control+z')
+  const marked=await read()
+  assert.equal(marked[1].markingType,'SOLID_WHITE')
+  await key('Control+z')
+  assert.deepEqual(await read(),before)
+  await key('Control+y')
+  assert.deepEqual(await read(),marked)
+  await key('Escape')
+  await reopenRoads(page,1)
+  assert.deepEqual(await read(),marked)
+  assert.deepEqual(errors,[])
+})
+
+test('U20 U21 U23 U24 U25 U26 U27: urban viaduct ramps, divided street, signal and skyline',async t=>{
   const {page,errors}=await drawingFixture(t)
   page.on('console',msg=>{
     if(/Shader Error|INVALID_OPERATION|VALIDATE_STATUS false/.test(msg.text())) errors.push(msg.text())
@@ -803,6 +856,33 @@ test('U20 U21 U23 U24: urban viaduct ramps, divided street, signal and skyline',
     for(const [i,path] of result.paths.entries()) assert.ok(path.includes(['ramp_e_down','ramp_e_up','ramp_w_down','ramp_w_up'][i%4]))
   }
   await page.waitForFunction(()=>world.getObjectByName('buildings')?.count)
+  const details=await page.evaluate(async()=>{
+    const {createArrowTexture}=await import('/src/composables/decalTextures.ts')
+    const directions=['LEFT','STRAIGHT','RIGHT','U_TURN']
+    const shafts=[]
+    for(let mask=1;mask<16;mask++){
+      const arrow=createArrowTexture(directions.filter((_,i)=>mask&(1<<i)))
+      const image=arrow.image.getContext('2d').getImageData(0,110,128,1).data
+      let count=0
+      for(let i=3;i<image.length;i+=4) if(image[i]>128 && !(image[i-4]>128)) count++
+      shafts.push(count)
+      arrow.dispose()
+    }
+    const group=world.getObjectByName('signal-lenses').parent
+    const frame=group.children[0].geometry.attributes.position
+    const feet=[]
+    for(let i=0;i<frame.count;i++) if(frame.getY(i)<.01) feet.push([frame.getX(i),frame.getZ(i)])
+    const points=world.children.find(o=>o.userData.segmentId==='under_e' && o.userData.markingKind==='WHITE_SOLID')
+      .geometry.attributes.position
+    const xs=[]
+    for(let i=0;i<points.count;i++) if(points.getZ(i)<-3 && points.getZ(i)>-19) xs.push(points.getX(i))
+    return {shafts,feet,xs}
+  })
+  assert.deepEqual(details.shafts,Array(15).fill(1))
+  for(const [x,y] of [[25,-20.4],[-25,20.4],[-8.4,-25],[8.4,25]])
+    assert.ok(details.feet.some(([u,v])=>Math.hypot(x-u,y-v)<.17))
+  assert.equal(details.xs.length,16)
+  assert.ok(details.xs.every(x=>Math.abs(x-25.9)<.001 || Math.abs(x-55.9)<.001))
   await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/overview.png',import.meta.url))})
   const drive=await page.evaluate(async()=>{
     const {getSimulationWorker}=await import('/src/workers/index.ts')
@@ -871,6 +951,7 @@ test('U20 U21 U23 U24: urban viaduct ramps, divided street, signal and skyline',
   for(const [name,pos,target] of [
     ['viaduct',[480,55,76],[319,3,0]],['underpass',[53,6,-11.25],[21,1,-11.25]],['skyline',[-493,11,7],[-405,11,6]],
     ['widen',[115,6,-12],[66,1,-12]],['approach',[41,7,-11.25],[27,0,-11.25]],
+    ['combined',[-4.5,10,-40],[-4.5,0,-28]],['queue',[70,6,-11.25],[30,0,-11.25]],
   ]){
     await page.evaluate(([p,q])=>{viewCamera.position.set(...p);viewCamera.lookAt(...q)},[pos,target])
     await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/'+name+'.png',import.meta.url))})
