@@ -5,6 +5,7 @@ import { laneAnchors, laneLayout, mainRoadProfile, sectionWidth, type MainLaneCo
 import { buildLaneMovements, turnAt } from '@/services/laneMovements'
 import type { SceneRebuildResult } from './types'
 import { shapeInterchange } from './interchange'
+import { viaductData } from './viaduct'
 import type { SceneSerializer } from './scene-serializer'
 import { readProjectData } from './project-file'
 
@@ -138,6 +139,14 @@ function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
       }
     }
   }
+}
+
+export function createViaductScene(serializer: SceneSerializer, count: MainLaneCount) {
+  const {scene} = readProjectData(viaductData(count),serializer)
+  const {nodes,segments} = scene.network
+  for (const n of nodes.values()) n.polygonVertices = recalculateBoundary(n.id,nodes,segments)
+  connectTrafficSeed(scene)
+  return scene
 }
 
 /** 仅在副本上迁移模板。普通工程、文件及历史快照仍走各自的严格入口。 */

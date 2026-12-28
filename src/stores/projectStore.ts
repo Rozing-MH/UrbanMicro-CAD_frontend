@@ -4,7 +4,8 @@ import type { TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
 import type { MainLaneCount } from '@/utils/roadProfiles'
 import type { ODMatrix } from '@/types/simulation'
-import { readTemplateScene } from '@/domain/scene-serializer/template-scene'
+import { createViaductScene, readTemplateScene } from '@/domain/scene-serializer/template-scene'
+import { viaductAsset } from '@/domain/scene-serializer/viaduct'
 import { buildSegmentGeometry } from '@/utils/roadGeometry'
 import { useCrossSectionEditorStore } from './crossSectionEditorStore'
 import { projectApi } from '@/api/projectApi'
@@ -325,10 +326,15 @@ export const useProjectStore = defineStore('project', () => {
     if (!currentProject.value) throw new Error('未加载工程')
     const gen = ++restoreGeneration
     const revision = editRevision.value
-    const template = await templateApi.getTemplate(templateId)
-    if (gen !== restoreGeneration) return false
-    if (!template) throw new Error('模板不存在')
-    const result = readTemplateScene(template.snapshotData, template.name, template.category, serializer, count)
+    let result: SceneRebuildResult
+    if (templateId===viaductAsset.id) {
+      result = createViaductScene(serializer,count)
+    } else {
+      const template = await templateApi.getTemplate(templateId)
+      if (gen !== restoreGeneration) return false
+      if (!template) throw new Error('模板不存在')
+      result = readTemplateScene(template.snapshotData, template.name, template.category, serializer, count)
+    }
     // 先准备完整网格，再一次替换，避免每返回一段都触发全场景重绘。
     await Promise.all(Array.from(result.network.segments.values(), async s => {
       s.meshData = await buildSegmentGeometry(s.centerLine, s.profile, s.elevation)
@@ -339,7 +345,7 @@ export const useProjectStore = defineStore('project', () => {
     applySceneResult({ ...result, requiresMeshRebuild: false })
     resetHistoryAfterRestore()
     markDirty()
-    storeEventBus.emit('scene:fit-template', {})
+    storeEventBus.emit('scene:fit-template', {viaduct:templateId===viaductAsset.id})
     return true
   }
 

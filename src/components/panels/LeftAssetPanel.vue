@@ -76,7 +76,8 @@
           <option v-for="n in [2,4,6]" :key="n" :value="n">{{ n }} 车道（各 {{ n/2 }}）</option>
         </select>
       </label>
-      <p class="lane-hint">适用于标准十字和三种立交，匝道保持单车道。</p>
+      <p class="lane-hint">适用于标准十字、立交和中式高架。匝道为单车道。</p>
+      <p v-if="assetsFailed" class="lane-hint">在线样例加载失败，可使用本地高架样例。</p>
       <!-- Category filter -->
       <div v-if="assetCategories.length > 1" class="category-filter">
         <select v-model="selectedCategory" class="category-select" aria-label="样例分类">
@@ -90,7 +91,7 @@
       </div>
       <div v-else-if="filteredAssets.length === 0" class="placeholder">
         <PackageIcon :size="20" />
-        <span>{{ assetsFailed ? '样例加载失败，请刷新重试' : '暂无匹配样例' }}</span>
+        <span>暂无匹配样例</span>
       </div>
       <ul v-else class="asset-grid">
         <li v-for="a in filteredAssets" :key="a.id" class="asset-card">
@@ -178,6 +179,7 @@
 
 <script setup lang="ts">
 import { DEFAULT_FLOW_PER_HOUR } from '@/types/simulation'
+import { viaductAsset } from '@/domain/scene-serializer/viaduct'
 import { ref, computed, watch, onMounted, onBeforeUnmount, type Component } from 'vue'
 import {
   ChevronLeftIcon,
@@ -240,7 +242,7 @@ const assetCategories = ref<string[]>([])
 const mainLanes = ref<MainLaneCount>(2)
 function sampleLanes(asset: {name:string; category:string}): MainLaneCount {
   const standard = asset.category==='BASIC_INTERSECTION' && asset.name==='标准十字路口'
-  return standard || ['CLOVERLEAF','DIAMOND','TURBINE'].includes(asset.category) ? mainLanes.value : 2
+  return standard || ['CLOVERLEAF','DIAMOND','TURBINE','VIADUCT'].includes(asset.category) ? mainLanes.value : 2
 }
 const selectedCategory = ref('')
 const pendingAsset = ref('')
@@ -248,7 +250,7 @@ let assetRequest = 0
 const assetsFailed = ref(false)
 const categories: Record<string, string> = {
   BASIC_INTERSECTION: '基础路口', ROUNDABOUT: '环岛', CLOVERLEAF: '苜蓿叶立交',
-  DIAMOND: '菱形立交', TURBINE: '涡轮立交', CUSTOM: '自定义与其他',
+  DIAMOND: '菱形立交', TURBINE: '涡轮立交', VIADUCT:'城市高架', CUSTOM: '自定义与其他',
 }
 const categoryName = (category: string) => categories[category] ?? category
 
@@ -416,6 +418,7 @@ onMounted(async () => {
     loadingAssets.value = false
   }
 
+  assets.value.unshift(viaductAsset)
   // Extract distinct categories from loaded assets
   const cats = new Set(assets.value.map(a => a.category).filter(Boolean))
   assetCategories.value = [...cats]

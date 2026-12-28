@@ -40,7 +40,7 @@ export interface StoreEventMap {
   'node-adjustment:tangent-changed': { nodeId: string; handleIndex: number; direction: Point3D }
   // --- scene ---
   'scene:mesh-rebuild-needed': {}
-  'scene:fit-template': {}
+  'scene:fit-template': { viaduct?: boolean }
   'scene:focus-junction': { nodeId: string }
 }
 

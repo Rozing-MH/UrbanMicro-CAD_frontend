@@ -2,13 +2,15 @@ import * as THREE from 'three'
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { useRoadFurniture } from '@/composables/useRoadFurniture'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { roadSections } from '@/services/roadElevation'
-import { junctionLayout, junctionSurface } from '@/services/junctionGeometry'
+import { cutAt, roadSections } from '@/services/roadElevation'
+import { clippedSections, junctionLayout, junctionSurface } from '@/services/junctionGeometry'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
 import { junctionDividers, stopLine } from '@/utils/junctionMarkings'
 import { buildMarkingGeometries } from '@/utils/roadMarkings'
+import { createViaductScene } from '@/domain/scene-serializer/template-scene'
+import { SceneSerializer } from '@/domain/scene-serializer'
 
 function sample(): RoadSegment {
   return {
@@ -19,6 +21,40 @@ function sample(): RoadSegment {
 }
 
 describe('G04 道路断面与构件', () => {
+  it.each([2,4,6] as const)('U20 %i 车道高架的匝道避开主梁，跨越辅路时保留高差', count=>{
+    const {nodes,segments} = createViaductScene(new SceneSerializer(),count).network
+    const cuts = new Map([...nodes].map(([id,node])=>[id,junctionLayout(node,segments)]))
+    const half = segments.get('viaduct')!.profile.totalWidth/2
+    const street = segments.get('under_e')!.profile.totalWidth/2
+    const ramps = [...segments.values()].filter(s=>s.id.startsWith('ramp_'))
+    expect(ramps).toHaveLength(4)
+    for (const ramp of ramps) {
+      const rows = clippedSections(ramp,cuts)!
+      expect(rows[0].z).toBe(8)
+      expect(rows.at(-1)!.z).toBe(0)
+      for (let arc=0;arc<rows.at(-1)!.arc;arc+=.5) {
+        const p = cutAt(rows,arc)
+        const edge = Math.abs(p.y)-ramp.profile.totalWidth/2
+        expect(edge).toBeGreaterThan(half+.48)
+        if (edge<street+.24) expect(p.z-.55).toBeGreaterThan(4.5)
+      }
+    }
+  })
+
+  it('U20 仅允许沿平行宽绿化带落墩，避开窄分隔带和横穿路段',()=>{
+    const deck = sample()
+    deck.elevation.startZ = 8
+    const lower = {...sample(),id:'street',elevation:{mode:'GROUND' as const,startZ:0,endZ:0},
+      profile:{...DEFAULT_PROFILE,totalWidth:18,median:{type:'GRASS' as const,width:8}}}
+    const piers = ()=>pierStations(deck,roadSections(deck.centerLine,deck.elevation),new Map([[lower.id,lower]]),30)
+    expect(piers()).toHaveLength(3)
+    lower.profile.median.width = 3
+    expect(piers()).toHaveLength(0)
+    lower.profile.median.width = 8
+    lower.centerLine = [{x:45,y:-50},{x:45,y:50}]
+    expect(piers().map(s=>s.x)).toEqual([15,75])
+  })
+
   it('不等宽人行道与路缘共享边界，隔离带位于换向点', () => {
     const road = sample()
     road.profile.lanes.shift()

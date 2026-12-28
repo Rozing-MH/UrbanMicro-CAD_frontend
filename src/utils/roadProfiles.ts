@@ -30,7 +30,7 @@ export function mainRoadProfile(count: MainLaneCount): CrossSectionProfile {
 }
 
 // 与立交样例的匝道一致，沿绘制方向单行，不附带人行道或中央分隔带。
-function rampProfile(count: 1 | 2): CrossSectionProfile {
+export function rampProfile(count: 1 | 2): CrossSectionProfile {
   const profile: CrossSectionProfile = {
     id:'ramp-' + count + 'lane', name:count===1 ? '单车道匝道' : '双车道匝道',
     lanes:Array.from({length:count},(_,i)=>({id:'l'+(i+1),width:3.5,type:'CAR',direction:'FORWARD'})),

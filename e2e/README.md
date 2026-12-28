@@ -2,6 +2,10 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U20–U22 中式高架、天空与中键平移
+
+执行 `node --test --test-name-pattern "U20|U22|U19|U01|R02|G01|G04|P03|E02" e2e/editor.test.mjs`。核对三种主线宽度各 8 条上下桥路径，六车道两车经信号口分别上下桥，两种朝向下的中键平移和视口资源释放。总览、桥下和出口截图写入 e2e/.cache 内的 overview.png、underpass.png 和 skyline.png。按 P03 环境执行 `node e2e/p03.mjs`，内置高架无需新增数据库种子，验证默认宽度选路、编辑、三步历史及另存重开。
+
 ## U19 地面、网格和街区
 
 执行 `node --test --test-name-pattern "U19|U01|R02|G01|G04|E02" e2e/editor.test.mjs`。在原底板外读取 WebGL 像素，按 F7 关闭网格，拉远并用工具栏恢复。核对街区阴影、吸附、桥隧、热力图与资源释放。截图位于 `e2e/.cache/urban/` 的 CLOVERLEAF.png、ground.png 和 street.png。

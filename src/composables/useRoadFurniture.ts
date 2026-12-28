@@ -7,6 +7,8 @@ import { transitionWalks } from '@/utils/transitionWalks'
 import { junctionWalks } from '@/utils/junctionWalks'
 import type { JunctionLayout } from '@/services/junctionGeometry'
 import { pier } from '@/utils/roadAssets.json'
+import { cutAt } from '@/services/roadElevation'
+import { addExitSign, capGeometry, exitSignMaterial } from '@/utils/viaductFurniture'
 
 // 静态资产的副本共享 GPU 资源，最后一个视口所有者退出时只释放一次。
 function releaseModel(model: THREE.Group) {
@@ -31,6 +33,8 @@ export function useRoadFurniture() {
   const groups = new Map<string, THREE.Group>()
   const materials = new Map<number, THREE.MeshStandardMaterial>()
   let model: THREE.Group | undefined
+  let cap: THREE.BufferGeometry | undefined
+  let exitSign: THREE.MeshBasicMaterial | undefined
   let loading = false
   let disposed = false
 
@@ -62,7 +66,7 @@ export function useRoadFurniture() {
     if (!group) return
     group.removeFromParent()
     for (const child of group.children) {
-      if (child instanceof THREE.Mesh) child.geometry.dispose()
+      if (child instanceof THREE.Mesh && child.geometry!==cap) child.geometry.dispose()
     }
     groups.delete(id)
   }
@@ -148,7 +152,8 @@ export function useRoadFurniture() {
     if (edges.length) return new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(edges,3))
   }
 
-  function rebuild(scene: THREE.Scene, seg: RoadSegment, sections: RoadSection[], roads: Map<string,RoadSegment>) {
+  function rebuild(scene: THREE.Scene, seg: RoadSegment, sections: RoadSection[], roads: Map<string,RoadSegment>,
+    layouts?: Map<string,JunctionLayout>) {
     remove(seg.id)
     if (sections.length < 2 || disposed) return
     const group = new THREE.Group()
@@ -158,11 +163,31 @@ export function useRoadFurniture() {
       mesh.name = band.name
       group.add(mesh)
     }
+    const viaduct = seg.profile.id?.startsWith('viaduct-deck-') && seg.elevation.mode==='BRIDGE'
+    const length = sections.at(-1)!.arc
+    if (viaduct && length>35) {
+      for (const id of [seg.startNodeId,seg.endNodeId]) {
+        const entry = layouts?.get(id)?.transition?.entry
+        if (entry?.id!==seg.id) continue
+        const s = cutAt(sections,entry.start?24:length-24)
+        addExitSign(group,s,entry.start,entry.width,material(0x89949e),exitSign ??= exitSignMaterial())
+      }
+    }
     for (const s of pierStations(seg,sections,roads,pier.spacing)) {
       const support = new THREE.Group()
       support.name = 'pier'
       support.position.set(s.x,0,s.y)
-      support.scale.set(pier.diameter,s.z-DECK_DEPTH,pier.diameter)
+      const height = s.z-DECK_DEPTH
+      const withCap = viaduct && height>6
+      support.scale.set(pier.diameter,height-(withCap?1.1:0),pier.diameter)
+      if (withCap) {
+        const beam = new THREE.Mesh(cap ??= capGeometry(),material(0xa7adb1))
+        beam.name = 'pier-cap'
+        beam.position.set(s.x,height,s.y)
+        beam.rotation.y = Math.atan2(-s.ny,s.nx)
+        beam.scale.x = seg.profile.totalWidth*.72
+        group.add(beam)
+      }
       if (model) support.add(model.clone())
       else loadPier()
       group.add(support)
@@ -176,6 +201,9 @@ export function useRoadFurniture() {
     for (const id of groups.keys()) remove(id)
     materials.forEach(m => m.dispose())
     materials.clear()
+    cap?.dispose()
+    exitSign?.map?.dispose()
+    exitSign?.dispose()
     if (model) releaseModel(model)
     model = undefined
   }

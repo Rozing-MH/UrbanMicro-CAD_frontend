@@ -727,6 +727,112 @@ test('R02: snap in screen pixels, approach endpoint along road, F6 and mid-road 
   assert.deepEqual(errors, [])
 })
 
+test('U22: dragging down with the middle button moves the camera towards screen top', async t=>{
+  const {page,errors}=await drawingFixture(t)
+  const center=await page.evaluate(()=>project(0,0))
+  const drag=async(button,dx,dy)=>{
+    await page.mouse.move(...center)
+    await page.mouse.down({button})
+    await page.mouse.move(center[0]+dx,center[1]+dy,{steps:5})
+    await page.mouse.up({button})
+    return page.evaluate(()=>project(0,0))
+  }
+  for(const rotation of [0,115]){
+    if(rotation) await drag('right',rotation,0)
+    const [x,y]=await drag('middle',0,65)
+    assert.ok(y>center[1]+10 && Math.abs(x-center[0])<.1)
+    const [,back]=await drag('middle',0,-65)
+    assert.ok(Math.abs(back-center[1])<.1)
+    assert.ok((await drag('middle',50,0))[0]>center[0]+10)
+    await drag('middle',-50,0)
+  }
+  assert.equal(await page.evaluate(()=>road.segments.size),0)
+  assert.deepEqual(errors,[])
+})
+
+test('U20 U21: urban viaduct ramps, divided street, signal and skyline',async t=>{
+  const {page,errors}=await drawingFixture(t)
+  page.on('console',msg=>{
+    if(/Shader Error|INVALID_OPERATION|VALIDATE_STATUS false/.test(msg.text())) errors.push(msg.text())
+  })
+  await page.keyboard.press('v')
+  await page.getByTitle('项目资源').click()
+  await page.locator('.left-panel .panel-search input').fill('高架')
+  for(const count of [2,4,6]){
+    await page.getByLabel('样例主线车道数').selectOption(String(count))
+    page.once('dialog',d=>d.accept())
+    await page.locator('.asset-load-btn').filter({hasText:'中式高架'}).click()
+    await page.waitForFunction(n=>road.segments.get('viaduct')?.profile.lanes.length===n,count)
+    const result=await page.evaluate(async()=>{
+      const {buildRoutes}=await import('/src/services/simulationRoutes.ts')
+      const {validateRules,createValidationContext}=await import('/src/services/ruleValidation.ts')
+      const {topology,rules:input}=rules.simulationInput(sim.odMatrix,sim.vehicleMix)
+      const graph=buildRoutes(topology,input)
+      const paths=[]
+      for(const street of ['n_ext_s','n_ext_n']) for(const side of ['e','w']){
+        for(const [from,to] of [['high_end_'+side,street],[street,'high_end_'+side]]){
+          const path=graph.plan(from,to,'CAR',()=>true,()=>0)
+          paths.push(typeof path==='string'?path:path.map(p=>topology.lanes[graph.lanes.get(p.laneId).bufferIndex].segmentId))
+        }
+      }
+      const piers=world.getObjectByName('section:viaduct').children.filter(o=>o.name==='pier')
+      return {paths,piers:piers.map(o=>[o.position.x,o.position.z]),issues:validateRules(createValidationContext()).issues,
+        forks:[...graph.cuts.values()].filter(j=>j?.transition).length,
+        steps:input.ruleSets.find(r=>r.nodeId==='n1').trafficLight.steps.length,
+        signs:['w','e'].every(side=>world.getObjectByName('section:high_'+side).getObjectByName('viaduct-exit')),
+        caps:world.getObjectByName('section:viaduct').children.filter(o=>o.name==='pier-cap').length,
+        sky:world.getObjectByName('sky').visible}
+    })
+    console.log('viaduct',count,'piers',result.piers.length,'paths',result.paths.length)
+    assert.deepEqual(result.issues,[])
+    assert.equal(result.forks,4)
+    assert.equal(result.steps,4)
+    assert.ok(result.sky && result.signs && result.caps===result.piers.length)
+    assert.ok(result.piers.length>=12 && result.piers.every(([x,y])=>Math.abs(x)>18 && Math.abs(y)<.01))
+    for(const [i,path] of result.paths.entries()) assert.ok(path.includes(['ramp_e_down','ramp_e_up','ramp_w_down','ramp_w_up'][i%4]))
+  }
+  await page.waitForFunction(()=>world.getObjectByName('buildings')?.count)
+  await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/overview.png',import.meta.url))})
+  const drive=await page.evaluate(async()=>{
+    const {getSimulationWorker}=await import('/src/workers/index.ts')
+    const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s}=
+      await import('/src/types/simulation.ts')
+    const worker=getSimulationWorker()
+    const od={pairs:[{fromNodeId:'high_end_e',toNodeId:'n_ext_s',volumePerHour:0}]}
+    const mix={ratios:[{type:'CAR',ratio:1}]}
+    const {topology,rules:input}=JSON.parse(JSON.stringify(rules.simulationInput(od,mix)))
+    const {buildRoutes}=await import('/src/services/simulationRoutes.ts')
+    const graph=buildRoutes(topology,input)
+    const cars=[['high_end_e','n_ext_s'],['n_ext_s','high_end_w']].map(([from,to])=>{
+      const path=graph.plan(from,to,'CAR',()=>true,()=>0)
+      const lane=graph.lanes.get(path[0].laneId)
+      return {laneIndex:lane.bufferIndex,reverse:lane.reverse,type:'CAR',speed:10,progress:.15,toNodeId:to}
+    })
+    await worker.init(topology,input,od,DEFAULT_IDM,DEFAULT_MOBIL,mix,new ArrayBuffer(MAX_VEHICLES*stride*4),1972,cars)
+    await worker.start()
+    const visited=new Set()
+    let arrived=0
+    for(let i=0;i<2000;i++){
+      const f=await worker.tick(.1)
+      for(let j=0;j<f.vehicleCount;j++) visited.add(topology.lanes[f.vehicleData[j*stride+s.laneIndex]].segmentId)
+      arrived=f.stats.completedVehicles
+      if(!f.vehicleCount) break
+    }
+    await worker.reset()
+    return {visited:[...visited],arrived}
+  })
+  assert.ok(drive.visited.includes('ramp_e_down') && drive.visited.includes('ramp_w_up'),JSON.stringify(drive))
+  assert.equal(drive.arrived,2)
+  await page.getByLabel('显示网格').uncheck()
+  for(const [name,pos,target] of [
+    ['viaduct',[385,55,76],[224,3,0]],['underpass',[55,2.4,10],[0,4,10]],['skyline',[-398,11,7],[-310,11,6]],
+  ]){
+    await page.evaluate(([p,q])=>{viewCamera.position.set(...p);viewCamera.lookAt(...q)},[pos,target])
+    await page.locator('canvas').first().screenshot({path:fileURLToPath(new URL('./.cache/'+name+'.png',import.meta.url))})
+  }
+  assert.deepEqual(errors,[])
+})
+
 test('U19: textured ground continues beyond the old board when the grid is off', async t => {
   const {page,key,errors} = await drawingFixture(t)
   await key('v')
@@ -2741,7 +2847,8 @@ test('G04 D39: viewport releases geometry, material and texture on exit', async 
   await page.waitForFunction(() => !document.querySelector('.dirty-dot'))
   await page.evaluate(() => {
     const ground = world.getObjectByName('ground')
-    const objects = new Set([ground.geometry,ground.material,ground.material.uniforms.grain.value])
+    const sky = world.getObjectByName('sky')
+    const objects = new Set([ground.geometry,ground.material,ground.material.uniforms.grain.value,sky.geometry,sky.material])
     world.traverse(o => {
       if (o.isMesh && (o.userData.segmentId || o.userData.isIntersection || o.parent?.userData.isIntersection || o.parent?.name.startsWith('section:') || o.parent?.parent?.name === 'pier')) {
         objects.add(o.geometry)

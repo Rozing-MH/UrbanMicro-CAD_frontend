@@ -19,6 +19,40 @@ function groundNoise() {
   return texture
 }
 
+// 屏幕四角还原世界视线，只随相机朝向变化。云层和地面共用同一张噪声纹理。
+function skyMaterial(horizon: THREE.Color, grain: THREE.Texture) {
+  return new THREE.ShaderMaterial({
+    depthWrite:false, depthTest:false,
+    uniforms:{horizon:{value:horizon},grain:{value:grain}},
+    vertexShader:`
+      varying vec3 ray;
+      void main() {
+        vec2 xy = position.xy / vec2(projectionMatrix[0][0],projectionMatrix[1][1]);
+        ray = vec3(xy,-1.) * mat3(viewMatrix);
+        gl_Position = vec4(position.xy,1.,1.);
+      }
+    `,
+    fragmentShader:`
+      varying vec3 ray;
+      uniform sampler2D grain;
+      uniform vec3 horizon;
+      void main() {
+        vec3 dir = normalize(ray);
+        float h = max(0.,dir.y);
+        vec3 sky = mix(horizon,vec3(.017,.057,.128),1.-exp(-4.2*h));
+        vec2 uv = dir.xz / (max(.04,h)+.12) * vec2(.012,.018);
+        float clouds = .52*texture2D(grain,uv).r + .28*texture2D(grain,uv*2.37).r
+                     + .14*texture2D(grain,uv*5.3).r + .06*texture2D(grain,uv*12.).r;
+        float sun = max(0.,dot(dir,normalize(vec3(1.,.42,1.))));
+        sky += vec3(.38,.28,.18)*pow(sun,12.)*smoothstep(0.,.24,h);
+        sky = mix(sky,vec3(.58,.69,.79),.29*smoothstep(.43,.83,clouds)*smoothstep(.02,.19,h));
+        gl_FragColor = vec4(sky,1.);
+        #include <colorspace_fragment>
+      }
+    `,
+  })
+}
+
 function groundMaterial(horizon: THREE.Color) {
   return new THREE.ShaderMaterial({
     depthWrite:false,
@@ -66,7 +100,7 @@ function groundMaterial(horizon: THREE.Color) {
           float ink = max(.115*lines(p/10.),.22*lines(p/50.));
           base = mix(base,lineColor,ink*(1.-smoothstep(1.6,4.,distanceRatio)));
         }
-        float fade = max(smoothstep(1.,5.,distanceRatio),smoothstep(4000.,8500.,range));
+        float fade = max(smoothstep(2.,7.,distanceRatio),smoothstep(4000.,8500.,range));
         gl_FragColor = vec4(mix(base,horizon,fade),1.);
         #include <colorspace_fragment>
       }
@@ -76,12 +110,13 @@ function groundMaterial(horizon: THREE.Color) {
 
 export function useGroundGrid(scene: Ref<THREE.Scene | null>) {
   let ground: THREE.Mesh<THREE.PlaneGeometry,THREE.ShaderMaterial> | null = null
+  let sky: THREE.Mesh<THREE.PlaneGeometry,THREE.ShaderMaterial> | null = null
   let axis: THREE.AxesHelper | null = null
 
   function init(): void {
     if (!scene.value || ground) return
     const background = scene.value.background
-    const horizon = background instanceof THREE.Color ? background : new THREE.Color(0x1a202b)
+    const horizon = background instanceof THREE.Color ? background : new THREE.Color(0x7994a9)
     const plane = new THREE.PlaneGeometry(18000,18000).rotateX(-Math.PI/2)
     ground = new THREE.Mesh(plane,groundMaterial(horizon))
     ground.name = 'ground'
@@ -89,6 +124,12 @@ export function useGroundGrid(scene: Ref<THREE.Scene | null>) {
     // 编辑底板和辅助线先画，不遮挡负高程隧道，也不与地面道路争深度。
     ground.renderOrder = -3
     scene.value.add(ground)
+
+    sky = new THREE.Mesh(new THREE.PlaneGeometry(2,2),skyMaterial(horizon,ground.material.uniforms.grain.value))
+    sky.name = 'sky'
+    sky.renderOrder = -4
+    sky.frustumCulled = false
+    scene.value.add(sky)
 
     axis = new THREE.AxesHelper(20)
     axis.renderOrder = -1
@@ -102,6 +143,12 @@ export function useGroundGrid(scene: Ref<THREE.Scene | null>) {
   }
 
   function dispose(): void {
+    if (sky) {
+      sky.removeFromParent()
+      sky.geometry.dispose()
+      sky.material.dispose()
+      sky = null
+    }
     if (ground) {
       ground.removeFromParent()
       ground.geometry.dispose()

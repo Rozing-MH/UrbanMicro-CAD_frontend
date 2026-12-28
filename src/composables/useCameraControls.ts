@@ -15,6 +15,7 @@ export function useCameraControls(
   domElement: Ref<HTMLElement | null>,
   onCameraMove?: (event: MouseEvent) => void,
 ) {
+  let middlePan = false
   const state: CameraState = {
     isDragging: false,
     isOrbiting: false,
@@ -36,6 +37,8 @@ export function useCameraControls(
     state.lastX = e.clientX
     state.lastY = e.clientY
     if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      middlePan = e.button === 1
+      if (middlePan) e.preventDefault()
       state.isDragging = true
     } else if (e.button === 2) {
       state.isOrbiting = true
@@ -61,7 +64,7 @@ export function useCameraControls(
       right.cross(camera.value.up).normalize()
       const forward = new THREE.Vector3(right.z, 0, -right.x)
       state.target.addScaledVector(right, -dx * panSpeed)
-      state.target.addScaledVector(forward, -dy * panSpeed)
+      state.target.addScaledVector(forward, (middlePan ? dy : -dy) * panSpeed)
       updateCamera()
     }
     if (state.isDragging || state.isOrbiting) onCameraMove?.(e)

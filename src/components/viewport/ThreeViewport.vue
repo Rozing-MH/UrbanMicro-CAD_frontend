@@ -2571,7 +2571,7 @@ function focusJunction({ nodeId }: { nodeId: string }) {
   cameraControls.updateCamera()
 }
 
-function fitTemplate(): void {
+function fitTemplate({viaduct}: {viaduct?:boolean}): void {
   const camera = cameraRef.value
   if (!camera || !roadStore.nodes.size) return cameraControls.reset()
   const points = Array.from(roadStore.nodes.values(), node =>
@@ -2585,6 +2585,11 @@ function fitTemplate(): void {
   const halfFov = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect))
   const radius = sphere.radius + 12
   spherical.set(THREE.MathUtils.clamp(radius / Math.sin(halfFov), 40, 2000), Math.PI / 6, 0)
+  if (viaduct) {
+    // 沿主线斜看，避免俯视时高架完全遮住桥下十字。按画幅给近端留白。
+    target.x -= sphere.radius*.32
+    spherical.set(Math.min(2000,radius*.98/Math.min(1,camera.aspect)),1.29,-1.27)
+  }
   cameraControls.updateCamera()
 }
 

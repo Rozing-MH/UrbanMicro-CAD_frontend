@@ -173,7 +173,7 @@ export function useRoadRenderer(
     }
     const samples = sections ?? roadSections(seg.centerLine, seg.elevation)
     addMarkings(seg, samples)
-    furniture.rebuild(scene.value,seg,samples,roads)
+    furniture.rebuild(scene.value,seg,samples,roads,layouts)
   }
 
   function removeSegment(id: string): void {

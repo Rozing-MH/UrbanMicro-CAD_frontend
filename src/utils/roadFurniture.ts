@@ -101,6 +101,18 @@ export function sweepBand(sections: RoadSection[], band: Band): THREE.BufferGeom
   return geo
 }
 
+// 桥下直线辅路的宽绿化带可容纳桥墩。保留两米侧向余量，避开路口和横穿道路。
+function inMedian(s: RoadSection, road: RoadSegment, offset: number) {
+  if (road.elevation?.mode!=='GROUND' || road.elevation.startZ!==0 || road.elevation.endZ!==0 ||
+    road.profile?.median?.type!=='GRASS' || road.centerLine.length!==2) return false
+  const [a,b] = road.centerLine
+  const margin = road.profile.totalWidth/2+3+2
+  if (distance(s,a)<margin || distance(s,b)<margin ||
+    Math.abs((b.x-a.x)*s.nx+(b.y-a.y)*s.ny)>1e-5) return false
+  const {medianCenter,medianWidth} = laneLayout(road.profile)
+  return offset+Math.abs(medianCenter)+2<=medianWidth/2
+}
+
 /** 桥墩落在地面至梁底之间。保守避开其他道路的投影。 */
 export function pierStations(
   seg: RoadSegment, sections: RoadSection[], roads: Map<string, RoadSegment>, spacing: number,
@@ -110,13 +122,16 @@ export function pierStations(
   const count = Math.ceil(length/spacing)
   const stations: RoadSection[] = []
   const span = length/count
-  const offsets = seg.elevation.startZ===seg.elevation.endZ ? [0] : [0,.1,-.1,.2,-.2,.3,-.3]
+  const medians = Array.from(roads.values()).filter(other=>other.profile?.median?.type==='GRASS' && other.profile.median.width>=4)
+  const offsets = [0,.1,-.1,.2,-.2,.3,-.3]
   function clear(s: RoadSection) {
     if (s.z < DECK_DEPTH+1) return false
     for (const other of roads.values()) {
       if (other.id === seg.id) continue
       const foot = projectOnPolyline(s, other.centerLine)
-      if (foot && distance(s,foot) < (other.profile?.totalWidth ?? 8)/2 + 2) return false
+      if (!foot) continue
+      const offset = distance(s,foot)
+      if (offset < (other.profile?.totalWidth ?? 8)/2+2 && !inMedian(s,other,offset)) return false
     }
     return true
   }
@@ -125,7 +140,12 @@ export function pierStations(
     const station = cutAt(sections,center)
     if (station.z < DECK_DEPTH+1) continue
     // 宽主线可能正好压住整条短匝道的所有等距候选点。沿本跨前后搜索，仍逐点验净空。
+    const alongMedian = medians.some(other=>{
+      const foot = projectOnPolyline(station,other.centerLine)
+      return foot && distance(foot,station)<2
+    })
     for (const offset of offsets) {
+      if (offset && seg.elevation.startZ===seg.elevation.endZ && !alongMedian) break
       const candidate = offset ? cutAt(sections,center+span*offset) : station
       if (!clear(candidate)) continue
       stations.push(candidate)

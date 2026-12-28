@@ -27,6 +27,7 @@ const cases = [
   ['苜蓿叶立交','CLOVERLEAF',18,13,0],
   ['菱形立交','DIAMOND',10,12,2],
   ['涡轮立交','TURBINE',26,13,0],
+  ['中式高架','VIADUCT',13,20,1],
   ['个人十字','CUSTOM',4,12,1],
   ['空白场景','CUSTOM',0,0,0],
 ]
@@ -206,7 +207,7 @@ await runProjectTest(async (page,base,sql) => {
       const s = segments[0]
       assert.equal(s.profile.totalWidth,width)
       if (count >= 10) {
-        assert.equal(segments.filter(s=>s.elevation.mode==='BRIDGE').length,category==='DIAMOND'?3:5)
+        assert.equal(segments.filter(s=>s.elevation.mode==='BRIDGE').length,category==='VIADUCT'?7:category==='DIAMOND'?3:5)
         assert.equal(new Set(segments.map(s=>JSON.stringify(s.centerLine))).size,count)
         for (const node of scene.topologyData.nodes) {
           assert.equal(node.polygonVertices.length,node.connectedSegmentIds.length === 1 ? 0 : node.connectedSegmentIds.length * 3)
