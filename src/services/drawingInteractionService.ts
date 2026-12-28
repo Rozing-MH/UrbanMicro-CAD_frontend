@@ -5,8 +5,8 @@ import type {
   RoadNode,
   RoadSegment,
 } from '@/types/road-network'
-import { distance, projectTOnSegment } from '@/services/polylineGeometry'
-import { elevationAtPoint, sameElevation, ELEVATION_EPS, type RoadPath } from './roadElevation'
+import { distance, polylineLength, projectTOnSegment } from '@/services/polylineGeometry'
+import { elevationAtArc, elevationAtPoint, sameElevation, ELEVATION_EPS, type RoadPath } from './roadElevation'
 
 // ============================================================
 // 画路交互纯函数（无 Vue / Three.js 依赖）
@@ -48,6 +48,8 @@ export type PointerGesture = 'CLICK' | 'DRAG'
 export interface DrawSnapTarget {
   kind: DrawSnapKind
   point: Point2D
+  /** 匝道吸附的实际高程，离开目标后仍按原落笔平面绘制。 */
+  elevation?: number
   nodeId?: string
   segmentId?: string
   /** 光标到吸附点的像素距离 */
@@ -92,7 +94,8 @@ export interface ResolveDrawSnapInput {
   nodes: Map<string, RoadNode>
   segments: Map<string, RoadSegment>
   /** 视口投影为 CSS 像素坐标，depth 为透视投影的齐次 w。 */
-  project: (point: Point2D) => Point2D & { depth: number }
+  project: (point: Point2D, z?: number) => Point2D & { depth: number }
+  rampSnap?: boolean
   roadEnabled: boolean
   gridEnabled: boolean
   gridSize: number
@@ -114,18 +117,22 @@ export function resolveDrawSnap(input: ResolveDrawSnapInput): DrawSnapTarget {
   if (input.disableSnap) return free
 
   const screen = input.project(input.raw)
+  const plane = input.elevation ?? 0
+  const ramp = input.rampSnap
   const previous = input.previous
   let best: DrawSnapTarget | null = null
   if (input.roadEnabled) {
     // 节点始终优先，沿道路滑动到端点时可从分段切换到节点。
     for (const node of input.nodes.values()) {
-      if (!sameElevation(node.elevation, input.elevation ?? 0)) continue
-      const p = input.project(node.position)
+      if (!ramp && !sameElevation(node.elevation, plane)) continue
+      const p = input.project(node.position, node.elevation)
       if (p.depth <= 0) continue
       const distancePx = distance(p, screen)
       const radius = node.id === previous?.nodeId ? SNAP_RELEASE_PX : SNAP_ENTER_PX
-      if (distancePx <= radius && (!best || distancePx < best.distancePx)) {
-        best = { kind: 'NODE', point: { ...node.position }, nodeId: node.id, distancePx }
+      if (distancePx <= radius && (!best || distancePx < best.distancePx ||
+        (distancePx === best.distancePx && sameElevation(node.elevation,plane) && !sameElevation(best.elevation ?? plane,plane)))) {
+        best = { kind: 'NODE', point: { ...node.position }, nodeId: node.id, distancePx,
+          elevation: ramp ? node.elevation : undefined }
       }
     }
     if (best) return best
@@ -134,10 +141,20 @@ export function resolveDrawSnap(input: ResolveDrawSnapInput): DrawSnapTarget {
       const radius = seg.id === previous?.segmentId ? SNAP_RELEASE_PX : SNAP_ENTER_PX
       const points = seg.centerLine
       if (points.length < 2) continue
-      let next = input.project(points[0])
+      const graded = ramp && seg.elevation.startZ !== seg.elevation.endZ
+      const length = graded ? polylineLength(points) : 0
+      let arc = 0
+      let height = ramp ? seg.elevation.startZ : plane
+      let next = input.project(points[0], height)
       for (let i = 1; i < points.length; i++) {
         let start = next
-        next = input.project(points[i])
+        let az = height
+        if (graded) {
+          arc += distance(points[i-1], points[i])
+          height = elevationAtArc(seg.elevation, arc, length)
+        }
+        let bz = height
+        next = input.project(points[i], bz)
         let end = next
         let a = points[i - 1], b = points[i]
         // 放大后长路的一端可能位于相机后方，裁掉负深度部分再做透视投影。
@@ -146,12 +163,15 @@ export function resolveDrawSnap(input: ResolveDrawSnapInput): DrawSnapTarget {
         if (start.depth < near || end.depth < near) {
           const ratio = (near - start.depth) / (end.depth - start.depth)
           const clipped = { x: a.x + (b.x - a.x) * ratio, y: a.y + (b.y - a.y) * ratio }
+          const z = az + (bz-az)*ratio
           if (start.depth < near) {
             a = clipped
-            start = input.project(a)
+            az = z
+            start = input.project(a,z)
           } else {
             b = clipped
-            end = input.project(b)
+            bz = z
+            end = input.project(b,z)
           }
         }
         const t = projectTOnSegment(screen, start, end)
@@ -164,8 +184,9 @@ export function resolveDrawSnap(input: ResolveDrawSnapInput): DrawSnapTarget {
         // 屏幕线段比例经透视校正后才能回到中心线的世界坐标。
         const u = t * start.depth / ((1 - t) * end.depth + t * start.depth)
         const point = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u }
-        if (!sameElevation(elevationAtPoint(seg, point), input.elevation ?? 0)) continue
-        best = { kind: 'SEGMENT', point, segmentId: seg.id, distancePx }
+        if (!ramp && !sameElevation(elevationAtPoint(seg, point), plane)) continue
+        best = { kind: 'SEGMENT', point, segmentId: seg.id, distancePx,
+          elevation: ramp ? az+(bz-az)*u : undefined }
       }
     }
     if (best) return best
@@ -220,6 +241,14 @@ function overlapsPiece(path: RoadPath, start: Point2D, end: Point2D, other: Road
 // ============================================================
 // 高程步进与坡度
 // ============================================================
+
+/** 从地面接入高架或隧道时使用对应的纵坡限制，不改变工具的落笔平面。 */
+export function rampElevationMode(mode: ElevationMode, start: number, end: number): ElevationMode {
+  if (mode !== 'GROUND') return mode
+  if (Math.max(start,end) >= BRIDGE_MIN_CLEARANCE) return 'BRIDGE'
+  if (Math.min(start,end) <= -TUNNEL_MIN_COVER) return 'TUNNEL'
+  return mode
+}
 
 /**
  * 调整终点高程并夹紧到该模式的允许范围：

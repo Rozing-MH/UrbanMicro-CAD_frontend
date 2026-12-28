@@ -69,6 +69,22 @@ const baseSnapInput = {
   previous: null as DrawSnapTarget | null,
 }
 
+it('U35 projects a ramp target at its actual elevation and keeps perspective stationing on a slope', () => {
+  const host = makeSegment('host',{x:0,y:0},{x:100,y:0})
+  host.centerLine.splice(1,0,{x:10,y:0})
+  host.elevation = { startZ:4, endZ:14, mode:'BRIDGE' }
+  const project = (p:Point2D,z=0) => ({ x:p.x*100/(100+p.x), y:(p.y-z)*100/(100+p.x), depth:100+p.x })
+  const input = { ...baseSnapInput, project, rampSnap:true, segments:new Map([[host.id,host]]),
+    raw:{x:40,y:-8} }
+  const hit = resolveDrawSnap(input)
+  expect(hit.segmentId).toBe('host')
+  expect(hit.point.x).toBeCloseTo(40,8)
+  expect(hit.elevation).toBeCloseTo(8,8)
+  expect(resolveDrawSnap({...input,previous:hit,disableSnap:true}).kind).toBe('FREE')
+  expect(resolveDrawSnap({...input,previous:hit,rampSnap:false}).kind).toBe('FREE')
+  expect(resolveDrawSnap({...input,previous:hit,roadEnabled:false}).kind).toBe('FREE')
+})
+
 it('G01 filters node priority and hysteresis by local elevation before selecting the closest road', () => {
   const ground = makeSegment('ground', { x: 0, y: 0 }, { x: 100, y: 0 })
   const ramp = { ...ground, id: 'ramp', elevation: { ...ground.elevation, endZ: 10 } }

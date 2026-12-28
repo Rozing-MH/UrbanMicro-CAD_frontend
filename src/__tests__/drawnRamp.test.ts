@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { mainRoadProfile, rampProfile } from '@/utils/roadProfiles'
 import { checkRampFit, clippedSections, junctionHandles, junctionLayout, junctionSurface, rebaseJunction, travelSections } from '@/services/junctionGeometry'
-import { cutAt } from '@/services/roadElevation'
+import { cutAt, roadSections } from '@/services/roadElevation'
+import { drawnRampLayout } from '@/services/drawnRamp'
 import { distance, polylineLength, projectOnPolyline } from '@/services/polylineGeometry'
 import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
 import type { RoadNode, RoadSegment, Point2D } from '@/types/road-network'
@@ -28,6 +29,79 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   const ramp = add('ramp',rampProfile(through?2:1),[origin,point(120,30*side)],0)
   return {node,roads,ramp,main,lateral,add,point,origin}
 }
+
+describe('U35 双臂匝道纵坡',()=>{
+  it('沿平主路延长时不绕回分流，旧分口手柄仍按原切面恢复',()=>{
+    const {node,roads,main,ramp,origin,point}=fixture(4,true,1,false)
+    roads.delete('back')
+    node.connectedSegmentIds=[main.id,ramp.id]
+    ramp.centerLine=[origin,point(-110,36)]
+    ramp.length=polylineLength(ramp.centerLine)
+    const layout=junctionLayout(node,roads)!
+    expect(layout.drawnRamp).toBeUndefined()
+    const rows=clippedSections(ramp,new Map([[node.id,layout]]))!
+    expect(rows[0].z).toBe(6)
+    expect(Math.abs(rows[1].z-rows[0].z)/distance(rows[0],rows[1])).toBeLessThan(.002)
+    expect(distance(rows[0],main.centerLine[1])).toBeGreaterThan(main.length)
+    // 用上一版的分口算法构造旧工程切面，验证手调路口不会被新判断覆盖。
+    const legacy=drawnRampLayout(node,roads,[main,ramp].map(s=>({
+      id:s.id,start:true,sections:roadSections(s.centerLine,s.elevation),length:s.length,
+      heading:Math.atan2(s.centerLine[1].y-origin.y,s.centerLine[1].x-origin.x),width:s.profile.totalWidth/2,
+    })))!
+    node.polygonVertices=legacy.vertices
+    node.tangentHandles=junctionHandles(node)
+    node.tangentHandles[2].length=.1
+    const restored=junctionLayout(node,roads)!
+    expect(restored.drawnRamp).toBeDefined()
+    expect(restored.vertices).toEqual(legacy.vertices)
+  })
+
+  it('同向的不同坡度在节点共享纵坡，原高程不变',()=>{
+    const {node,roads,main,ramp,origin,point}=fixture(2,true,1,false)
+    roads.delete('back')
+    node.connectedSegmentIds=[main.id,ramp.id]
+    main.profile=rampProfile(1)
+    main.elevation.endZ=9
+    ramp.centerLine=[origin,point(-120,0)]
+    ramp.length=120
+    const layout=junctionLayout(node,roads)!
+    const cuts=new Map([[node.id,layout]])
+    for(const s of [main,ramp]) {
+      const rows=travelSections(s,cuts)
+      expect(rows[0].z).toBeCloseTo(node.elevation,8)
+      expect((rows[1].z-rows[0].z)/rows[1].arc).toBeCloseTo(s===main ? 1/30 : -1/30,6)
+    }
+  })
+
+  it.each([false,true])('平坡接下坡，双端变坡且路面、行驶断面共边，反画 %s',reverse=>{
+    const {node,roads,main,add,origin,point}=fixture(2,true,1,reverse)
+    roads.clear()
+    node.connectedSegmentIds=[]
+    add('high',rampProfile(1),[origin,point(-60,0)],6)
+    const ramp=add('slope',rampProfile(1),[origin,point(120,0)],0)
+    const far={...node,id:'slope',elevation:0,position:point(120,0),connectedSegmentIds:['slope','low']}
+    roads.set('low',{...main,id:'low',profile:rampProfile(1),startNodeId:'slope',endNodeId:'tip',
+      centerLine:[far.position,point(200,0)],length:80,elevation:{mode:'GROUND',startZ:0,endZ:0}})
+    const cuts=new Map([node,far].map(n=>[n.id,junctionLayout(n,roads)!]))
+    const rows=clippedSections(ramp,cuts)!
+    const full=travelSections(ramp,cuts)
+    if(reverse) { rows.reverse(); full.reverse() }
+    expect(full[0].z).toBe(6)
+    expect(full.at(-1)!.z).toBe(0)
+    expect(rows[0].z).toBe(6)
+    expect(rows.at(-1)!.z).toBe(0)
+    const grades=rows.slice(1).map((p,i)=>(rows[i].z-p.z)/distance(rows[i],p))
+    expect(grades[0]).toBeLessThan(.002)
+    expect(grades.at(-1)).toBeLessThan(.002)
+    expect(Math.min(...grades)).toBeGreaterThanOrEqual(0)
+    expect(Math.max(...grades)).toBeLessThan(.08)
+    for (const n of [node,far]) {
+      const layout=cuts.get(n.id)!
+      const mesh=junctionSurface({...n,polygonVertices:layout.vertices},layout)!
+      expect(mesh.positions.filter((_,i)=>i%3===1).every(z=>z===n.elevation)).toBe(true)
+    }
+  })
+})
 
 describe('U34 短匝道、急弯与手调边界',()=>{
   for (const reverse of [false,true]) for (const [x,y,lanes] of [[4,21,1],[7,25,2],[9,20,1],[3,25,1],[0,25,1]] as const) {

@@ -12,6 +12,8 @@ interface Arm {
   section: RoadSection
   heading: number
   width: number
+  /** 两段匝道衔接时，沿离开节点方向的共同纵坡。 */
+  joinGrade?: number
 }
 export interface JunctionLayout {
   // 旧工程的可识别切口只在显示和编辑副本中迁移。
@@ -44,8 +46,10 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
   }
   const fork = transitionLayout(node,segments,paths)
   if (fork && validFan(node.position,fork.vertices)) return fork
+  // 单支匝道沿主路端头继续向前时直接顺接，不能绕回主路一侧再分流。
+  const extension = paths.length === 2 && Math.cos(paths[0].heading-paths[1].heading) < -.65
   const drawn = drawnRampLayout(node,segments,paths)
-  if (drawn) {
+  if (drawn && (!extension || matchesLayout(node,drawn))) {
     if (node.polygonVertices.length===drawn.vertices.length && !matchesLayout(node,drawn)) {
       const ordinary=ordinaryLayout(node,paths.slice())
       const old=ordinary && matchesLayout(node,ordinary) ? ordinary : drawnRampLayout(node,segments,paths,true)
@@ -57,7 +61,23 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
     }
     return drawn
   }
-  return ordinaryLayout(node,paths)
+  const layout = ordinaryLayout(node,paths)
+  if (layout && paths.length === 2) {
+    const slopes = paths.map(p => (p.sections.at(p.start ? -1 : 0)!.z-node.elevation)/p.length)
+    // 只调整匝道纵坡，主路已有坡度时保留原切面。
+    if (paths.some((p,i) => slopes[i] !== 0 && !isRampProfile(segments.get(p.id)?.profile))) return layout
+    // 平坡交界或坡顶、坡底用水平切线。连续同向坡用调和均值，避免短边反坡。
+    const [a,b] = slopes
+    if (Math.abs(a+b) > 1e-8) {
+      const grade = a*b < 0 ? 2*a*b/(b-a) : 0
+      for (const [i,arm] of layout.arms.entries()) {
+        arm.joinGrade = i === 0 ? grade : -grade
+        const reach = arm.start ? arm.section.arc : paths[i].length-arm.section.arc
+        arm.section.z = node.elevation + arm.joinGrade*reach
+      }
+    }
+  }
+  return layout
 }
 
 // 自动画出的导流鼻不要求对节点星形可见。检查实际铺面和切口外的车道，
@@ -215,13 +235,14 @@ export function travelSections(seg: RoadSegment, cuts: Layouts): RoadSection[] {
   const a = cuts.get(seg.startNodeId), b = cuts.get(seg.endNodeId)
   const drawnStart = a?.drawnRamp?.connections.get(seg.id)
   const drawnEnd = b?.drawnRamp?.connections.get(seg.id)
-  const levelStart = !!drawnStart || !!a?.transition?.branches.some(p=>p.id===seg.id)
-  const levelEnd = !!drawnEnd || !!b?.transition?.branches.some(p=>p.id===seg.id)
+  const first = a?.arms.find(p=>p.id===seg.id), last = b?.arms.find(p=>p.id===seg.id)
+  const levelStart = first?.joinGrade !== undefined || !!drawnStart || !!a?.transition?.branches.some(p=>p.id===seg.id)
+  const levelEnd = last?.joinGrade !== undefined || !!drawnEnd || !!b?.transition?.branches.some(p=>p.id===seg.id)
   if (!levelStart && !levelEnd) return full
-  const from = a?.arms.find(p=>p.id===seg.id)?.section ?? full[0]
-  const to = b?.arms.find(p=>p.id===seg.id)?.section ?? full.at(-1)!
+  const from = first?.section ?? full[0]
+  const to = last?.section ?? full.at(-1)!
   const graded = rampGrade(full,from,to,levelStart,levelEnd,
-    drawnStart?.grade ?? 0,-(drawnEnd?.grade ?? 0))
+    drawnStart?.grade ?? first?.joinGrade ?? 0,-(drawnEnd?.grade ?? last?.joinGrade ?? 0))
   const link=drawnStart ?? drawnEnd
   // 另一端未裁切时复用分口校验的平面采样，纵坡与标线仍按原里程。
   if (link && !((drawnStart && b) || (drawnEnd && a))) {

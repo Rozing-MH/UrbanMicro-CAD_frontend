@@ -192,6 +192,7 @@ import {
   headingDegrees,
   polylineLength,
   resolveDrawSnap,
+  rampElevationMode,
   slopePercent,
   validateSegment,
   ELEVATION_STEP_COARSE,
@@ -416,7 +417,7 @@ function screenToWorld(event: Pick<MouseEvent, 'clientX' | 'clientY'>): Point2D 
 }
 
 
-function updateSnapVisuals(result: SnapResult | null): void {
+function updateSnapVisuals(result: SnapResult | null, elevation = roadStore.drawingContext.endElevation): void {
   const scene = sceneRef.value
   if (!scene) return
 
@@ -447,7 +448,7 @@ function updateSnapVisuals(result: SnapResult | null): void {
     // 分段吸附：在投影点显示环形高亮（确认后在此分裂并创建节点）
     snapHighlightMesh = new THREE.Mesh(snapHighlightGeometry, snapHighlightMaterial)
     snapHighlightMesh.rotation.x = -Math.PI / 2
-    snapHighlightMesh.position.set(result.point.x, roadStore.drawingContext.endElevation + 0.15, result.point.y)
+    snapHighlightMesh.position.set(result.point.x, elevation + 0.15, result.point.y)
     scene.add(snapHighlightMesh)
   }
 
@@ -532,8 +533,9 @@ function snapPointForDraw(raw: Point2D, controlOnly = false): DrawSnapTarget {
     nodes: roadStore.nodes,
     segments: roadStore.segments,
     roadEnabled: !controlOnly && editorStore.snapToRoad,
-    project(point) {
-      clip.set(point.x, elevation, point.y, 1).applyMatrix4(matrix)
+    rampSnap: isRampProfile(pendingProfile ?? getProfileById(editorStore.activeProfileId)),
+    project(point, z = elevation) {
+      clip.set(point.x, z, point.y, 1).applyMatrix4(matrix)
       return { x: clip.x / clip.w * halfWidth, y: -clip.y / clip.w * halfHeight, depth: clip.w }
     },
     gridEnabled: editorStore.snapToGrid !== ctrlHeld.value,
@@ -629,7 +631,7 @@ function materializeDrawNode(target: DrawSnapTarget, elevation: number): DrawNod
 }
 
 /** 统计当前预览的 HUD 数据（长度 / 角度 / 坡度 / 成本 / 无效原因） */
-function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile, centerLine: Point2D[]): DrawHudState {
+function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile, centerLine: Point2D[], elevation: ElevationProfile): DrawHudState {
   const ctx = roadStore.drawingContext
   const hud: DrawHudState = {
     snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
@@ -639,9 +641,10 @@ function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile, cent
   }
   if (ctx.state === 'IDLE' || !ctx.startPoint) return hud
   const length = polylineLength(centerLine)
-  const slope = slopePercent(ctx.startElevation, ctx.endElevation, length)
+  const { startZ, endZ, mode } = elevation
+  const slope = slopePercent(startZ, endZ, length)
   const cost = estimateRoadCost(length, profile)
-  const relativeHeight = ctx.endElevation - ctx.startElevation
+  const relativeHeight = endZ - startZ
   const heading = headingDegrees(ctx.startPoint, centerLine[1])
   const angle = length > 0 ? smallestJunctionAngle(heading, pendingAngles) : null
   const parts = [
@@ -649,27 +652,30 @@ function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile, cent
     `宽 ${profile.totalWidth}m`,
     `方向 ${heading.toFixed(0)}°`,
     ...(angle === null ? [] : [`最小夹角 ${angle.toFixed(0)}°`]),
-    `${modeLabel[ctx.currentElevationMode]} ${slope.toFixed(1)}%`,
+    `${modeLabel[mode]} ${slope.toFixed(1)}%`,
     `¥${cost.toLocaleString()}`,
   ]
-  if (ctx.currentElevationMode !== 'GROUND' || ctx.endElevation || relativeHeight) {
-    parts.push(`终点 ${ctx.endElevation.toFixed(2)}m · 高差 ${relativeHeight.toFixed(2)}m`)
+  if (mode !== 'GROUND' || endZ || relativeHeight) {
+    parts.push(`终点 ${endZ.toFixed(2)}m · 高差 ${relativeHeight.toFixed(2)}m`)
   }
   hud.metrics = parts.join(' · ')
   const validation = validateSegment({
     centerLine,
     length,
     slopePct: slope,
-    slopeLimit: SLOPE_LIMITS[ctx.currentElevationMode],
-    allowSteep: ctx.currentElevationMode === 'ANARCHY',
+    slopeLimit: SLOPE_LIMITS[mode],
+    allowSteep: mode === 'ANARCHY',
   })
   if (!validation.valid) {
     hud.invalid = true
     hud.reason = validation.reason
+    if (isRampProfile(profile) && length >= MIN_SEGMENT_LENGTH && slope > SLOPE_LIMITS[mode] + 1e-6) {
+      hud.reason += `，请将匝道延长至至少 ${Math.ceil(Math.abs(relativeHeight)*100/SLOPE_LIMITS[mode])} m 或减小高差`
+    }
     return hud
   }
   if (junctionFull(target)) return { ...hud, invalid: true, reason: JUNCTION_LIMIT_MESSAGE }
-  const path = { centerLine, elevation: { startZ: ctx.startElevation, endZ: ctx.endElevation } }
+  const path = { centerLine, elevation }
   if (overlapsRoad(path, roadStore.segments.values())) {
     return { ...hud, invalid: true, reason: '与已有道路重叠，请换个方向' }
   }
@@ -873,8 +879,8 @@ function positionCurveGuide(): void {
   if (!svg || !camera || !guide) return
   const width = svg.clientWidth, height = svg.clientHeight
   const ctx = roadStore.drawingContext
-  const elevation = editableCurve.value?.elevation ?? { startZ: ctx.startElevation, endZ: ctx.endElevation }
-  const midZ = editableCurve.value ? bendHeight(editableCurve.value) : elevation.endZ
+  const elevation = editableCurve.value?.elevation ?? { startZ: ctx.startElevation, endZ: curveEnd.value?.elevation ?? ctx.endElevation }
+  const midZ = editableCurve.value ? bendHeight(editableCurve.value) : ctx.endElevation
   const points = guide.map((p, i) => new THREE.Vector3(p.x, [elevation.startZ,midZ,elevation.endZ][i], p.y).project(camera))
   svg.style.visibility = points[1].z > 1 ? 'hidden' : 'visible'
   const screen = points.map(p => [(1 + p.x) * width / 2, (1 - p.y) * height / 2])
@@ -1732,12 +1738,12 @@ function updateHoverFeedback(target: DrawSnapTarget): void {
   const reason = junctionFull(target) ? JUNCTION_LIMIT_MESSAGE : placement && 'error' in placement ? placement.error : null
   drawHud.value = {
     snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
-    metrics: `${modeLabel[roadStore.drawingContext.currentElevationMode]} · 起点高程 ${roadStore.drawingContext.endElevation.toFixed(2)}m · F1/F2/F3 换层 · Ctrl+Shift+A 切换例外`,
+    metrics: `${modeLabel[roadStore.drawingContext.currentElevationMode]} · 起点高程 ${(target.elevation ?? roadStore.drawingContext.endElevation).toFixed(2)}m · F1/F2/F3 换层 · Ctrl+Shift+A 切换例外`,
     reason,
     invalid: !!reason,
   }
   drawCursor.value = reason ? 'not-allowed' : target.kind === 'NODE' || target.kind === 'SEGMENT' ? 'copy' : 'crosshair'
-  updateSnapVisuals(toSnapResult(target, null))
+  updateSnapVisuals(toSnapResult(target, null), target.elevation)
 }
 
 /** 预览和提交共用最终路径。控制点只吸附网格，不改变路网连接。 */
@@ -1769,19 +1775,22 @@ function resolveDrawPath(raw: Point2D, start: Point2D): DrawPath {
   return { target: end, line: [start, end.point], guide: aligned?.guide }
 }
 
-function updateDrawFeedback(path: DrawPath): DrawHudState {
+function updateDrawFeedback(path: DrawPath) {
   const ctx = roadStore.drawingContext
   const profile = pendingProfile ?? getProfileById(editorStore.activeProfileId)
   const { target, guide, line, control } = path
-  roadStore.updatePreview(target.point, control ?? null, ctx.endElevation)
-  updateSnapVisuals(toSnapResult(target, guide ?? null))
-  const hud = buildDrawHud(target, profile, line)
+  const startZ = ctx.startElevation, endZ = target.elevation ?? ctx.endElevation
+  const mode = isRampProfile(profile) ? rampElevationMode(ctx.currentElevationMode,startZ,endZ) : ctx.currentElevationMode
+  const elevation = { startZ, endZ, mode }
+  roadStore.updatePreview(target.point, control ?? null)
+  updateSnapVisuals(toSnapResult(target, guide ?? null), endZ)
+  const hud = buildDrawHud(target, profile, line, elevation)
   if (control) hud.snapLabel = `控制点 (${control.x.toFixed(1)}, ${control.y.toFixed(1)}) · 终点已锁定`
   if (guide) hud.snapLabel = '约束：' + ({ PARALLEL: '平行', PERPENDICULAR: '垂直', ANGLE: '15° 倍数' })[guide.type]
   drawHud.value = hud
   drawCursor.value = hud.invalid ? 'not-allowed' : 'crosshair'
-  drawPreviewRoad(line, profile, { startZ: ctx.startElevation, endZ: ctx.endElevation, mode: ctx.currentElevationMode })
-  return hud
+  drawPreviewRoad(line, profile, elevation)
+  return { hud, elevation }
 }
 
 function updateDrawPreview(raw: Point2D, sample = true): void {
@@ -1816,7 +1825,9 @@ function beginFreehandCapture(raw: Point2D): void {
   freehandPoints.push({ ...start })
   freehandRewound = false
   freehandCapturing.value = true
-  if (distance(start, raw) >= 0.5) updateDrawPreview(raw)
+  // 异高起笔时 raw 仍在原落笔平面，不能把视差当成第一笔位移。
+  const first = target.elevation !== undefined && drawPointer ? screenToWorld(drawPointer) : raw
+  if (first && distance(start, first) >= 0.5) updateDrawPreview(first)
 }
 
 async function finishFreehandCapture(raw: Point2D | null, sessionId: HistorySessionId): Promise<void> {
@@ -1876,13 +1887,13 @@ async function confirmDrawSegment(path: DrawPath, sessionId: HistorySessionId): 
   if (!ctx.startPoint || !origin || submitting === origin) return
   const { target: finalTarget, line: centerLine, control } = path
   const profile = pendingProfile ?? getProfileById(editorStore.activeProfileId)
-  const hud = updateDrawFeedback(path)
+  const { hud, elevation } = updateDrawFeedback(path)
   if (hud.invalid) {
     shakeDrawHud()
     return
   }
 
-  const endResolved = materializeDrawNode(finalTarget, ctx.endElevation)
+  const endResolved = materializeDrawNode(finalTarget, elevation.endZ)
   if (!endResolved.ok) {
     drawHud.value = { snapLabel: hud.snapLabel, metrics: hud.metrics, reason: endResolved.error, invalid: true }
     shakeDrawHud()
@@ -1902,7 +1913,8 @@ async function confirmDrawSegment(path: DrawPath, sessionId: HistorySessionId): 
 
   centerLine[0] = { ...startResolved.node.position }
   centerLine[centerLine.length - 1] = { ...endResolved.node.position }
-  const elevation = { startZ: startResolved.node.elevation, endZ: endResolved.node.elevation, mode: ctx.currentElevationMode }
+  elevation.endZ = endResolved.node.elevation
+  elevation.startZ = startResolved.node.elevation
   submitting = origin
   try {
     const meshData = await buildSegmentGeometry(centerLine, profile, elevation)
@@ -1948,7 +1960,7 @@ function applyElevationDelta(delta: number): void {
   if (ctx.state === 'IDLE') {
     roadStore.setIdleElevation(nextEnd)
   } else if (ctx.startPoint) {
-    if (curveEnd.value && !sameElevation(nextEnd, ctx.endElevation)) {
+    if (curveEnd.value && !sameElevation(nextEnd, curveEnd.value.elevation ?? ctx.endElevation)) {
       // 控制点阶段只锁定平面坐标，换层不能继续引用原层的路段或节点。
       curveEnd.value = { kind: 'FREE', point: curveEnd.value.point, distancePx: 0 }
     }

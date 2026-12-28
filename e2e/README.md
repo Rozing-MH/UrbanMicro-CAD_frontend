@@ -2,6 +2,14 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U35 不同高程的匝道
+
+运行 `npm.cmd test -- --no-cache drawnRamp drawingInteraction roadCommands` 和 `node --test --test-name-pattern "U35|G01|G02|U34" e2e/editor.test.mjs`。
+
+1. 新画时选单车道或双车道匝道，保持道路吸附开启。指向高处路端，确认显示“节点”和实际起点高程，再指向地面路端或坡路中段。检查高差、坡度和吸附环。Alt 暂停吸附。超限时延长路径或减小高差，取消后路网不变。
+2. 已有断头按 V 选中准备移动的匝道路段，右侧属性中找到“接合匝道端点”。按目标坐标、高程和起终点选择。候选为水平距离 20 m 内另一条路的独立端点。要保留高架弯道，选低处直匝道接至高架。检查单行方向，接合不会自动反转车道。
+3. 斜视核对路面和护栏，执行两次撤销、重做，保存再重开。普通道路仍按 G01 分层。模拟接口截图在 e2e/.cache/g04 下的 joined.png、descending.png 和 grade-host.png。
+
 ## U34 极短匝道、急弯与手调分口
 
 执行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U34|U33|U31|U30|G03" e2e/editor.test.mjs`。在默认双向两车道原点起笔，按住 Alt 落在 (5,10)，避免吸附回主路。换六车道主路，画到 (15,25)，控制点放在 (25,33)，核对回头弯净距。另在 y 为 −19、19 的两条主路间从 (0,−19) 接到 (2,19)，检查拒绝后能改至 (6,19)，撤销重做并重开。

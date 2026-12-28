@@ -1,5 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { HistoryStack } from '@/commands/HistoryStack'
+import { JoinRampCommand } from '@/commands/JoinRampCommand'
+import { rampProfile } from '@/utils/roadProfiles'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { roadSections } from '@/services/roadElevation'
 import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
@@ -177,6 +179,38 @@ describe('road commands', () => {
     road.addSegment({ ...makeSegment('s2','n1','n3'), centerLine:[{x:0,y:0},{x:100,y:20}] })
     expect(input()).toMatchObject({ crosswalkEnabled:false, crosswalks:[] })
     expect(rules.serialize().ruleSets[0].crosswalks).toHaveLength(2)
+  })
+
+  it('U35 joins coincident road ends explicitly, keeps restrictions and blocks unsafe joins atomically',async()=>{
+    const {road,rules}=seedNetwork(rampProfile(1))
+    const sim=useSimulationStore()
+    road.addNode({...makeNode('high',100),elevation:10})
+    road.addNode({...makeNode('far',200),elevation:10})
+    road.addSegment({...makeSegment('host','high','far',rampProfile(1)),centerLine:[{x:100,y:0},{x:200,y:0}],
+      elevation:{mode:'BRIDGE',startZ:10,endZ:10}})
+    const stack=new HistoryStack(), session=stack.startSession()
+    const join=()=>stack.execute(new JoinRampCommand('s1','n2','high'),session)
+    const before=road.serialize()
+    await expect(join()).rejects.toThrow(/坡度超限/)
+    expect(road.serialize()).toEqual(before)
+    expect(stack.canUndo()).toBe(false)
+    new SetElevationCommand('host',{mode:'BRIDGE',startZ:6,endZ:6}).execute()
+    rules.setLaneRestriction(makeRestriction('s1:lane:0',35))
+    sim.setODMatrix({pairs:[{fromNodeId:'n1',toNodeId:'n2',volumePerHour:65}]})
+    await expect(join()).rejects.toThrow(/OD/)
+    sim.setODMatrix({pairs:[]})
+    rules.addCrosswalk({id:'cw',nodeId:'n2',position:'WEST',isActive:true})
+    await expect(join()).rejects.toThrow(/交规/)
+    rules.removeCrosswalk('cw')
+    await join()
+    expect(road.getNode('n2')).toBeUndefined()
+    expect(road.getSegment('s1')?.elevation).toEqual({mode:'BRIDGE',startZ:0,endZ:6})
+    expect(road.getNode('high')?.connectedSegmentIds).toContain('s1')
+    expect(road.halfEdges.get('s1:he:backward')?.originNodeId).toBe('high')
+    await stack.undo(session)
+    expect(road.halfEdges.get('s1:he:backward')?.originNodeId).toBe('n2')
+    await stack.redo(session)
+    expect(rules.laneRestrictions.get('s1:lane:0')?.speedLimit).toBe(35)
   })
 
   it('G02 updates a shared summit atomically, validates both slopes and restores mesh and rules', async () => {

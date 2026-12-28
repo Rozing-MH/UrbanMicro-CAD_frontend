@@ -18,6 +18,16 @@
     </div>
 
     <div v-if="editor.panelState.propertiesTab !== 'evaluation'" class="panel-body">
+      <section v-if="rampJoins.length && editor.panelState.propertiesTab !== 'validation'" class="prop-group">
+        <h3 class="prop-title">接合匝道端点</h3>
+        <p class="corner-tip">移动所选匝道的一端，接到附近路端并匹配高程。目标道路保持原位。</p>
+        <button v-for="{source,target,host,start,gap} in rampJoins" :key="source.id + ':' + target.id"
+          class="join-ramp" type="button"
+          @click="executePanelCommand(new JoinRampCommand(source.connectedSegmentIds[0], source.id, target.id))">
+          {{ start ? '起点' : '终点' }}接至 {{ host.profile.name }} · {{ target.elevation.toFixed(2) }} m
+          <small>坐标 ({{ target.position.x.toFixed(1) }}, {{ target.position.y.toFixed(1) }}) · 平移 {{ gap.toFixed(1) }} m</small>
+        </button>
+      </section>
       <section v-if="editor.panelState.propertiesTab === 'validation'" class="prop-group">
         <h3 class="prop-title">规则校验</h3>
         <div class="val-header">
@@ -403,6 +413,7 @@ import { useRuleValidation } from '@/composables/useRuleValidation'
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
 import type { ElevationMode, LaneDirection, Point2D, RoadSegment } from '@/types/road-network'
 import { ClearLegacyCrosswalkCommand } from '@/commands'
+import { JoinRampCommand, rampJoinOptions } from '@/commands/JoinRampCommand'
 import { crosswalkArms } from '@/services/crosswalks'
 import { defaultRestriction, markingRule, vehicleLabels, vehicleRule, vehicleTypes } from '@/services/laneRestrictions'
 import type { VehicleType } from '@/types/simulation'
@@ -433,6 +444,12 @@ const selectedNode = computed(() => {
   const id = Array.from(road.selectedNodeIds)[0]
   if (!id) return null
   return road.nodes.get(id) ?? null
+})
+
+const rampJoins = computed(() => {
+  const node = selectedNode.value
+  const segment = selectedSegment.value ?? (node && road.getSegment(node.connectedSegmentIds[0]))
+  return segment ? rampJoinOptions(road,segment,selectedSegment.value ? undefined : node?.id) : []
 })
 
 const cornerRadius = computed(() => {
@@ -858,6 +875,10 @@ function onRunValidation(): void {
   padding: 24px 12px; color: #6a7180; text-align: center; font-size: 12px;
 }
 .prop-group + .prop-group { margin-top: 16px; }
+.join-ramp { display: block; width: 100%; padding: 7px; margin: 5px 0; text-align: left; font-size: 12px;
+  background: #182a3c; color: #b8dcff; border: 1px solid #365878; border-radius: 4px; cursor: pointer; }
+.join-ramp:hover { background: #254669; }
+.join-ramp small { display: block; margin-top: 4px; font-size: 11px; color: #aab2bf; }
 .prop-title { font-size: 13px; font-weight: 600; color: #6cb6ff; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 1px solid #2a2f3a; }
 .sub-title { font-size: 12px; color: #aab2bf; margin: 14px 0 6px; text-transform: uppercase; letter-spacing: 0.5px; }
 .prop-row { display: flex; align-items: center; justify-content: space-between; padding: 4px 0; font-size: 12px; }

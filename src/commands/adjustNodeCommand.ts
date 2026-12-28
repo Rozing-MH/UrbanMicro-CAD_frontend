@@ -22,6 +22,31 @@ type Adjustment =
   | { kind: 'radius'; radius: number }
   | { kind: 'reset' }
 
+export function reshapeSegment(seg: RoadSegment, a: RoadNode, b: RoadNode): RoadSegment {
+  const centerLine = seg.isCurved && seg.controlPoint
+    ? rebuildCurvedCenterLine(seg, a.position, b.position)
+    : [a.position, ...seg.centerLine.slice(1,-1), b.position]
+  return { ...seg, startNodeId: a.id, endNodeId: b.id, centerLine, length: polylineLength(centerLine),
+    meshData: undefined, elevation: { ...seg.elevation, startZ: a.elevation, endZ: b.elevation } }
+}
+
+export function movedConnectors(segments: Map<string, RoadSegment>) {
+  const store = useRoadNetworkStore()
+  const links: LaneConnector[] = []
+  if (!segments.size) return links
+  const anchor = (id: string) => {
+    const lane = store.lanes.get(id)
+    const segment = lane && segments.get(lane.segmentId)
+    return lane && segment ? laneAnchors(segment)[lane.index] : undefined
+  }
+  for (const link of useTrafficRuleStore().laneConnectors.values()) {
+    const from = anchor(link.fromLaneId), to = anchor(link.toLaneId)
+    if (!from && !to) continue
+    links.push({ ...link, fromAnchor: from ?? link.fromAnchor, toAnchor: to ?? link.toAnchor })
+  }
+  return links
+}
+
 function planMove(node: RoadNode, from: Point3D, to: Point3D): NodeChanges {
   const store = useRoadNetworkStore()
   const { x, y, z } = to
@@ -37,11 +62,7 @@ function planMove(node: RoadNode, from: Point3D, to: Point3D): NodeChanges {
     if (!seg || (seg.startNodeId !== node.id && seg.endNodeId !== node.id)) throw new Error('节点连接不完整')
     const a = nodes.get(seg.startNodeId), b = nodes.get(seg.endNodeId)
     if (!a || !b) throw new Error('路段缺少端点')
-    const centerLine = seg.isCurved && seg.controlPoint
-      ? rebuildCurvedCenterLine(seg, a.position, b.position)
-      : [a.position, ...seg.centerLine.slice(1,-1), b.position]
-    const next = { ...seg, centerLine, length: polylineLength(centerLine), meshData: undefined,
-      elevation: { ...seg.elevation, startZ: a.elevation, endZ: b.elevation } }
+    const next = reshapeSegment(seg, a, b)
     segments.set(id, next)
     changes.segments.set(id, next)
     affected.add(a.id)
@@ -134,19 +155,7 @@ export class AdjustNodeCommand implements ICommand {
     const store = useRoadNetworkStore()
     const changes = this.plan()
     const rules = useTrafficRuleStore()
-    const links: LaneConnector[] = []
-    if (changes.segments.size) {
-      const anchor = (id: string) => {
-        const lane = store.lanes.get(id)
-        const segment = lane && changes.segments.get(lane.segmentId)
-        return lane && segment ? laneAnchors(segment)[lane.index] : undefined
-      }
-      for (const link of rules.laneConnectors.values()) {
-        const from = anchor(link.fromLaneId), to = anchor(link.toLaneId)
-        if (!from && !to) continue
-        links.push({ ...link, fromAnchor: from ?? link.fromAnchor, toAnchor: to ?? link.toAnchor })
-      }
-    }
+    const links = movedConnectors(changes.segments)
     this.previousLinks = links.map(link => rules.laneConnectors.get(link.id)!)
     this.before = {
       nodes: new Map([...changes.nodes.keys()].map(id => [id, store.getNode(id)!])),
