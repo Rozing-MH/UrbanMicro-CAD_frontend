@@ -54,7 +54,7 @@ function planMove(node: RoadNode, from: Point3D, to: Point3D): NodeChanges {
   for (const id of affected) {
     const original = store.getNode(id)!
     const candidate = { ...nodes.get(id)!, polygonVertices: recalculateBoundary(id, nodes, segments) }
-    checkRampFit(candidate,segments)
+    checkRampFit(candidate,segments,undefined,nodes)
     if (junctionLayout(original, store.segments) && !junctionLayout(candidate, segments)) {
       throw new Error('路口切口相交，请增大夹角或延长路段')
     }
@@ -79,7 +79,7 @@ export class AdjustNodeCommand implements ICommand {
     if (edit.kind === 'move') return planMove(source, edit.from, edit.to)
     const layout = junctionLayout(source, store.segments)
     if (!layout) throw new Error('相邻道路没有足够的路口调整空间')
-    const node = { ...source }
+    const node = { ...(layout.adaptedNode ?? source) }
     if (!matchesLayout(node, layout) || edit.kind === 'reset') {
       node.polygonVertices = layout.vertices
       delete node.tangentHandles

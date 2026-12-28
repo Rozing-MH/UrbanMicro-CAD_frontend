@@ -907,7 +907,7 @@ function previewCurveEdit(raw: Point2D): void {
     const cuts = new Map(ends.map(n=>[n.id,junctionLayout(n,roads)]))
     if (isRampProfile(seg.profile)) preview = clippedSections(candidate,cuts)
     try {
-      for (const node of ends) checkRampFit(node,roads,cuts.get(node.id))
+      for (const node of ends) checkRampFit(node,roads,cuts.get(node.id),roadStore.nodes)
     } catch (error) {
       reason = error instanceof Error ? error.message : '匝道空间不足'
     }
@@ -1582,10 +1582,11 @@ function updateNodeAdjustVisuals(nodes = roadStore.nodes): void {
     nodeAdjustOutlineMeshes.set(node.id, line)
     if (node.id !== selected) continue
     const layout = roadRenderer.layouts.get(node.id)
-    if (!layout || !matchesLayout(node, layout)) continue
-    const handles = junctionHandles(node)
-    for (let i = 2; i < node.polygonVertices.length; i += 3) {
-      const v = node.polygonVertices[i], h = handles[i]
+    const editable = layout?.adaptedNode ?? node
+    if (!layout || !matchesLayout(editable, layout)) continue
+    const handles = junctionHandles(editable)
+    for (let i = 2; i < editable.polygonVertices.length; i += 3) {
+      const v = editable.polygonVertices[i], h = handles[i]
       const key = node.id+':'+i
       const vertex = new THREE.Mesh(nodeAdjustVertexGeometry, nodeAdjustVertexMaterial)
       vertex.position.set(v.x, node.elevation+.1, v.y)
@@ -1609,7 +1610,7 @@ function handleNodeAdjust(event: MouseEvent): void {
   const targets = [...nodeAdjustVertexMeshes.values(), ...tangentHandleMeshes.values()]
   const hit = raycaster.intersectObjects(targets, false)[0]?.object.userData
   if (hit) {
-    const node = roadStore.getNode(hit.nodeId)
+    const node = roadRenderer.layouts.get(hit.nodeId)?.adaptedNode ?? roadStore.getNode(hit.nodeId)
     if (!node) return
     // 同一个容器上的 TransformControls 不能同时接管手柄拖动。
     event.stopImmediatePropagation()
@@ -2734,7 +2735,7 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
     let surface = layout && junctionSurface(node, layout)
     if (!surface && layout && !node.tangentHandles?.length && !matchesLayout(node,layout)) {
       // 只替换能按旧算法复算的自动边界。保持工程、历史与手工边界不变。
-      const legacy = layout.previousVertices ?? legacyBoundary(node,segments)
+      const legacy = legacyBoundary(node,segments)
       if (legacy.length === node.polygonVertices.length &&
         legacy.every(v => node.polygonVertices.some(p => distance(v,p) < 1e-5))) {
         surface = junctionSurface({...node,polygonVertices:layout.vertices},layout)

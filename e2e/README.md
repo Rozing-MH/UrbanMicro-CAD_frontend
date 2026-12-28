@@ -2,6 +2,12 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U34 极短匝道、急弯与手调分口
+
+执行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U34|U33|U31|U30|G03" e2e/editor.test.mjs`。在默认双向两车道原点起笔，按住 Alt 落在 (5,10)，避免吸附回主路。换六车道主路，画到 (15,25)，控制点放在 (25,33)，核对回头弯净距。另在 y 为 −19、19 的两条主路间从 (0,−19) 接到 (2,19)，检查拒绝后能改至 (6,19)，撤销重做并重开。
+
+双车道匝道从原点接到 (7,−25)，按 N 选节点，圆角设 2 m，拖外缘顶点，再按 Shift 拖手柄调高。检查切口共边、标线高度、三步历史与模拟保存重开。图片在 e2e/.cache/g04 下的 compact.png、return-bend.png、two-mouths.png、tight-ramp.png 和 tight-angle.png。
+
 ## U33 变宽主路与不同去向匝道
 
 运行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U33|U31|U30|R01/R02|R05b" e2e/editor.test.mjs`。连续画四车道转六车道坡路，向两端分出三支，含反画接入。检查切面、标线、中分带、升级宽度、两次撤销重做及重开。另画两车道转六车道，确认中分带收尖、空间不足拒绝拓宽且保留历史。截图在 e2e/.cache/g04/opposed.png、opposed-angle.png 和 opposed-median.png。几何回归覆盖弯坡、反画、同节点四条匝道，检查共边、坡度、净距和网格朝向。

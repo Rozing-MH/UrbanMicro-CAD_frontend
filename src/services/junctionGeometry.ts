@@ -4,6 +4,7 @@ import { distance, projectOnPolyline } from './polylineGeometry'
 import { computeDefaultTangentHandles } from './tangentHandleService'
 import { rampGrade, transitionLayout, transitionSurface, type Transition, type JunctionPath } from './rampTransition'
 import { alignRamp, drawnRampLayout, drawnRampSurface, type DrawnRamp } from './drawnRamp'
+import { isRampProfile } from '@/utils/roadProfiles'
 
 interface Arm {
   id: string
@@ -13,7 +14,8 @@ interface Arm {
   width: number
 }
 export interface JunctionLayout {
-  previousVertices?: Point2D[]
+  // 旧工程的可识别切口只在显示和编辑副本中迁移。
+  adaptedNode?: RoadNode
   transition?: Transition
   drawnRamp?: DrawnRamp
   arms: Arm[]
@@ -44,11 +46,14 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
   if (fork && validFan(node.position,fork.vertices)) return fork
   const drawn = drawnRampLayout(node,segments,paths)
   if (drawn) {
-    const old = ordinaryLayout(node,paths)
-    if (old && matchesLayout(node,old)) {
-      if (node.tangentHandles?.length || old.vertices.some((v,i)=>distance(v,node.polygonVertices[i])>1e-5)) return old
-      // 历史工程中可精确复算的自动切口只替换显示，不改写工程。
-      drawn.previousVertices = old.vertices
+    if (node.polygonVertices.length===drawn.vertices.length && !matchesLayout(node,drawn)) {
+      const ordinary=ordinaryLayout(node,paths.slice())
+      const old=ordinary && matchesLayout(node,ordinary) ? ordinary : drawnRampLayout(node,segments,paths,true)
+      if (old && matchesLayout(node,old)) {
+        const adapted=carryCorners(node,node,old,drawn,old.arms.map(a=>a.id))
+        if (junctionSurface(adapted,drawn)) drawn.adaptedNode=adapted
+        else return old
+      }
     }
     return drawn
   }
@@ -57,32 +62,38 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
 
 // 自动画出的导流鼻不要求对节点星形可见。检查实际铺面和切口外的车道，
 // 让空间不足的绘制或调弯在写入历史前退出，不改变旧工程载入行为。
-export function checkRampFit(node:RoadNode, roads:Map<string,RoadSegment>, layout=junctionLayout(node,roads)) {
-  const ramp=layout?.drawnRamp
-  if (!layout || !ramp || node.tangentHandles?.length) return
-  const {positions:p,indices}=drawnRampSurface(node,ramp)
-  if (indices.length!==(ramp.ring.length-2)*3) {
-    throw new Error('分流切口重叠，请增大匝道夹角或延长主路')
-  }
-  for (let i=0;i<indices.length;i+=3) {
-    const a=indices[i]*3,b=indices[i+1]*3,c=indices[i+2]*3
-    if ((p[b+2]-p[a+2])*(p[c]-p[a]) <= (p[b]-p[a])*(p[c+2]-p[a+2])) {
-      throw new Error('分流处弯度过大，请减小主路弯度或延长路段')
-    }
-  }
+export function checkRampFit(node:RoadNode, roads:Map<string,RoadSegment>, layout=junctionLayout(node,roads),
+  nodes?:ReadonlyMap<string,RoadNode>) {
+  if (!layout) return
+  const ramp=layout.drawnRamp
   const cuts=new Map([[node.id,layout]])
-  for (const arm of ramp.branches) {
-    const rows=clippedSections(roads.get(arm.id)!,cuts)!
-    const {neighbor}=ramp.connections.get(arm.id)!
+  const joined=new Map<string,RoadSection[]>()
+  for (const arm of layout.arms) {
+    const road=roads.get(arm.id)!
+    if (!isRampProfile(road.profile)) continue
+    // 两端独立铺开都能接顺，实际裁去另一端后仍可能回折。校验渲染用的同一段曲线。
+    const other=nodes?.get(arm.start?road.endNodeId:road.startNodeId)
+    const remote=other && junctionLayout(other,roads)
+    if (other && remote) cuts.set(other.id,remote)
+    const links=[ramp,remote?.drawnRamp].flatMap(r=>r?.connections.get(arm.id) ?? [])
+    if (!links.length) continue
+    const rows=clippedSections(road,cuts)!
+    if (remote) joined.set(arm.id,rows)
     for (const [i,s] of rows.entries()) {
       const prev=rows[i-1]
       if (prev && distance(prev,s)<=arm.width*Math.hypot(prev.nx-s.nx,prev.ny-s.ny)) {
         throw new Error('匝道转弯过急，请延长匝道或减小弯度')
       }
-      if (distance(s,projectOnPolyline(s,neighbor.rows)!)<neighbor.spacing-1e-5) {
+      if (links.some(({neighbor})=>distance(s,projectOnPolyline(s,neighbor.rows)!)<neighbor.spacing-1e-5)) {
         throw new Error('匝道间距不足，请将端点向外移或增大分叉角度')
       }
     }
+  }
+  if (!ramp) return
+  node=layout.adaptedNode ?? node
+  const mouths=ramp.mouths.map(m=>({...m,rows:joined.get(m.arm.id) ?? m.rows}))
+  if (!drawnRampSurface(node,{...ramp,mouths},matchesLayout(node,layout)?layout.vertices:undefined)) {
+    throw new Error('分流切口重叠或翻面，请减小弯度或延长路段')
   }
 }
 
@@ -144,6 +155,7 @@ export function rebaseJunction(
   replacements = new Map<string, RoadSegment[]>(),
 ): RoadNode {
   const old = junctionLayout(before, previous), next = junctionLayout(after, current)
+  before=old?.adaptedNode ?? before
   if (old?.drawnRamp && !next?.drawnRamp && before.connectedSegmentIds.length===after.connectedSegmentIds.length &&
     before.connectedSegmentIds.every(id=>previous.get(id)?.profile===current.get(id)?.profile)) {
     throw new Error('调整后无法保留匝道切口，请减小弯度或增大分叉角度')
@@ -161,10 +173,30 @@ export function rebaseJunction(
   if (!old || !matchesLayout(before, old)) return result
   const ids = old.arms.map(a => replacements.get(a.id)?.find(s =>
     s.startNodeId === before.id || s.endNodeId === before.id)?.id ?? a.id)
+  const edited=carryCorners(before,result,old,next,ids)
+  if (!junctionSurface(edited, next)) throw new Error('调整后路口边界会翻面，请先重置路口形状')
+  return edited
+}
+
+function carryCorners(before:RoadNode,after:RoadNode,old:JunctionLayout,next:JunctionLayout,ids:string[]) {
+  const result={...after,polygonVertices:next.vertices.slice()}
+  delete result.tangentHandles
   const handles = junctionHandles({ ...result, tangentHandles: undefined })
-  next.arms.forEach((arm, i) => {
-    const j = ids.indexOf(arm.id)
-    if (j < 0 || ids[(j+1)%ids.length] !== next.arms[(i+1)%next.arms.length].id) return
+  const order=next.arms.map(a=>a.id)
+  ids.forEach((id,j)=>{
+    let i=order.indexOf(id)
+    const end=order.indexOf(ids[(j+1)%ids.length])
+    if (i<0 || end<0) return
+    // 新增分支将原边拆成导流鼻和外侧渐变边，原路缘调整跟随外边。
+    if ((i+1)%order.length!==end) {
+      const ramp=next.drawnRamp
+      if (!ramp) return
+      const side=(k:number)=>ramp.corners[k]===ramp.frontCount || k===order.length-1
+      while (!side(i)) {
+        i=(i+1)%order.length
+        if (i===end || ids.includes(order[i])) return
+      }
+    }
     const k = i*3+2, l = j*3+2
     const p = before.polygonVertices[l], q = old.vertices[l], r = next.vertices[k]
     result.polygonVertices[k] = { x: r.x + (p.x-q.x), y: r.y + (p.y-q.y) }
@@ -172,7 +204,6 @@ export function rebaseJunction(
     if (h?.length) handles[k] = { ...h, index: k, elevation: after.elevation }
   })
   if (handles.some(h => h.length)) result.tangentHandles = handles
-  if (!junctionSurface(result, next)) throw new Error('调整后路口边界会翻面，请先重置路口形状')
   return result
 }
 
@@ -191,6 +222,13 @@ export function travelSections(seg: RoadSegment, cuts: Layouts): RoadSection[] {
   const to = b?.arms.find(p=>p.id===seg.id)?.section ?? full.at(-1)!
   const graded = rampGrade(full,from,to,levelStart,levelEnd,
     drawnStart?.grade ?? 0,-(drawnEnd?.grade ?? 0))
+  const link=drawnStart ?? drawnEnd
+  // 另一端未裁切时复用分口校验的平面采样，纵坡与标线仍按原里程。
+  if (link && !((drawnStart && b) || (drawnEnd && a))) {
+    return [...graded.filter(s=>s.arc<from.arc-1e-6),
+      ...link.rows.map(s=>({...s,z:cutAt(graded,s.arc).z})),
+      ...graded.filter(s=>s.arc>to.arc+1e-6)]
+  }
   return drawnStart || drawnEnd ? alignRamp(graded,from,to,
     drawnStart?.host.section,drawnEnd?.host.section,drawnStart?.neighbor ?? drawnEnd?.neighbor) : graded
 }
@@ -266,11 +304,10 @@ function automaticCorner(center: Point2D, a: Point2D, b: Point2D, left: Arm, rig
 }
 
 export function junctionSurface(node: RoadNode, layout: JunctionLayout): MeshData | null {
+  if (layout.adaptedNode && !matchesLayout(node,layout)) node=layout.adaptedNode
   const vertices = node.polygonVertices
   if (!matchesLayout(node, layout)) return null
-  if (layout.drawnRamp && !node.tangentHandles?.length && vertices.every((p,i)=>distance(p,layout.vertices[i])<1e-5)) {
-    return drawnRampSurface(node,layout.drawnRamp)
-  }
+  if (layout.drawnRamp) return drawnRampSurface(node,layout.drawnRamp,layout.vertices)
   if (!validFan(node.position, vertices)) return null
   if (layout.transition) return transitionSurface(layout.transition)
   const ring = []

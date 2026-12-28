@@ -289,7 +289,8 @@ export function validateSegment(input: SegmentValidationInput): SegmentValidatio
 }
 
 /** 非相邻段相交、相触，以及相邻段沿原路折返都会产生无效路面。 */
-export function polylineSelfIntersects(centerLine: Point2D[]): boolean {
+export function polylineSelfIntersects(centerLine: Point2D[], closed=false): boolean {
+  if (closed && centerLine.length) centerLine=[...centerLine,centerLine[0]]
   const segmentCount = centerLine.length - 1
   for (let i = 0; i < segmentCount; i++) {
     const a = centerLine[i], b = centerLine[i + 1]
@@ -301,6 +302,7 @@ export function polylineSelfIntersects(centerLine: Point2D[]): boolean {
           dx * (b.x - a.x) + dy * (b.y - a.y) < 0) return true
     }
     for (let j = i + 2; j < segmentCount; j++) {
+      if (closed && !i && j===segmentCount-1) continue
       if (segmentsCross(centerLine[i], centerLine[i + 1], centerLine[j], centerLine[j + 1])) {
         return true
       }

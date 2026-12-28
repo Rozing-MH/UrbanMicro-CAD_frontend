@@ -5,7 +5,7 @@ import type { RoadSection } from '@/services/roadElevation'
 import { DECK_DEPTH, hasDeck, pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
 import { transitionWalks } from '@/utils/transitionWalks'
 import { junctionWalks } from '@/utils/junctionWalks'
-import { medianShift } from '@/utils/junctionMarkings'
+import { junctionHeight, medianShift } from '@/utils/junctionMarkings'
 import type { JunctionLayout } from '@/services/junctionGeometry'
 import { pier } from '@/utils/roadAssets.json'
 import { cutAt } from '@/services/roadElevation'
@@ -117,7 +117,9 @@ export function useRoadFurniture() {
         // 无中分带的一端收尖到路面，偏心断面按行进方向镜像。
         const tip={...template,lo:0,hi:0,top:0}
         const band=endBand ?? tip
-        const geo = sweepBand(spine ?? [{...a,...axis,arc:0},{...b,...axis,arc}],band,
+        const height=junctionHeight(surface.geometry)
+        const rows=spine?.map(s=>({...s,z:height(s.x,s.y) ?? s.z}))
+        const geo = sweepBand(rows ?? [{...a,...axis,arc:0},{...b,...axis,arc}],band,
           spine ? startBand ?? tip : undefined)
         const mesh = new THREE.Mesh(geo,material(band.color))
         mesh.name = band.name

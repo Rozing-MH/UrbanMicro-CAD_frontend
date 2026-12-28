@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mainRoadProfile, rampProfile } from '@/utils/roadProfiles'
-import { checkRampFit, clippedSections, junctionLayout, junctionSurface, travelSections } from '@/services/junctionGeometry'
+import { checkRampFit, clippedSections, junctionHandles, junctionLayout, junctionSurface, rebaseJunction, travelSections } from '@/services/junctionGeometry'
 import { cutAt } from '@/services/roadElevation'
 import { distance, polylineLength, projectOnPolyline } from '@/services/polylineGeometry'
 import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
@@ -28,6 +28,158 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   const ramp = add('ramp',rampProfile(through?2:1),[origin,point(120,30*side)],0)
   return {node,roads,ramp,main,lateral,add,point,origin}
 }
+
+describe('U34 短匝道、急弯与手调边界',()=>{
+  for (const reverse of [false,true]) for (const [x,y,lanes] of [[4,21,1],[7,25,2],[9,20,1],[3,25,1],[0,25,1]] as const) {
+    it(`短分口 (${x},${y})，反画 ${reverse}`,()=>{
+      const side=reverse?-1:1
+      const {node,roads,ramp,point,origin,main}=fixture(6,true,side,reverse)
+      ramp.profile=rampProfile(lanes)
+      const tip=point(x,y*side)
+      ramp.centerLine=reverse?[tip,origin]:[origin,tip]
+      ramp.length=polylineLength(ramp.centerLine)
+      const layout=junctionLayout(node,roads)!
+      expect(layout?.drawnRamp).toBeDefined()
+      checkRampFit(node,roads,layout)
+      const cuts=new Map([[node.id,layout]])
+      const rows=clippedSections(ramp,cuts)!
+      const trunk=clippedSections(main,cuts)!
+      const [first,last]=reverse?[rows.at(-1)!,rows[0]]:[rows[0],rows.at(-1)!]
+      expect(distance(last,tip)).toBeLessThan(1e-6)
+      expect(first.z).toBe(6)
+      expect(Math.abs(first.nx)).toBeCloseTo(Math.abs(trunk[0].nx))
+      for (const [i,s] of rows.entries()) {
+        expect(distance(s,projectOnPolyline(s,trunk)!)).toBeGreaterThan(13.5+lanes*1.75)
+        if (!i) continue
+        const p=rows[i-1]
+        expect(distance(p,s)).toBeGreaterThan(1.75*lanes*Math.hypot(p.nx-s.nx,p.ny-s.ny))
+      }
+    })
+  }
+
+  it('双向两车道接约 11 m 的匝道，弯道两侧均不折返',()=>{
+    const {node,roads,ramp,origin,point}=fixture(2,true,1,false)
+    ramp.profile=rampProfile(1)
+    ramp.centerLine=[origin,point(5,10)]
+    ramp.length=polylineLength(ramp.centerLine)
+    const layout=junctionLayout(node,roads)!
+    expect(layout.drawnRamp).toBeDefined()
+    checkRampFit(node,roads,layout)
+    const rows=clippedSections(ramp,new Map([[node.id,layout]]))!
+    for (const [i,s] of rows.entries()) {
+      if (!i) continue
+      const a=rows[i-1]
+      for (const d of [-1.75,1.75]) {
+        const dx=s.x-a.x+d*(s.nx-a.nx),dy=s.y-a.y+d*(s.ny-a.ny)
+        expect(dx*a.ny-dy*a.nx).toBeGreaterThan(0)
+        expect(dx*s.ny-dy*s.nx).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('反画回头弯保持原端点、末端切线和整幅路面',()=>{
+    const {node,roads,ramp,point,origin}=fixture(6,true,1,true)
+    ramp.profile=rampProfile(1)
+    ramp.centerLine=buildQuadraticCenterLine(origin,point(25,33),point(15,25)).reverse()
+    ramp.length=polylineLength(ramp.centerLine)
+    const layout=junctionLayout(node,roads)!
+    expect(layout.drawnRamp).toBeDefined()
+    checkRampFit(node,roads,layout)
+    const [first,next]=clippedSections(ramp,new Map([[node.id,layout]]))!
+    const [tip,adjacent]=ramp.centerLine
+    expect(distance(first,tip)).toBeCloseTo(0)
+    expect(first.nx).toBeCloseTo((tip.y-adjacent.y)/distance(tip,adjacent))
+    expect((next.x-tip.x)*first.ny-(next.y-tip.y)*first.nx).toBeGreaterThan(0)
+  })
+
+  for (const x of [6,2]) it(`两端分别接六车道主路，纵向相距 ${x} m`,()=>{
+    const {node,roads,ramp,origin,point}=fixture(6,true,1,false)
+    const tip=point(x,38)
+    ramp.profile=rampProfile(1)
+    ramp.centerLine=[origin,tip]
+    ramp.length=polylineLength(ramp.centerLine)
+    const far={...node,id:ramp.endNodeId,position:tip,elevation:0,connectedSegmentIds:['east','west',ramp.id]}
+    for (const [id,dx] of [['east',90],['west',-90]] as const) {
+      roads.set(id,{...ramp,id,startNodeId:far.id,endNodeId:id,centerLine:[tip,point(x+dx,38)],
+        length:90,profile:mainRoadProfile(6),elevation:{...ramp.elevation,startZ:0}})
+    }
+    const nodes=new Map([[node.id,node],[far.id,far]])
+    const cuts=new Map([node,far].map(n=>[n.id,junctionLayout(n,roads)!]))
+    const check=()=>checkRampFit(node,roads,cuts.get(node.id),nodes)
+    expect(cuts.get(node.id)?.drawnRamp).toBeDefined()
+    expect(cuts.get(far.id)?.drawnRamp).toBeDefined()
+    if (x===2) return expect(check).toThrow(/匝道转弯过急/)
+    check()
+    checkRampFit(far,roads,cuts.get(far.id),nodes)
+    const rows=clippedSections(ramp,cuts)!
+    expect(rows[0].z).toBe(6)
+    expect(rows.at(-1)!.z).toBe(0)
+    for (const [i,s] of rows.entries()) {
+      if (!i) continue
+      const p=rows[i-1]
+      expect(distance(p,s)).toBeGreaterThan(1.75*Math.hypot(p.nx-s.nx,p.ny-s.ny))
+    }
+  })
+
+  it('旧普通切口的拐点和手柄按相邻路臂迁移，打开不改写快照',()=>{
+    const {node,roads,ramp,origin,point}=fixture(6,true,1,false)
+    ramp.centerLine=[origin,point(70,75)]
+    ramp.length=polylineLength(ramp.centerLine)
+    const ordinary=new Map(roads).set(ramp.id,{...ramp,profile:{...ramp.profile,id:'old'}})
+    const old=junctionLayout(node,ordinary)!
+    node.polygonVertices=structuredClone(old.vertices)
+    node.polygonVertices[5].x+=.5
+    node.tangentHandles=junctionHandles(node)
+    node.tangentHandles[5].length=2
+    const saved=structuredClone(node)
+    const next=junctionLayout(node,roads)!
+    expect(next.drawnRamp).toBeDefined()
+    const k=next.arms.findIndex(a=>a.id===old.arms[1].id)*3+2
+    expect(next.adaptedNode!.polygonVertices[k].x).toBeCloseTo(next.vertices[k].x+.5)
+    expect(next.adaptedNode!.tangentHandles![k].length).toBe(2)
+    expect(junctionSurface(node,next)).not.toBeNull()
+    expect(node).toEqual(saved)
+  })
+
+  it('先手调贯通主路再加匝道，原调整跟随外边而不挪动导流鼻',()=>{
+    const {node,roads}=fixture(6,true,1,false)
+    const before={...node,connectedSegmentIds:['main','back']}
+    const old=junctionLayout(before,roads)!
+    before.polygonVertices=structuredClone(old.vertices)
+    before.polygonVertices[2].y+=1
+    before.tangentHandles=junctionHandles(before)
+    before.tangentHandles[2].length=2
+    const next=junctionLayout(node,roads)!
+    const updated=rebaseJunction(before,node,roads,roads)
+    expect(updated.polygonVertices[2]).toEqual(next.vertices[2])
+    expect(updated.polygonVertices[5].y).toBeCloseTo(next.vertices[5].y+1)
+    expect(updated.tangentHandles![5].length).toBe(2)
+    checkRampFit(updated,roads)
+  })
+
+  it('手调分流外边与切线后保留导流鼻、坡面、切口及重算位移',()=>{
+    const {node,roads}=fixture(6,true,1,false)
+    const layout=junctionLayout(node,roads)!
+    node.polygonVertices=structuredClone(layout.vertices)
+    const before=junctionSurface(node,layout)!
+    node.polygonVertices[5].y+=1
+    node.tangentHandles=junctionHandles(node)
+    node.tangentHandles[5].length=2
+    node.tangentHandles[5].direction.y=.2
+    const mesh=junctionSurface(node,layout)!
+    expect(mesh).not.toBeNull()
+    expect(mesh.indices.length).toBe(before.indices.length)
+    expect(mesh.positions).not.toEqual(before.positions)
+    const updated=rebaseJunction(node,{...node,polygonVertices:layout.vertices},roads,roads)
+    expect(updated.polygonVertices[5]).toEqual(node.polygonVertices[5])
+    expect(junctionSurface(updated,junctionLayout(updated,roads)!)!.positions).toEqual(mesh.positions)
+    // 不穿过对侧路缘，但会吞掉外车道。
+    node.polygonVertices[5].y-=10
+    expect(junctionSurface(node,layout)).toBeNull()
+    node.polygonVertices[5].y-=100
+    expect(junctionSurface(node,layout)).toBeNull()
+  })
+})
 
 describe('U33 变宽与双向分口',()=>{
   for (const mixed of [false,true]) for (const widened of [false,true]) for (const reverse of [false,true]) {

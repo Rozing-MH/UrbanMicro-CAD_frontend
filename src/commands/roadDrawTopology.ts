@@ -97,9 +97,10 @@ export function planDrawRoadTopology(
     if (!node) continue
     const polygonVertices = recalculateBoundary(id, planned.nodes, planned.segments)
     const original = base.nodes.get(id)
-    const updated = { ...node, polygonVertices }
-    checkRampFit(updated,planned.segments)
-    planned.nodes.set(id, original ? rebaseJunction(original, updated, base.segments, planned.segments, splitHosts) : updated)
+    const candidate = { ...node, polygonVertices }
+    const updated = original ? rebaseJunction(original, candidate, base.segments, planned.segments, splitHosts) : candidate
+    checkRampFit(updated,planned.segments,undefined,planned.nodes)
+    planned.nodes.set(id, updated)
   }
 
   return {

@@ -145,13 +145,16 @@ function taperPairs(from:Boundary[],to:Boundary[]) {
   return pairs
 }
 
-// 普通路口的中心、切口与圆角可能不等高。按实际扇形三角面插值，避免坡口吞线。
-function fanHeight(surface:THREE.BufferGeometry) {
+// 按实际三角面插值，手调分口与凹入的导流鼻不能按中心扇形估高。
+export function junctionHeight(surface:THREE.BufferGeometry) {
   const pos = surface.getAttribute('position')
-  const x0 = pos.getX(0), y0 = pos.getZ(0), z0 = pos.getY(0)
+  const index=surface.index
+  const count=index ? index.count/3 : pos.count-1
   return (x:number,y:number) => {
-    for (let i=1;i<pos.count;i++) {
-      const j = i===pos.count-1 ? 1 : i+1
+    for (let k=0;k<count;k++) {
+      const origin=index?.getX(k*3) ?? 0
+      const i=index?.getX(k*3+1) ?? k+1, j=index?.getX(k*3+2) ?? (k+1)%count+1
+      const x0=pos.getX(origin), y0=pos.getZ(origin), z0=pos.getY(origin)
       const ax=pos.getX(i)-x0, ay=pos.getZ(i)-y0, bx=pos.getX(j)-x0, by=pos.getZ(j)-y0
       const det=ax*by-ay*bx
       if (Math.abs(det)<1e-9) continue
@@ -169,7 +172,7 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
   const arms = fork ? [fork.entry,fork.through] : drawn ? (drawn.opposite ? [drawn.opposite,drawn.trunk] : []) : layout.arms
   const crossing = arms.length>2
   const taper = medianShift(layout,roads)
-  const height = fork ? () => fork.entry.section.z : fanHeight(surface)
+  const height = fork ? () => fork.entry.section.z : junctionHeight(surface)
   const white:number[] = [], yellow:number[] = []
   for (const [i,a] of arms.entries()) for (const b of arms.slice(i+1)) {
     if (!fork && Math.cos(a.heading-b.heading) > (crossing ? -.94 : -.65)) continue
@@ -200,7 +203,9 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
         d+=(other.offset-line.offset)*t*t*(3-2*t)
         if (drawn?.spine) {
           const row=cutAt(drawn.spine,s)
-          return [row.x+d*row.nx,row.z+.035,row.y+d*row.ny]
+          const x=row.x+d*row.nx,y=row.y+d*row.ny
+          const z=height(x,y)
+          return z===undefined ? null : [x,z+.035,y]
         }
         const x=p.x*u+q.x*t+d*(p.nx*sa*u+q.nx*sb*t)
         const y=p.y*u+q.y*t+d*(p.ny*sa*u+q.ny*sb*t)

@@ -210,7 +210,7 @@ export class UpgradeSegmentCommand implements ICommand {
         const node = store.getNode(id)
         if (!node || node.connectedSegmentIds.length < 2) continue
         try {
-          checkRampFit(node,segments)
+          checkRampFit(node,segments,undefined,store.nodes)
         } catch (error) {
           this.conflictMessage=error instanceof Error ? error.message : '主路与匝道之间空间不足'
           throw error
@@ -276,7 +276,7 @@ export class UpdateSegmentCommand implements ICommand {
         const node = store.getNode(id)
         if (!node) continue
         const polygonVertices = recalculateBoundary(id, store.nodes, segments)
-        checkRampFit(node,segments)
+        checkRampFit(node,segments,undefined,store.nodes)
         changes.set(id, rebaseJunction(node, { ...node, polygonVertices }, store.segments, segments))
         this.boundaries.set(id, node)
       }
