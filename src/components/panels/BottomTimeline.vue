@@ -32,14 +32,17 @@
       </div>
 
       <div class="view-switch">
+        <button class="view-btn" :class="{ active: evalStore.evalMode === 'LIVE' }" title="实时车数热力图" @click="showHeatmap('LIVE')">
+          <CarIcon :size="13" /> 实时车数
+        </button>
         <button class="view-btn" :class="{ active: evalStore.evalMode === 'VOLUME' }" title="流量热力图" @click="showHeatmap('VOLUME')">
-          <BarChart3Icon :size="13" /> 流量/容量
+          <BarChart3Icon :size="13" /> 流量/容量 · {{ METRIC_WINDOW_SECONDS }}秒
         </button>
         <button class="view-btn" :class="{ active: evalStore.evalMode === 'SPEED' }" title="速度热力图" @click="showHeatmap('SPEED')">
           <GaugeIcon :size="13" /> 速度
         </button>
         <button class="view-btn" :class="{ active: evalStore.evalMode === 'CONGESTION' }" title="拥堵热力图" @click="showHeatmap('CONGESTION')">
-          <UsersIcon :size="13" /> 拥堵
+          <UsersIcon :size="13" /> 拥堵 · 单道流容比
         </button>
         <button class="view-btn" :class="{ active: evalStore.evalMode === 'DELAY' }" title="延误热力图" @click="showHeatmap('DELAY')">
           <ClockIcon :size="13" /> 延误
@@ -213,6 +216,7 @@ function onSpeedChange(ev: Event): void {
 }
 
 function showHeatmap(mode: HeatmapMode): void {
+  if (mode === 'LIVE' && editor.activeTool !== 'SELECT') editor.setActiveTool('SELECT')
   editor.setViewMode('TRAFFIC_VOLUME')
   evalStore.setEvalMode(mode)
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { heatColor } from '@/composables/useHeatmap'
-import { filterFlights, mergeFlights } from '@/services/flightLineService'
+import { heatColor, liveColor } from '@/composables/useHeatmap'
+import { countBySegment, filterFlights, mergeFlights } from '@/services/flightLineService'
 import type { FlightUpdate } from '@/types/simulation'
 import type { SegmentMetric } from '@/types/evaluation'
 
@@ -8,6 +8,23 @@ const empty: SegmentMetric = {
   segmentId: 'road', avgSpeed: null, density: 0, volume: 0, volumeCapacity: 0, peakLaneRatio: 0,
   delay: null, los: null, updatedAt: 0,
 }
+
+describe('U40 live heatmap', () => {
+  it('leaves empty segments clear and clamps only the colour', () => {
+    expect(liveColor(0)).toBeNull()
+    expect([1,5,9,20].map(n=>liveColor(n)?.getHexString())).toEqual(['2ecc71','f1c40f','e74c3c','e74c3c'])
+  })
+  it('counts the last actual segment once even for stopped, rerouted or batched traffic', () => {
+    const car: FlightUpdate = {id:'one',type:'CAR',progress:.1,
+      samples:['a','b','b'].map(segmentId=>({segmentId,x:1,y:1,z:0})),
+      plan:{segments:['a','c'],points:[]}}
+    const first = mergeFlights(new Map(),[car,{...car,id:'two',type:'BUS'}])
+    expect([...countBySegment(first)]).toEqual([['b',2]])
+    const next = mergeFlights(first,[{...car,samples:[],plan:undefined}])
+    expect([...countBySegment(next)]).toEqual([['b',1]])
+    expect(countBySegment(mergeFlights(next,[])).size).toBe(0)
+  })
+})
 
 describe('E02 heatmap scales', () => {
   it('distinguishes missing samples from measured zero', () => {

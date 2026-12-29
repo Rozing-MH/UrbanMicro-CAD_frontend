@@ -23,7 +23,7 @@ export function delayToLOS(delay: number): LOSGrade {
   return 'F'
 }
 
-export type HeatmapMode = 'NONE' | 'VOLUME' | 'SPEED' | 'CONGESTION' | 'DELAY' | 'LOS'
+export type HeatmapMode = 'NONE' | 'LIVE' | 'VOLUME' | 'SPEED' | 'CONGESTION' | 'DELAY' | 'LOS'
 
 export const LOS_COLORS: Record<LOSGrade, string> = {
   A: '#2ecc71', B: '#58c177', C: '#f1c40f',

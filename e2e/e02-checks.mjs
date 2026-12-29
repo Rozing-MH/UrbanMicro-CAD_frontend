@@ -136,6 +136,24 @@ export async function checkCorridorViews(page) {
     assert.equal(track.color,track.type==='CAR'?'4fc3f7':'a5d6a7')
   })
   assert.deepEqual(await overlays(page),{west:'2ecc71',mid:'cac623',east:'2ecc71',s:'2ecc71',t:'2ecc71'})
+  await button(page,'实时车数热力图')
+  const counts = await page.evaluate(async()=>{
+    const {VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s} = await import('/src/types/simulation.ts')
+    const lanes=[...road.lanes.values()], counts={}
+    for (let i=0;i<sim.vehicleCount;i++) {
+      const id=lanes[sim.getVehicleView()[i*stride+s.laneIndex]].segmentId
+      counts[id]=(counts[id]??0)+1
+    }
+    return counts
+  })
+  await page.waitForFunction(n=>document.querySelectorAll('.traffic-labels .count').length===n,Object.keys(counts).length)
+  assert.deepEqual(await page.locator('.traffic-labels .count').evaluateAll(nodes=>
+    Object.fromEntries(nodes.map(g=>[g.dataset.id,Number(g.textContent)]))),counts)
+  assert.deepEqual(Object.keys(await overlays(page)).sort(),Object.keys(counts).sort())
+  console.log('U40 vehicles per segment',counts)
+  await button(page,'OD 轨迹飞线')
+  await page.screenshot({path:'e2e/.cache/live.png'})
+  await button(page,'OD 轨迹飞线')
   await button(page,'评估指标')
   const select = async id=>page.evaluate(id=>{road.clearSelection(); road.selectSegment(id)},id)
   await select('mid')

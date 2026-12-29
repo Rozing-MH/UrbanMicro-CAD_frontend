@@ -5,20 +5,30 @@ import { LOS_COLORS, type HeatmapMode, type SegmentMetric } from '@/types/evalua
 const { A: green, C: yellow, E: red } = LOS_COLORS
 const ratio = { max: 1, colors: [green, yellow, red] }
 export const heatScales = {
+  LIVE: { title: '实时车数 · 每段双向合计（辆）', min: 1, max: 9, colors: [green, yellow, red] },
   VOLUME: { ...ratio, title: '流量 / 容量 · 路段', field: 'volumeCapacity' },
   CONGESTION: { ...ratio, title: '拥堵 · 单道最高流容比', field: 'peakLaneRatio' },
   SPEED: { title: '平均速度 (m/s)', field: 'avgSpeed', max: 20, colors: [red, yellow, green] },
   DELAY: { title: '信控延误 (秒/车)', field: 'delay', max: 80, colors: [green, yellow, red] },
 } as const
 
-export function heatColor(metric: SegmentMetric, mode: HeatmapMode): THREE.Color | null {
+export function heatColor(metric: SegmentMetric, mode: Exclude<HeatmapMode,'LIVE'>): THREE.Color | null {
   if (mode === 'NONE') return null
   if (mode === 'LOS') return metric.los ? new THREE.Color(LOS_COLORS[metric.los]) : null
   const { field, max, colors } = heatScales[mode]
   const value = metric[field]
   if (value === null) return null
+  return gradient(value / max, colors)
+}
+
+export function liveColor(count: number) {
+  const {min, max, colors} = heatScales.LIVE
+  return count > 0 ? gradient((count - min) / (max - min), colors) : null
+}
+
+function gradient(fraction: number, colors: readonly string[]) {
   // 与 CSS 图例同在 sRGB 插值，材质按 Three 的线性工作空间接收颜色。
-  const t = THREE.MathUtils.clamp(value / max, 0, 1) * 2
+  const t = THREE.MathUtils.clamp(fraction, 0, 1) * 2
   const i = t < 1 ? 0 : 1
   return new THREE.Color(colors[i]).convertLinearToSRGB()
     .lerp(new THREE.Color(colors[i+1]).convertLinearToSRGB(), t-i).convertSRGBToLinear()
@@ -35,13 +45,14 @@ export function useHeatmap(scene: Ref<THREE.Scene | null>) {
     overlays.delete(id)
   }
 
-  function sync(mode: HeatmapMode, metrics: Map<string, SegmentMetric>, roads: Map<string, THREE.Mesh>) {
-    if (!scene.value) return
+  function sync(mode: HeatmapMode, metrics: Map<string, SegmentMetric>, roads: Map<string, THREE.Mesh>,
+    counts?: Map<string,number>) {
+    const parent = scene.value
+    if (!parent) return
     const stale = new Set(overlays.keys())
-    if (mode !== 'NONE') for (const [id, metric] of metrics) {
+    const paint = (id: string, color: THREE.Color | null) => {
       const road = roads.get(id)
-      const color = heatColor(metric, mode)
-      if (!road || !color) continue
+      if (!road || !color) return
       stale.delete(id)
       let mesh = overlays.get(id)
       if (!mesh) {
@@ -51,10 +62,15 @@ export function useHeatmap(scene: Ref<THREE.Scene | null>) {
         mesh.name = 'heatmap'
         mesh.userData.segmentId = id
         overlays.set(id, mesh)
-        scene.value.add(mesh)
+        parent.add(mesh)
       }
       mesh.geometry = road.geometry
       mesh.material.color.copy(color)
+    }
+    if (mode === 'LIVE') {
+      counts?.forEach((count,id)=>paint(id,liveColor(count)))
+    } else if (mode !== 'NONE') {
+      for (const [id, metric] of metrics) paint(id,heatColor(metric,mode))
     }
     for (const id of stale) remove(id)
   }

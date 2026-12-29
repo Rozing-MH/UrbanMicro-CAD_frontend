@@ -102,6 +102,7 @@ export function flightSampler(topology: TopologyData, routes: Routes) {
 export interface FlightTrack {
   id: string
   type: VehicleType
+  currentSegmentId: string
   visited: Set<string>
   history: FlightPoint[]
   progress: number
@@ -121,9 +122,21 @@ export function mergeFlights(previous: Map<string, FlightTrack>, updates: Flight
       if (!last || x !== last.x || y !== last.y || z !== last.z) history.push({ x, y, z })
     }
     const route = plan ?? old?.plan
-    if (route && history.length) tracks.set(id, { id, type, progress, visited, history, plan: route })
+    // 同一发布批次可能跨段，也可能停车而未增加历史点。只取末步实际车道所在路段。
+    const currentSegmentId = samples[samples.length-1]?.segmentId ?? old?.currentSegmentId
+    if (route && currentSegmentId && history.length) {
+      tracks.set(id, { id, type, currentSegmentId, progress, visited, history, plan: route })
+    }
   }
   return tracks
+}
+
+export function countBySegment(tracks: Map<string, FlightTrack>) {
+  const counts = new Map<string,number>()
+  for (const {currentSegmentId} of tracks.values()) {
+    counts.set(currentSegmentId, (counts.get(currentSegmentId) ?? 0) + 1)
+  }
+  return counts
 }
 
 export function filterFlights(tracks: Map<string, FlightTrack>, type: VehicleType | '', selected: Set<string>) {

@@ -6,7 +6,7 @@
     </header>
     <section v-if="end">
       <h3>最近完整时段 · {{ end - METRIC_WINDOW_SECONDS }}–{{ end }} 秒</h3>
-      <p>轨迹仅在本地下载。PDF 按当前视角显示整个路网，无着色时采用流量/容量。</p>
+      <p>轨迹仅在本地下载。PDF 按当前视角显示整个路网，实时车数或无着色时采用完整时段的流量/容量。</p>
       <div class="actions">
         <button :disabled="busy" @click="run(() => save('trajectory'))">车辆轨迹 CSV</button>
         <button :disabled="busy" @click="run(() => save('metrics'))">评估指标 CSV</button>

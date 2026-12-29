@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, shallowRef } from 'vue'
 import type { HistorySessionId } from '@/commands/HistoryStack'
 
 export type ToolMode =
@@ -20,6 +20,12 @@ export type ToolMode =
   | 'PAN'
 
 export type ViewMode = 'EDIT' | 'SIMULATION' | 'EVALUATION' | 'TRAFFIC_VOLUME' | 'TRAFFIC_ROUTES'
+export interface FlowMarker {
+  id: string
+  label: string
+  role: 'origin' | 'destination' | 'other'
+  highlighted: boolean
+}
 export type NotificationType = 'error' | 'warning' | 'info' | 'success'
 
 export interface EditorNotification {
@@ -45,6 +51,11 @@ export type PanelState = {
 export const useEditorStateStore = defineStore('editorState', () => {
   const activeTool = ref<ToolMode>('SELECT')
   const viewMode = ref<ViewMode>('EDIT')
+  const flowMarkers = shallowRef<FlowMarker[]>([])
+
+  function setFlowMarkers(markers: FlowMarker[]) {
+    flowMarkers.value = markers
+  }
   const cameraPosition = ref({ x: 0, y: 500, z: 500 })
   const cameraTarget = ref({ x: 0, y: 0, z: 0 })
   const zoomLevel = ref(1)
@@ -180,7 +191,7 @@ export const useEditorStateStore = defineStore('editorState', () => {
   }
 
   return {
-    activeTool, viewMode, cameraPosition, cameraTarget, zoomLevel,
+    activeTool, viewMode, flowMarkers, setFlowMarkers, cameraPosition, cameraTarget, zoomLevel,
     panelState, isLoading, loadingMessage, notification, errorMessage,
     snapToGrid, snapToRoad, gridSize, showGrid, showMeasurements, showNodeIds,
     continuousDrawing, activeProfileId, renderLOD,

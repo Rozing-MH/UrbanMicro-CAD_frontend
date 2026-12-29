@@ -1,5 +1,6 @@
 <template>
   <div ref="containerRef" class="three-viewport" :style="{ cursor: drawCursorStyle }">
+    <TrafficLabels v-if="editorStore.flowMarkers.length || liveCounts" ref="trafficLabels" :counts="liveCounts" />
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
     <div v-if="editorStore.activeTool === 'ROAD_DRAW'" class="parallel-offset draw-heights"
       role="group" aria-label="画路高程" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
@@ -79,13 +80,21 @@
         <div class="legend-title">{{ scale?.title ?? '进口 LOS · 路口徽章' }}</div>
         <template v-if="scale">
           <div class="legend-bar" :style="{ background: 'linear-gradient(to right, ' + scale.colors.join(',') + ')' }"></div>
-          <div class="legend-labels"><span>0</span><span>{{ scale.max/2 }}</span><span>≥{{ scale.max }}</span></div>
+          <div class="legend-labels"><span>{{ scaleMin }}</span><span>{{ (scale.max+scaleMin)/2 }}</span><span>≥{{ scale.max }}</span></div>
         </template>
         <div v-else class="legend-los">
           <span v-for="(color, grade) in LOS_COLORS" :key="grade" class="los-cell"
                 :style="{ background: color }" :data-grade="grade">{{ grade }}</span>
         </div>
-        <small>{{ windowLabel }} · 无样本保留原路面</small>
+        <template v-if="liveCounts">
+          <small>{{ simStore.currentTime.toFixed(1) }} s · 全网 {{ simStore.vehicleCount }} 辆 · 空路段不着色</small>
+          <small v-if="roadStore.selectedSegmentIds.size">所选路段共 {{ selectedCount }} 辆</small>
+          <small v-else>点选路段查看车数</small>
+        </template>
+        <template v-else>
+          <small>每 {{ METRIC_WINDOW_SECONDS }} 秒统计 · {{ windowLabel }} · 无样本保留原路面</small>
+          <small v-if="['VOLUME','CONGESTION'].includes(evaluationStore.evalMode)">按通过量统计。查看排队车辆请切换到「实时车数」。</small>
+        </template>
       </template>
     </aside>
     <LaneArrowPicker
@@ -160,7 +169,8 @@ import { useFlightLines } from '@/composables/useFlightLines'
 import { LOS_COLORS } from '@/types/evaluation'
 import { METRIC_WINDOW_SECONDS } from '@/types/simulation'
 import { defaultRestriction, markingRule, vehicleLabels } from '@/services/laneRestrictions'
-import { filterFlights } from '@/services/flightLineService'
+import { countBySegment, filterFlights } from '@/services/flightLineService'
+import TrafficLabels from './TrafficLabels.vue'
 import { useLOSBadges } from '@/composables/useLOSBadges'
 import { useGroundGrid } from '@/composables/useGroundGrid'
 import { useDecalRenderer } from '@/composables/useDecalRenderer'
@@ -409,6 +419,17 @@ const hint = computed(() => {
   }
 })
 
+const trafficLabels = shallowRef<InstanceType<typeof TrafficLabels>>()
+const liveCounts = computed<Map<string,number> | undefined>(previous=>{
+  if (evaluationStore.evalMode!=='LIVE') return
+  const next = countBySegment(simStore.flights)
+  // 车头在同一段内移动时，保留标注位置和材质。
+  if (previous && previous.size===next.size && [...next].every(([id,n])=>previous.get(id)===n)) return previous
+  return next
+})
+const selectedCount = computed(()=>Array.from(roadStore.selectedSegmentIds)
+  .reduce((n,id)=>n+(liveCounts.value?.get(id) ?? 0),0))
+const scaleMin = computed(()=>liveCounts.value ? heatScales.LIVE.min : 0)
 const scale = computed(() => {
   const mode = evaluationStore.evalMode
   return mode === 'NONE' || mode === 'LOS' ? null : heatScales[mode]
@@ -3293,7 +3314,7 @@ function captureHeatmap() {
   try {
     for (const object of hidden) object.visible = false
     let mode = previous
-    if (mode === 'NONE' || !scene.children.some(o => o.name === 'heatmap')) {
+    if (mode === 'NONE' || mode === 'LIVE' || !scene.children.some(o => o.name === 'heatmap')) {
       mode = 'VOLUME'
       heatmap.sync(mode, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes)
     }
@@ -3323,7 +3344,7 @@ function captureHeatmap() {
     return { image, legend }
   } finally {
     for (const object of hidden) object.visible = true
-    heatmap.sync(previous, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes)
+    heatmap.sync(previous, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes, liveCounts.value)
     webgl.render(scene,camera)
   }
 }
@@ -3331,7 +3352,7 @@ defineExpose({captureHeatmap})
 
 function syncEvaluation() {
   const mode = evaluationStore.evalMode
-  heatmap.sync(mode, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes)
+  heatmap.sync(mode, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes, liveCounts.value)
   const badges = losBadges.value
   if (!badges) return
   badges.clearLOSBadges()
@@ -3342,7 +3363,7 @@ function syncEvaluation() {
   }
 }
 
-watch([() => evaluationStore.evalMode, () => evaluationStore.segmentMetrics, () => evaluationStore.results], syncEvaluation)
+watch([() => evaluationStore.evalMode, () => evaluationStore.segmentMetrics, () => evaluationStore.results, liveCounts], syncEvaluation)
 
 watch(
   [() => roadStore.topologyVersion, () => trafficRuleStore.ruleVersion],
@@ -3516,6 +3537,7 @@ onMounted(() => {
   void onMeshRebuildNeeded()
   renderer.startRenderLoop(() => {
     neighborhood.update(cameraRef.value)
+    if (trafficLabels.value && cameraRef.value) trafficLabels.value.update(cameraRef.value)
     positionCurveGuide()
     if (simStore.state === 'RUNNING') {
       if (!simTickInFlight) {
@@ -3738,6 +3760,7 @@ onBeforeUnmount(() => {
 }
 .viewport-legend {
   position: absolute;
+  z-index: 4;
   bottom: 16px;
   right: 16px;
   width: 236px;

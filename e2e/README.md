@@ -2,6 +2,14 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U39–U40 方向车流与实时车数
+
+在 Frontend 执行 `node --test --test-name-pattern "U39|U40|E02" e2e/editor.test.mjs` 和 `npm.cmd test -- --no-cache evaluationViews`。
+
+1. 新建工程载入中式高架，打开仿真，点「全图定位」。选东2口，悬停「到西2口」或聚焦输入框。[蓝色起点在高架，橙色去向在地面](../docs/第二轮开发/U39/terminals.png)。右键旋转后检查各引线端点，离开仿真页签后方向标注消失。
+2. 底部点「实时车数」，首个完整统计时段之前就应着色。点选有车路段，等车离开后确认数值归零、底色恢复。暂停、切回流量/容量核对时段，再切回车数，重置后图例与标注清除。
+3. [双路口实测](e02-checks.mjs)使用普通和共享缓冲，对照 [120 秒截图](../docs/第二轮开发/U39/live.png)与车道槽。单车转向用例在 6 秒暂停，检查模拟 PDF 请求含 0–5 秒流量/容量图和导出后实时视图恢复。此用例只模拟报表 HTTP 响应。
+
 ## U36–U38 画路起点与路口标线
 
 运行 `node --test --test-name-pattern "U38|U36|U37|U35|U29|G02" e2e/editor.test.mjs` 和 `npm.cmd test -- --no-cache junctionLines`。按下方实库说明设置 PG_BIN 和含 U38 的 P01_JAR，在工作区根执行 `node Frontend/e2e/u37.mjs`。由隔离库新建工程，比对两次保存、重开和历史快照。
