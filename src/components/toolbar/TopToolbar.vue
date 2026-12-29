@@ -187,7 +187,7 @@ const toolList: ToolDef[] = [
   { id: 'ROAD_UPGRADE',     icon: ArrowUpIcon,          label: '升级',   title: '道路升级刷 (U)' },
   { id: 'PARALLEL_ROAD',    icon: GitForkIcon,          label: '平行',   title: '平行路 (P)' },
   { id: 'BULLDOZER',        icon: Trash2Icon,           label: '删除',   title: '推土机 (B)' },
-  { id: 'ROAD_EDIT',        icon: Edit3Icon,            label: '编辑',   title: '编辑节点 (E)' },
+  { id: 'ROAD_EDIT',        icon: Edit3Icon,            label: '编辑',   title: '编辑道路或添加节点 (E)' },
   { id: 'NODE_ADJUST',      icon: HexagonIcon,          label: '边界',   title: '路口边界编辑 (N)' },
   { id: 'TRAFFIC_LIGHT',    icon: TrafficConeIcon,  label: '信号灯', title: '放置信号灯 (T)' },
   { id: 'LANE_CONNECTOR',   icon: RouteIcon,            label: '车道',   title: '车道连接 (L)' },

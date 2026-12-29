@@ -30,6 +30,47 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   return {node,roads,ramp,main,lateral,add,point,origin}
 }
 
+describe('U46 匝道接合',()=>{
+  for (const sign of [-1,1]) it('双车道直角弯内外缘共用圆心，方向 '+sign,()=>{
+    const {node,roads,main,ramp,origin,point}=fixture(6,true,sign,false)
+    roads.delete('back')
+    node.connectedSegmentIds=['main','ramp']
+    main.profile=rampProfile(2)
+    ramp.centerLine=[origin,point(0,sign*120)]
+    ramp.length=120
+    const layout=junctionLayout(node,roads)!
+    const mesh=junctionSurface({...node,polygonVertices:layout.vertices},layout)!
+    const center=point(6.5,sign*6.5)
+    const radii=[3,10].map(r=>{
+      let count=0
+      for(let i=3;i<mesh.positions.length;i+=3) {
+        const d=distance(center,{x:mesh.positions[i],y:mesh.positions[i+2]})
+        if (Math.abs(d-r)<1e-4) count++
+      }
+      return count
+    })
+    expect(Math.min(...radii)).toBeGreaterThan(35)
+  })
+
+  it('在直路上延长分流，旧切面手调可恢复且不改写节点',()=>{
+    const {node,roads}=fixture(6,true,1,false)
+    const paths=[...roads.values()].map(s=>({
+      id:s.id,start:true,sections:roadSections(s.centerLine,s.elevation),length:s.length,
+      heading:Math.atan2(s.centerLine[1].y-node.position.y,s.centerLine[1].x-node.position.x),
+      width:s.profile.totalWidth/2,
+    }))
+    const old=drawnRampLayout(node,roads,paths,'previous')!
+    node.polygonVertices=structuredClone(old.vertices)
+    node.polygonVertices[5].y+=.3
+    const snapshot=structuredClone(node)
+    const layout=junctionLayout(node,roads)!
+    expect(layout.drawnRamp!.spine!.at(-1)!.arc).toBeGreaterThan(old.drawnRamp!.spine!.at(-1)!.arc*1.4)
+    expect(layout.adaptedNode!.polygonVertices[5].y).toBeCloseTo(layout.vertices[5].y+.3)
+    expect(junctionSurface(node,layout)).not.toBeNull()
+    expect(node).toEqual(snapshot)
+  })
+})
+
 describe('U35 双臂匝道纵坡',()=>{
   it('沿平主路延长时不绕回分流，旧分口手柄仍按原切面恢复',()=>{
     const {node,roads,main,ramp,origin,point}=fixture(4,true,1,false)

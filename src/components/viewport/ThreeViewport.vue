@@ -2,6 +2,12 @@
   <div ref="containerRef" class="three-viewport" :style="{ cursor: drawCursorStyle }">
     <TrafficLabels v-if="editorStore.flowMarkers.length || liveCounts" ref="trafficLabels" :counts="liveCounts" />
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
+    <div v-if="editorStore.activeTool === 'ROAD_EDIT'" class="parallel-offset marking-brush"
+      role="group" aria-label="道路编辑" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
+      <button type="button" :aria-pressed="!addingNode" @click="addingNode=false">移动与调弯</button>
+      <button type="button" :aria-pressed="addingNode" @click="addingNode=true">添加节点</button>
+      <span v-if="addingNode && splitHint">{{ splitHint }}</span>
+    </div>
     <div v-if="editorStore.activeTool === 'ROAD_DRAW'" class="parallel-offset draw-heights"
       role="group" aria-label="画路高程" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
       <label>起点高程 <input type="number" step="0.1" aria-label="起点高程 (m)"
@@ -185,6 +191,7 @@ import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { useCrossSectionEditorStore } from '@/stores/crossSectionEditorStore'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { historyStack, type HistorySessionId } from '@/commands/HistoryStack'
+import { InsertRoadNodeCommand } from '@/commands/InsertRoadNodeCommand'
 import {
   DrawRoadCommand,
   UpdateSegmentCommand,
@@ -372,6 +379,8 @@ async function executeHistoryCommand(
   await historyStack.execute(command, sessionId)
 }
 
+const addingNode = ref(false)
+const splitHint = ref('')
 const hint = computed(() => {
   switch (editorStore.activeTool) {
     case 'SELECT': return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : ''
@@ -394,7 +403,9 @@ const hint = computed(() => {
     case 'ROAD_UPGRADE': return '点击路段，使用左侧当前断面原位升级'
     case 'PARALLEL_ROAD': return '输入偏移后点击路段，或从选中路段生成 · 负值换侧'
     case 'BULLDOZER': return '点击或框选路段中点、节点。删除节点会同时删除相接路段'
-    case 'ROAD_EDIT': return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : '选路段调弯 · 拖动节点调整位置'
+    case 'ROAD_EDIT':
+      if (addingNode.value) return '点击路面添加节点 · 两侧各需 5 m · Esc 返回移动与调弯'
+      return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : '选路段调弯 · 拖动节点调整位置'
     case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
     case 'TRAFFIC_LIGHT': return '点击交叉口添加或编辑信号灯'
     case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点绿色出口手动连接，重复连接恢复自动，红线表示冲突' : '青线自动衔接 · 黄线手动连接 · 点击或拖动蓝色进口锚点连接车道'
@@ -916,6 +927,7 @@ let simTickInFlight = false
 const curveEnd = shallowRef<DrawSnapTarget | null>(null)
 const curveOverlay = shallowRef<SVGSVGElement | null>(null)
 const editableCurve = computed(() => {
+  if (addingNode.value) return null
   if (!['SELECT','ROAD_EDIT'].includes(editorStore.activeTool) || roadStore.selectedSegmentIds.size !== 1) return null
   const segment = roadStore.getSegment([...roadStore.selectedSegmentIds][0])
   return segment && segment.centerLine.length>=2 ? segment : null
@@ -2103,6 +2115,7 @@ function onWheel(event: WheelEvent): void {
 
 /** 鼠标离开视口 / 窗口失焦：取消未确认段，不退出工具 */
 function onPointerLeave(event: Event): void {
+  if (addingNode.value) clearInsertPreview()
   if (editorStore.activeTool==='LANE_RESTRICTION') cancelDivider()
   if (connectorPress) {
     clearLaneConnectorState()
@@ -2121,6 +2134,19 @@ function onPointerLeave(event: Event): void {
 }
 
 function onPointerMove(event: MouseEvent): void {
+  if (addingNode.value) {
+    clearInsertPreview()
+    const hit = !event.buttons && pickInsertPosition(event)
+    if (!hit) return
+    if ('error' in hit) {
+      splitHint.value = hit.error
+      return
+    }
+    const { plan, segmentId } = hit
+    splitHint.value = `${plan.arc.toFixed(1)} m ＋ ${(plan.length-plan.arc).toFixed(1)} m`
+    updateSnapVisuals(toSnapResult({ kind: 'SEGMENT', point: plan.projection, segmentId, distancePx: 0 }, null), plan.elevation)
+    return
+  }
   if (editorStore.activeTool==='LANE_RESTRICTION') {
     if (brushMode.value==='junction') previewJunctionLine(event.buttons ? null : pickJunction(event))
     else previewDivider(event.buttons ? null : pickDivider(event))
@@ -2437,7 +2463,43 @@ function handleSelect(event: MouseEvent): void {
   else roadStore.clearSelection()
 }
 
-function handleRoadEdit(event: MouseEvent): void {
+function clearInsertPreview() {
+  splitHint.value = ''
+  clearSnapVisuals()
+}
+
+watch(() => editorStore.activeTool, () => { addingNode.value = false })
+watch(addingNode, clearInsertPreview)
+watch(() => roadStore.topologyVersion, () => { if (addingNode.value) clearInsertPreview() })
+
+function pickInsertPosition(event: MouseEvent) {
+  if (!screenToWorld(event)) return
+  // 同时拾取路口铺面，避免透过上层路口切开下层道路。
+  const [hit] = raycaster.intersectObjects([
+    ...roadRenderer.intersectionMeshes.values(), ...roadRenderer.segmentMeshes.values(),
+  ], false)
+  const segmentId = hit?.object.userData.segmentId as string | undefined
+  if (!segmentId) return
+  const point = { x: hit.point.x, y: hit.point.z }
+  const result = resolveSegmentPlacement({ kind: 'SEGMENT', point, segmentId, distancePx: 0 })
+  return 'error' in result ? result : { segmentId, plan: result.plan }
+}
+
+async function handleRoadEdit(event: MouseEvent, session: HistorySessionId) {
+  if (addingNode.value) {
+    if (event.shiftKey) return
+    const hit = pickInsertPosition(event)
+    try {
+      if (!hit) throw new Error('请点击路口以外的路面')
+      if ('error' in hit) throw new Error(hit.error)
+      await executeHistoryCommand(new InsertRoadNodeCommand(hit.segmentId, hit.plan.projection, genId(), genId), session)
+    } catch (error) {
+      if (isCurrentHistorySession(session)) editorStore.showNotification({
+        type: 'warning', message: error instanceof Error ? error.message : '添加节点失败', durationMs: 2500,
+      })
+    }
+    return
+  }
   const picked = pickSceneObject(event)
   if (!picked?.nodeId) {
     roadStore.clearSelection()
@@ -2946,7 +3008,7 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
   else if (editorStore.activeTool === 'LANE_CONNECTOR') await handleLaneConnector(event, sessionId)
   else if (editorStore.activeTool === 'LANE_ARROW') handleLaneArrow(event, sessionId)
   else if (editorStore.activeTool === 'TURN_RESTRICTION') handleTurnRestriction(event, sessionId)
-  else if (editorStore.activeTool === 'ROAD_EDIT') handleRoadEdit(event)
+  else if (editorStore.activeTool === 'ROAD_EDIT') await handleRoadEdit(event, sessionId)
   else if (editorStore.activeTool === 'NODE_ADJUST') handleNodeAdjust(event)
   else if (editorStore.activeTool === 'MEASURE') await handleMeasure(event, sessionId)
 }
@@ -3171,6 +3233,10 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Escape') {
+    if (addingNode.value) {
+      addingNode.value = false
+      return
+    }
     if (editorStore.activeTool==='LANE_RESTRICTION') {
       if (dividerStart.value || lineDraft.value) return cancelDivider()
       editorStore.setActiveTool('SELECT')

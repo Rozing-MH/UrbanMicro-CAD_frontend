@@ -2,6 +2,14 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U45–U46 道路加点与匝道圆角
+
+在 Frontend 执行 `node --test --test-name-pattern "U45:|U46:|U30: draw a two|U33:" e2e/editor.test.mjs`。
+
+1. 画一段长 150 m、高程从 0 到 6 m 的坡路。按 E，点[添加节点](../docs/第二轮开发/U45/insert.png)。离路端 3 m 点一下应提示太近。沿路在 50 m 和 100 m 处加点，新点高程约 2 m 和 4 m。按 Esc 退出加点。连续两次撤销、两次重做再保存重开，检查限速和高程。
+2. 在曲线桥与地面道路交叠处点击桥面，只有桥面拆段。另画六车道干道并在中间加点，检查中分带。按 Esc 拖动新节点，按 D 从这里接支路，核对三段共用该节点。
+3. 用双车道匝道连续画两条相互垂直的路段，保存重开，放大核对[转弯内外缘和分道线](../docs/第二轮开发/U45/corner.png)。另在贯通六车道直路中央接出双车道匝道，核对[单侧渐变](../docs/第二轮开发/U45/merge.png)。旧工程已手调的拐角保留原调整。
+
 ## U44 八一大桥集散道与自行车
 
 在 Frontend 执行 `node --test --test-name-pattern "U43: bayi|U44:" e2e/editor.test.mjs`。

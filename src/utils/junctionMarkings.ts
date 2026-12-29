@@ -5,6 +5,7 @@ import type { DividerRule } from '@/services/dividerRanges'
 import { buildMarkingSpecs, DASH_GAP, DASH_LENGTH, MARKING_WIDTH } from './roadMarkings'
 import { approachPlan, laneLayout } from './roadProfiles'
 import type { JunctionLayout } from '@/services/junctionGeometry'
+import { lanePort, tangentArc } from '@/services/connectorGuide'
 import { cutAt, type RoadSection } from '@/services/roadElevation'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
 
@@ -83,13 +84,13 @@ export function guideLines(node: RoadNode, layout: JunctionLayout, segments: Map
 type Arm = JunctionLayout['arms'][number]
 export type MarkingOverrides = (segmentId:string) => ReadonlyMap<number,DividerRule> | undefined
 
-// 两臂平行顺接、等宽分隔带偏移时，分道线和分隔带共用横向渐变。
+// 两臂平行顺接时，等宽分隔带连续铺设。存在偏移时与分道线共用横向渐变。
 export function medianShift(layout:JunctionLayout, roads:Map<string,RoadSegment>) {
   if (layout.arms.length!==2) return
   const [a,b] = layout.arms
   const p = a.section, q = b.section
   const length = Math.hypot(q.x-p.x,q.y-p.y)
-  if (!length || p.z!==q.z) return
+  if (!length || layout.drawnRamp) return
   const nx = (p.y-q.y)/length, ny = (q.x-p.x)/length
   function center(arm:Arm) {
     const profile = roads.get(arm.id)!.profile
@@ -100,8 +101,9 @@ export function medianShift(layout:JunctionLayout, roads:Map<string,RoadSegment>
     return {offset:medianCenter*Math.sign(sign),width:medianWidth}
   }
   const start = center(a), end = center(b)
-  if (!start?.width || start.width!==end?.width || start.offset===end.offset) return
+  if (!start?.width || start.width!==end?.width) return
   const shift = end.offset-start.offset
+  if (shift ? p.z!==q.z : roads.get(a.id)!.profile.id!==roads.get(b.id)!.profile.id) return
   return {nx,ny,length,start:start.offset,shift,at:(t:number)=>shift*t*t*(3-2*t)}
 }
 
@@ -197,7 +199,9 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
   const height = fork ? () => fork.entry.section.z : junctionHeight(surface)
   const white:number[] = [], yellow:number[] = []
   for (const [i,a] of arms.entries()) for (const b of arms.slice(i+1)) {
-    if (!fork && Math.cos(a.heading-b.heading) > (crossing ? -.94 : -.65)) continue
+    const bend = !crossing && a.ramp && b.ramp && a.start!==b.start
+      ? tangentArc(lanePort(a.section,0,a.start),lanePort(b.section,0,b.start)) : undefined
+    if (!fork && !bend && Math.cos(a.heading-b.heading) > (crossing ? -.94 : -.65)) continue
     const from = boundaries(a,true,roads.get(a.id)!,overrides)
     const to = boundaries(b,false,roads.get(b.id)!,overrides)
     // 五进三出的进口 1、2、4 道直行，依次衔接对面三道。两条虚线绕过中间左转道。
@@ -207,7 +211,7 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
       return arm.start && profile.id==='viaduct-approach' && profile.lanes.length===8
     })
     const p=a.section, q=b.section
-    const length=drawn?.spine?.at(-1)?.arc ?? Math.hypot(p.x-q.x,p.y-q.y)
+    const length=bend?.length ?? drawn?.spine?.at(-1)?.arc ?? Math.hypot(p.x-q.x,p.y-q.y)
     if (length<.3) continue
     const sa=a.start ? -1 : 1, sb=b.start ? 1 : -1
     const offsetCrossing=crossing && [a,b].some(arm=>approachPlan(roads.get(arm.id)!.profile))
@@ -224,6 +228,12 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
       const point=(s:number,d:number)=>{
         const t=s/length, u=1-t
         d+=(other.offset-line.offset)*t*t*(3-2*t)
+        if (bend) {
+          const row=bend.sample(t)
+          const x=row.x-d*Math.sin(row.heading),y=row.y+d*Math.cos(row.heading)
+          const z=height(x,y)
+          return z===undefined ? null : [x,z+.035,y]
+        }
         if (drawn?.spine) {
           const row=cutAt(drawn.spine,s)
           const x=row.x+d*row.nx,y=row.y+d*row.ny
@@ -240,7 +250,7 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
         const out = !crossing && style.includes('YELLOW') ? yellow : white
         const dash = crossing ? 1.2 : style.startsWith('DASHED') ? DASH_LENGTH : length
         const period = crossing ? 2.4 : style.startsWith('DASHED') ? DASH_LENGTH + DASH_GAP : length
-        const step = fork ? length : 1
+        const step = fork ? length : bend ? .3 : 1
         const offsets = !crossing && style.includes('DOUBLE') ? [-.16,.16] : [0]
         for (let s=0;s<end;s+=period) {
           const stop=Math.min(end,s+dash)

@@ -123,7 +123,9 @@ function rampEnd(origin:Point2D,host:JunctionPath,probes:Probe[],reach:number,
 type RampEnd=NonNullable<ReturnType<typeof rampEnd>>
 
 /** 单臂端头或贯通主路。按前探点在两条主路切向的投影分组，反向绘制不改变去向。 */
-export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, paths:JunctionPath[], fixed=false): JunctionLayout | undefined {
+export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, paths:JunctionPath[],
+  version:'current'|'previous'|'fixed'='current'): JunctionLayout | undefined {
+  const fixed=version==='fixed'
   const ramps=paths.filter(p=>isRampProfile(roads.get(p.id)!.profile))
   const main=paths.filter(p=>!ramps.includes(p))
   if (!ramps.length || !main.length || main.length>2) return
@@ -144,6 +146,9 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
   if (!groups[0].probes.length) groups.reverse()
   const both=groups.length===2 && groups[1].probes.length>0
   const width=Math.max(...main.map(p=>p.width))
+  // 贯通直路只向没有分口的一侧延长渐变，不挤占匝道回弯空间。
+  const extend=version==='current' && main.length===2 && !both &&
+    main.every(p=>p.sections.length===2) && Math.cos(main[0].heading-main[1].heading)<-.9999
   const connections:DrawnRamp['connections']=new Map()
   function build({host,probes}:typeof groups[number]) {
     // 两端都有导流鼻时，给中间变宽段留出距离，同时保留各匝道接回原线的空间。
@@ -156,7 +161,7 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
           const reserve=short(path) ? width/2 : 0
           return Math.max(.35,(advance-reserve)*(both ? .72 : .55))
         }))
-      : Math.min(host.length*.45,width*(ramps.some(short) ? 3 : 1.8))
+      : Math.min(host.length*.45,width*(extend || ramps.some(short) ? 3 : 1.8))
     if (reach<.35) return
     const end=rampEnd(origin,host,probes,reach,connections)
     if (!end || fixed || reach<=.35 || end.peak<=.65) return end

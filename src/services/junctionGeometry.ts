@@ -5,6 +5,7 @@ import { computeDefaultTangentHandles } from './tangentHandleService'
 import { rampGrade, transitionLayout, transitionSurface, type Transition, type JunctionPath } from './rampTransition'
 import { alignRamp, drawnRampLayout, drawnRampSurface, type DrawnRamp } from './drawnRamp'
 import { isRampProfile } from '@/utils/roadProfiles'
+import { lanePort, tangentArc } from './connectorGuide'
 
 interface Arm {
   id: string
@@ -14,6 +15,7 @@ interface Arm {
   width: number
   /** 两段匝道衔接时，沿离开节点方向的共同纵坡。 */
   joinGrade?: number
+  ramp?: boolean
 }
 export interface JunctionLayout {
   // 旧工程的可识别切口只在显示和编辑副本中迁移。
@@ -52,7 +54,9 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
   if (drawn && (!extension || matchesLayout(node,drawn))) {
     if (node.polygonVertices.length===drawn.vertices.length && !matchesLayout(node,drawn)) {
       const ordinary=ordinaryLayout(node,paths.slice())
-      const old=ordinary && matchesLayout(node,ordinary) ? ordinary : drawnRampLayout(node,segments,paths,true)
+      const previous=drawnRampLayout(node,segments,paths,'previous')
+      const old=previous && matchesLayout(node,previous) ? previous :
+        ordinary && matchesLayout(node,ordinary) ? ordinary : drawnRampLayout(node,segments,paths,'fixed')
       if (old && matchesLayout(node,old)) {
         const adapted=carryCorners(node,node,old,drawn,old.arms.map(a=>a.id))
         if (junctionSurface(adapted,drawn)) drawn.adaptedNode=adapted
@@ -62,6 +66,7 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
     return drawn
   }
   const layout = ordinaryLayout(node,paths)
+  for (const arm of layout?.arms ?? []) arm.ramp = isRampProfile(segments.get(arm.id)?.profile)
   if (layout && paths.length === 2) {
     const slopes = paths.map(p => (p.sections.at(p.start ? -1 : 0)!.z-node.elevation)/p.length)
     // 只调整匝道纵坡，主路已有坡度时保留原切面。
@@ -297,6 +302,18 @@ function fillet(a: Point2D, p: Point2D, b: Point2D, h: TangentHandleData, z: num
 
 // 沿两端道路的切向收边。曲线必须留在切口之间的扇区，且不允许反向三角形。
 function automaticCorner(center: Point2D, a: Point2D, b: Point2D, left: Arm, right: Arm) {
+  if (left.ramp || right.ramp) {
+    const from = { ...lanePort(left.section,0,left.start), point:a }
+    const to = { ...lanePort(right.section,0,right.start), point:b }
+    // 外弧绕过节点时可能切掉扇形中心，逐步减小圆角，保留与两侧共边的直线。
+    for (const ratio of [1,.85,.7,.5,.3]) {
+      const curve = tangentArc(from,to,false,ratio)
+      if (!curve || curve.length>distance(a,b)*2) break
+      const count = Math.min(128,Math.max(40,Math.ceil(curve.length/.35)))
+      const points = Array.from({length:count-1},(_,j)=>curve.sample((j+1)/count))
+      if (insideSector(center,[a,...points,b])) return points
+    }
+  }
   const handle = (p: Point2D, arm: Arm, side: number) => {
     // 宽窄路相交时，短边的手柄不能越过转角，否则路缘会回折到外侧右转道。
     const sign = arm.start ? 1 : -1
@@ -319,9 +336,12 @@ function automaticCorner(center: Point2D, a: Point2D, b: Point2D, left: Arm, rig
       z: left.section.z*u+right.section.z*t,
     }
   })
-  const arc = [a,...points,b]
-  if (arc.slice(1).every((q,i) =>
-    (arc[i].x-center.x)*(q.y-center.y)-(arc[i].y-center.y)*(q.x-center.x) > 1e-5)) return points
+  if (insideSector(center,[a,...points,b])) return points
+}
+
+function insideSector(center:Point2D, arc:Point2D[]) {
+  return arc.slice(1).every((q,i) =>
+    (arc[i].x-center.x)*(q.y-center.y)-(arc[i].y-center.y)*(q.x-center.x) > 1e-5)
 }
 
 export function junctionSurface(node: RoadNode, layout: JunctionLayout): MeshData | null {

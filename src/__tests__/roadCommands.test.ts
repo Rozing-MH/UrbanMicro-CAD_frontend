@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { HistoryStack } from '@/commands/HistoryStack'
 import { JoinRampCommand } from '@/commands/JoinRampCommand'
+import { InsertRoadNodeCommand } from '@/commands/InsertRoadNodeCommand'
 import { approachPlan, laneLayout, mainRoadProfile, rampProfile, sectionWidth } from '@/utils/roadProfiles'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { roadSections } from '@/services/roadElevation'
@@ -129,6 +130,32 @@ function seedNetwork(profile?: CrossSectionProfile) {
 describe('road commands', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+  })
+
+  it('U45 在曲线采样点加节点，按里程切标线，端点箭头只留在相邻子段',async()=>{
+    const {road,rules}=seedNetwork(rampProfile(2))
+    const line=[{x:0,y:0},{x:25,y:8},{x:50,y:10},{x:75,y:8},{x:100,y:0}]
+    const length=2*(Math.hypot(25,8)+Math.hypot(25,2))
+    road.updateSegment('s1',{centerLine:line,length,isCurved:true,controlPoint:{x:50,y:20}})
+    road.setLaneArrow(makeArrow('s1:lane:0','n2'))
+    rules.setLaneRestriction({...makeRestriction('s1:lane:0'),markingRanges:[{start:.25,end:.75,type:'NONE'}]})
+    const stack=new HistoryStack(), session=stack.startSession()
+    let id=0
+    const add=(x:number,y:number)=>stack.execute(new InsertRoadNodeCommand('s1',{x,y},'mid',()=>String(++id)),session)
+    await expect(add(1,0)).rejects.toThrow(/5m/)
+    expect(road.nodes.size).toBe(2)
+    await add(50,11)
+    expect(road.getNode('mid')?.position).toEqual(line[2])
+    expect(road.getSegment('1')?.centerLine).toEqual(line.slice(0,3))
+    expect(road.getSegment('2')?.centerLine).toEqual(line.slice(2))
+    expect([...road.laneArrows.values()]).toEqual([makeArrow('2:lane:0','n2')])
+    expect(rules.laneRestrictions.get('1:lane:0')?.markingRanges).toEqual([{start:.5,end:1,type:'NONE'}])
+    expect(rules.laneRestrictions.get('2:lane:0')?.markingRanges).toEqual([{start:0,end:.5,type:'NONE'}])
+    await stack.undo(session)
+    expect(road.getSegment('s1')?.controlPoint).toEqual({x:50,y:20})
+    expect(road.laneArrows.size).toBe(1)
+    await stack.redo(session)
+    expect(road.getNode('mid')?.connectedSegmentIds).toEqual(['1','2'])
   })
 
   it.each(BUILT_IN_PROFILES.filter(p=>approachPlan(p)))('U42 $id 偏心方向、进口分道和禁转',profile=>{

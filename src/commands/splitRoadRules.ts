@@ -7,7 +7,7 @@ import { RoadDrawTopologyError, type DrawRoadTopologyResult } from './roadDrawTo
 /** 只写尚未提交的路网副本。路段规则沿线继承，路口规则留在原节点。 */
 export function migrateSplitRules(
   before: RoadNetwork,
-  { network, splitHosts }: DrawRoadTopologyResult,
+  { network, splitHosts }: Pick<DrawRoadTopologyResult, 'network' | 'splitHosts'>,
   rules: SegmentRules,
 ): SegmentRules {
   function conflict(kind: string, id: string): never {

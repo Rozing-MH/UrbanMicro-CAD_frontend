@@ -1,7 +1,7 @@
 import { checkRampFit, rebaseJunction } from '@/services/junctionGeometry'
 import type { Point2D, RoadNetwork, RoadNode, RoadSegment } from '@/types/road-network'
 import { buildHalfEdgesForSegment, createLanesForSegment, laneArrowKey } from '@/utils/roadGeometry'
-import { healOnSegmentAdd, recalculateBoundary, splitSegmentAtPoints } from '@/services/topologyHealingService'
+import { healOnSegmentAdd, planSegmentNode, recalculateBoundary, splitSegmentAtPoints } from '@/services/topologyHealingService'
 import { MIN_SEGMENT_LENGTH, overlapsRoad, polylineLength, polylineSelfIntersects } from '@/services/drawingInteractionService'
 import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS, RoadDrawTopologyError } from '@/services/roadTopologyError'
 import { elevationAtPoint, sameElevation } from '@/services/roadElevation'
@@ -84,13 +84,44 @@ export function planDrawRoadTopology(
     if (base.segments.has(id)) splitHosts.set(id, pieces)
   }
   applyHealResult(planned, input, heal, affected)
+  finishTopology(base, planned, affected, splitHosts, heal.mergedNodeIds)
+  return {
+    network: planned,
+    splitHosts,
+    resolvedEndpointNodeIds: { ...heal.resolvedEndpointNodeIds },
+    affectedNodeIds: Array.from(affected),
+  }
+}
+
+export function planInsertNode(base: RoadNetwork, hostId: string, point: Point2D, nodeId: string, genId: () => string) {
+  const network = captureRoadNetwork(base)
+  const host = network.segments.get(hostId)
+  if (!host || network.nodes.has(nodeId)) throw new RoadDrawTopologyError('HOST_CHANGED', '该路段已变化，请重新选择')
+  const plan = planSegmentNode(host, point)
+  if (!plan || Math.min(plan.arc, plan.length - plan.arc) < MIN_SEGMENT_LENGTH - 1e-6) {
+    throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', '距路口过近，打断后每段至少需要 5m')
+  }
+  const split = splitSegmentAtPoints(host, [{ point: plan.projection, nodeId }], network.nodes, genId)
+  if (split.segments.length !== 2 || split.createdNodes.length !== 1) {
+    throw new RoadDrawTopologyError('TOPOLOGY_INVALID', '无法在此处添加节点')
+  }
+  network.nodes.set(nodeId, split.createdNodes[0])
+  removeSegment(network, hostId)
+  for (const piece of split.segments) addSegment(network, piece)
+  const splitHosts = new Map([[hostId, split.segments]])
+  finishTopology(base, network, new Set([host.startNodeId, host.endNodeId, nodeId]), splitHosts, [])
+  return { network, splitHosts }
+}
+
+function finishTopology(base: RoadNetwork, planned: RoadNetwork, affected: Set<string>,
+  splitHosts: Map<string, RoadSegment[]>, mergedNodeIds: string[]) {
   for (const piece of planned.segments.values()) {
     if (base.segments.has(piece.id)) continue
     if (polylineLength(piece.centerLine) < MIN_SEGMENT_LENGTH - 1e-6) {
       throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', '新建或打断后的路段不能短于 5m')
     }
   }
-  finalizeConnectivity(planned, heal.mergedNodeIds, affected)
+  finalizeConnectivity(planned, mergedNodeIds, affected)
   // 首次落地和重做都使用同一份铺面，不依赖视口点击后的额外处理。
   for (const id of affected) {
     const node = planned.nodes.get(id)
@@ -101,13 +132,6 @@ export function planDrawRoadTopology(
     const updated = original ? rebaseJunction(original, candidate, base.segments, planned.segments, splitHosts) : candidate
     checkRampFit(updated,planned.segments,undefined,planned.nodes)
     planned.nodes.set(id, updated)
-  }
-
-  return {
-    network: planned,
-    splitHosts,
-    resolvedEndpointNodeIds: { ...heal.resolvedEndpointNodeIds },
-    affectedNodeIds: Array.from(affected),
   }
 }
 

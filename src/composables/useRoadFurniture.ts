@@ -88,10 +88,12 @@ export function useRoadFurniture() {
       const [a,b] = layout.arms
       const band = sectionBands(roads.get(a.id)!).find(s=>s.name.startsWith('median:'))!
       const {nx,ny,length} = shift
+      const height = junctionHeight(surface.geometry)
       const rows = Array.from({length:33},(_,i)=>{
         const t = i/32, offset = shift.start+shift.at(t)
-        return {x:a.section.x*(1-t)+b.section.x*t+nx*offset,
-          y:a.section.y*(1-t)+b.section.y*t+ny*offset,z:a.section.z,arc:t*length,nx,ny}
+        const x=a.section.x*(1-t)+b.section.x*t+nx*offset
+        const y=a.section.y*(1-t)+b.section.y*t+ny*offset
+        return {x,y,z:height(x,y) ?? a.section.z*(1-t)+b.section.z*t,arc:t*length,nx,ny}
       })
       const half = (band.hi-band.lo)/2
       const mesh = new THREE.Mesh(sweepBand(rows,{...band,lo:-half,hi:half}),material(band.color))
