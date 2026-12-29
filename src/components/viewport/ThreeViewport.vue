@@ -206,7 +206,7 @@ import { dividerBounds, editDivider } from '@/services/dividerRanges'
 import { interval, junctionHeight } from '@/utils/junctionMarkings'
 import { buildSegmentGeometry, createSegmentFromPoints } from '@/utils/roadGeometry'
 import { connectorNode, turnAt, turnBan, turnLabel } from '@/services/laneMovements'
-import { getProfileById, laneLayout, isRampProfile } from '@/utils/roadProfiles'
+import { approachPlan, getProfileById, laneLayout, isRampProfile } from '@/utils/roadProfiles'
 import { buildMarkingSpecs } from '@/utils/roadMarkings'
 import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
 import { bendHandle, bendRoad } from '@/services/roadBend'
@@ -848,7 +848,7 @@ function beginDrawAt(target: DrawSnapTarget, continuedProfile?: CrossSectionProf
     ? roadStore.getSegment(node.connectedSegmentIds[0])?.profile
     : undefined
   const selected = getProfileById(editorStore.activeProfileId)
-  pendingProfile = continuedProfile ?? (isRampProfile(selected) ? selected : inherited ?? selected)
+  pendingProfile = continuedProfile ?? (isRampProfile(selected) || approachPlan(selected) ? selected : inherited ?? selected)
   pendingAngles = drawAnchorAngles(target.point, startNodeId, target.segmentId, roadStore.segments, roadStore.nodes)
   roadStore.startDrawing(ctx.mode, { ...target.point }, startNodeId, node?.elevation ?? startElevation)
   lastPreviewTarget = target
@@ -3016,6 +3016,16 @@ function fitTemplate({viaduct}: {viaduct?:boolean}): void {
   const halfFov = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect))
   const radius = sphere.radius + 12
   spherical.set(THREE.MathUtils.clamp(radius / Math.sin(halfFov), 40, 2000), Math.PI / 6, 0)
+  // 桥头样例向四周伸出长引道。按投影边界留白，避免近端被底栏截断。
+  if (roadStore.segments.has('gannan') || roadStore.segments.has('bayi')) {
+    const phi=.38, tan=Math.tan(THREE.MathUtils.degToRad(camera.fov/2))
+    const distance=points.reduce((max,p)=>{
+      const x=p.x-target.x,y=p.y-target.y,z=p.z-target.z
+      const extent=Math.max(Math.abs(x)/camera.aspect,Math.abs(y*Math.sin(phi)-z*Math.cos(phi)))
+      return Math.max(max,y*Math.cos(phi)+z*Math.sin(phi)+extent*1.12/tan)
+    },40)
+    spherical.set(Math.min(2000,distance),phi,0)
+  }
   if (viaduct) {
     // 沿主线斜看，避免俯视时高架完全遮住桥下十字。按画幅给近端留白。
     target.x -= sphere.radius*.32

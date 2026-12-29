@@ -1,4 +1,4 @@
-import type { CrossSectionProfile, RoadSegment } from '@/types/road-network'
+import type { CrossSectionProfile, RoadSegment, TurnDirection } from '@/types/road-network'
 import { pointAtArc, polylineLength } from '@/services/polylineGeometry'
 
 export const DEFAULT_PROFILE: CrossSectionProfile = {
@@ -46,6 +46,38 @@ export function rampProfile(count: 1 | 2): CrossSectionProfile {
   return profile
 }
 
+// 进口从中央分隔带向路缘排列。路段从路口向外画时，进口位于反向车道。
+const approaches = new Map<string,{profile:CrossSectionProfile; atStart:boolean; turns:TurnDirection[][]}>()
+function approach(out: number, label: string, turns: TurnDirection[][]) {
+  for (const atStart of [false,true]) {
+    const count = turns.length + out
+    const forward = atStart ? out : turns.length
+    const profile: CrossSectionProfile = {
+      id:'approach-'+turns.length+'-'+out+(atStart?'-start':'-end'),
+      name:'偏心 · '+turns.length+'进'+out+'出 · '+label,
+      lanes:Array.from({length:count},(_,i)=>({
+        id:'l'+(i+1),type:'CAR',width:3.5,direction:i<forward?'FORWARD':'BACKWARD',
+      })),
+      median:{width:2,type:'CONCRETE'},
+      sidewalk:{leftWidth:2,rightWidth:2,hasCurb:true},totalWidth:0,
+    }
+    profile.totalWidth = sectionWidth(profile)
+    approaches.set(profile.id,{profile,atStart,turns})
+  }
+}
+approach(1,'左转',[['LEFT'],['STRAIGHT','RIGHT']])
+approach(2,'左转',[['LEFT'],['STRAIGHT'],['STRAIGHT','RIGHT']])
+approach(2,'左右专用',[['LEFT'],['STRAIGHT'],['STRAIGHT'],['RIGHT']])
+approach(3,'左转',[['LEFT'],['STRAIGHT'],['STRAIGHT'],['STRAIGHT','RIGHT']])
+approach(3,'双左转',[['LEFT'],['LEFT'],['STRAIGHT'],['STRAIGHT'],['STRAIGHT','RIGHT']])
+approach(3,'双左单右',[['LEFT'],['LEFT'],['STRAIGHT'],['STRAIGHT'],['STRAIGHT'],['RIGHT']])
+
+export function approachPlan(profile: CrossSectionProfile) {
+  const plan = approaches.get(profile.id)
+  if (plan && profile.lanes.length===plan.profile.lanes.length &&
+    profile.lanes.every((lane,i)=>lane.direction===plan.profile.lanes[i].direction && lane.type==='CAR')) return plan
+}
+
 export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
   DEFAULT_PROFILE,
   {
@@ -63,6 +95,7 @@ export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
   },
   mainRoadProfile(4), mainRoadProfile(6),
   rampProfile(1), rampProfile(2),
+  ...Array.from(approaches.values(),a=>a.profile),
 ]
 
 export function sectionWidth({ lanes, median, sidewalk }: CrossSectionProfile): number {

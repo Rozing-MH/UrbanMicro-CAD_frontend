@@ -41,7 +41,17 @@
         <LayersIcon :size="20" />
         <span>暂无横断面模板</span>
       </div>
-      <ul v-else class="asset-list">
+      <template v-else>
+      <div v-if="filteredProfiles.some(p=>approachPlan(p))" class="approach-direction">
+        <label>偏心进口朝向
+          <select class="lane-select" aria-label="偏心进口朝向" :value="atStart?'start':'end'" @change="flipApproach">
+            <option value="end">终点是路口</option>
+            <option value="start">起点是路口</option>
+          </select>
+        </label>
+        <small>转向按进口从中线到路缘排列</small>
+      </div>
+      <ul class="asset-list">
         <li
           v-for="profile in filteredProfiles"
           :key="profile.id"
@@ -52,7 +62,12 @@
           @dragstart="onDragStart($event, profile.id)"
         >
           <div class="asset-thumb">
-            <div class="section-preview">
+            <div v-if="approachPlan(profile)" class="section-preview approach-preview">
+              <span v-for="lane in [...profile.lanes].reverse()" :key="lane.id" :class="lane.direction">
+                {{ lane.direction==='FORWARD'?'↑':'↓' }}
+              </span>
+            </div>
+            <div v-else class="section-preview">
               <div
                 v-for="(lane, i) in profile.lanes"
                 :key="i"
@@ -63,10 +78,12 @@
           </div>
           <div class="asset-info">
             <div class="asset-name">{{ profile.name }}</div>
+            <div v-if="approachPlan(profile)" class="turn-plan">{{ turnPlan(profile) }}</div>
             <div class="asset-meta">{{ profile.totalWidth.toFixed(1) }} m · {{ profile.lanes.length }} 车道<span v-if="profile.id.startsWith('ramp-')"> · 单向</span></div>
           </div>
         </li>
       </ul>
+      </template>
     </div>
 
     <div v-else-if="activeTab === 'assets'" class="panel-content">
@@ -76,8 +93,8 @@
           <option v-for="n in [2,4,6]" :key="n" :value="n">{{ n }} 车道（各 {{ n/2 }}）</option>
         </select>
       </label>
-      <p class="lane-hint">适用于标准十字、立交和中式高架。匝道为单车道。中式高架地面每向三车道，路口拓宽至五道，第三道左转。</p>
-      <p v-if="assetsFailed" class="lane-hint">在线样例加载失败，可使用本地高架样例。</p>
+      <p class="lane-hint">适用于标准十字、通用立交和中式高架。桥头立交按公开资料简化，主线固定，预设小客车示例流量。</p>
+      <p v-if="assetsFailed" class="lane-hint">在线样例加载失败，可使用本地高架和桥头立交。</p>
       <!-- Category filter -->
       <div v-if="assetCategories.length > 1" class="category-filter">
         <select v-model="selectedCategory" class="category-select" aria-label="样例分类">
@@ -96,9 +113,14 @@
       <ul v-else class="asset-grid">
         <li v-for="a in filteredAssets" :key="a.id" class="asset-card">
           <button class="asset-load-btn" :title="'加载到当前工程 · ' + a.name" @click="onLoadAsset(a.id, a.name, sampleLanes(a))">
+            <svg v-if="previews[a.id]" class="bridge-preview" :viewBox="previews[a.id].box" aria-hidden="true">
+              <polyline v-for="line in previews[a.id].lines" :key="line.id" :points="line.points"
+                :class="{main:line.main,bike:line.bike}" vector-effect="non-scaling-stroke" />
+            </svg>
             <span class="asset-card-info">
               <span class="asset-card-name">{{ a.name }}</span>
-              <span v-if="a.name !== categoryName(a.category)" class="asset-card-meta">{{ categoryName(a.category) }}</span>
+              <span v-if="a.roads" class="asset-card-meta">{{ a.roads }}</span>
+              <span v-if="a.name !== categoryName(a.category)" class="asset-card-meta">{{ a.detail ?? categoryName(a.category) }}</span>
             </span>
             <span v-if="sampleLanes(a)>2" class="lane-badge">{{ sampleLanes(a) }} 车道</span>
             <LoaderIcon v-if="pendingAsset === a.id" :size="16" class="spin" />
@@ -180,6 +202,7 @@
 <script setup lang="ts">
 import { DEFAULT_FLOW_PER_HOUR } from '@/types/simulation'
 import { viaductAsset } from '@/domain/scene-serializer/viaduct'
+import { bridgeAssets, bridgePreview } from '@/domain/scene-serializer/bridgeInterchanges'
 import { ref, computed, watch, onMounted, onBeforeUnmount, type Component } from 'vue'
 import {
   ChevronLeftIcon,
@@ -205,7 +228,8 @@ import { useCrossSectionEditorStore } from '@/stores/crossSectionEditorStore'
 import { templateApi } from '@/api/templateApi'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { useProjectStore } from '@/stores/projectStore'
-import { type MainLaneCount, BUILT_IN_PROFILES, registerCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
+import { type MainLaneCount, BUILT_IN_PROFILES, approachPlan, registerCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
+import { turnLabel } from '@/services/laneMovements'
 import type { CrossSectionProfile, LaneDef } from '@/types/road-network'
 import DirectionalFlow from './DirectionalFlow.vue'
 import CrossSectionEditor from './CrossSectionEditor.vue'
@@ -236,7 +260,8 @@ const search = ref('')
 
 const profiles = ref<CrossSectionProfile[]>([])
 const loading = ref(false)
-const assets = ref<Array<{ id: string; name: string; category: string; thumbnail: string }>>([])
+const assets = ref<Array<{ id: string; name: string; category: string; thumbnail: string; detail?:string; roads?:string }>>([])
+const previews=computed(()=>Object.fromEntries(bridgeAssets.map(a=>[a.id,bridgePreview(a.id)])))
 const loadingAssets = ref(false)
 const assetCategories = ref<string[]>([])
 const mainLanes = ref<MainLaneCount>(2)
@@ -249,6 +274,7 @@ const pendingAsset = ref('')
 let assetRequest = 0
 const assetsFailed = ref(false)
 const categories: Record<string, string> = {
+  BRIDGE_INTERCHANGE:'桥头立交',
   BASIC_INTERSECTION: '基础路口', ROUNDABOUT: '环岛', CLOVERLEAF: '苜蓿叶立交',
   DIAMOND: '菱形立交', TURBINE: '涡轮立交', VIADUCT:'城市高架', CUSTOM: '自定义与其他',
 }
@@ -269,16 +295,33 @@ function toggleLayer(id: string): void {
   if (layer) layer.visible = !layer.visible
 }
 
+const atStart = ref(false)
+watch(()=>editor.activeProfileId,id=>{
+  const plan=approachPlan(getProfileById(id))
+  if (plan) atStart.value=plan.atStart
+},{immediate:true})
+function flipApproach(event:Event) {
+  atStart.value=(event.target as HTMLSelectElement).value==='start'
+  const active=approachPlan(getProfileById(editor.activeProfileId))
+  if (!active) return
+  const opposite=profiles.value.find(p=>p.name===active.profile.name && approachPlan(p)?.atStart===atStart.value)
+  if (opposite) onSelectProfile(opposite)
+}
+function turnPlan(p:CrossSectionProfile) {
+  return approachPlan(p)?.turns.map(d=>d.map(t=>turnLabel[t][0]).join('')).join(' · ')
+}
 const filteredProfiles = computed(() => {
   const q = search.value.trim().toLowerCase()
-  if (!q) return profiles.value
-  return profiles.value.filter(p => p.name.toLowerCase().includes(q))
+  return profiles.value.filter(p => {
+    const plan=approachPlan(p)
+    return (!plan || plan.atStart===atStart.value) && p.name.toLowerCase().includes(q)
+  })
 })
 
 const filteredAssets = computed(() => {
   const q = search.value.trim().toLowerCase()
   return assets.value.filter(a => {
-    const matchSearch = !q || a.name.toLowerCase().includes(q)
+    const matchSearch = !q || (a.name+(a.detail??'')+(a.roads??'')).toLowerCase().includes(q)
     const matchCategory = !selectedCategory.value || a.category === selectedCategory.value
     return matchSearch && matchCategory
   })
@@ -418,7 +461,7 @@ onMounted(async () => {
     loadingAssets.value = false
   }
 
-  assets.value.unshift(viaductAsset)
+  assets.value.unshift(viaductAsset,...bridgeAssets)
   // Extract distinct categories from loaded assets
   const cats = new Set(assets.value.map(a => a.category).filter(Boolean))
   assetCategories.value = [...cats]
@@ -509,12 +552,23 @@ onBeforeUnmount(() => {
 .asset-item.active { background: #2c5d99; border-color: #4a8cd0; color: #fff; }
 .asset-thumb { width: 70px; height: 40px; background: #14171c; border-radius: 3px; overflow: hidden; }
 .section-preview { display: flex; height: 100%; }
+.approach-direction { margin:8px 0; padding:7px; background:#191f29; border-radius:4px; }
+.approach-direction label { display:flex; align-items:center; gap:10px; font-size:12px; white-space:nowrap; }
+.approach-direction small { display:block; margin-top:5px; color:#aab6c8; font-size:11px; }
+.approach-preview span { flex:1; min-width:0; display:grid; place-content:center; background:#384759; color:#d6e1f1; font:11px Arial; }
+.approach-preview .FORWARD { background:#23537c; color:#aee1ff; }
+.approach-preview .BACKWARD + .FORWARD { border-left:2px solid #e7b653; }
+.turn-plan { color:#80ccff; font-size:11px; margin:2px 0; }
+.asset-item.active .asset-meta { color:#d8e6f7; }
 .lane-strip { height: 100%; }
 .asset-info { flex: 1; display: flex; flex-direction: column; justify-content: center; }
 .asset-name { font-size: 13px; font-weight: 600; }
 .asset-meta { font-size: 11px; color: #8e94a0; }
 .asset-grid { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .asset-card { min-width: 0; }
+.bridge-preview { width:62px; height:56px; padding:3px; border-radius:4px; background:#121c28; fill:none; stroke:#f6b761; stroke-linecap:round; }
+.bridge-preview .main { stroke:#77beff; stroke-width:1.8px; }
+.bridge-preview .bike { stroke:#65dfbd; }
 .asset-load-btn { width: 100%; padding: 9px 10px; border-radius: 5px; background: #262b35; border: 1px solid #343b49; color: #6cb6ff; cursor: pointer; display: flex; align-items: center; text-align: left; gap: 8px; }
 .asset-load-btn:hover, .asset-load-btn:focus-visible { background: #2d3548; border-color: #6cb6ff; }
 .asset-card-info { flex: 1; min-width: 0; }

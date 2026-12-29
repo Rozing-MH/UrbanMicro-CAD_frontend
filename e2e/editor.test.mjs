@@ -561,6 +561,146 @@ test('S01 D06: disconnected OD never departs or counts as arrived', async t => {
   assert.deepEqual(errors, [])
 })
 
+test('U42: offset turning approaches from either drawing direction',async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  await key('q')
+  const search=page.locator('.left-panel .panel-search input')
+  await search.fill('偏心')
+  assert.equal(await page.locator('.asset-item').count(),6)
+  await page.locator('.asset-item').filter({hasText:'4进2出'}).click()
+  await page.locator('.left-panel').screenshot({path:'e2e/.cache/u42.png'})
+  await page.locator('.three-viewport').hover()
+  await click(-82,0); await click(0,0); await segments(1)
+  await page.getByLabel('偏心进口朝向').selectOption('start')
+  await click(0,0); await click(82,0); await segments(2)
+  await click(0,0); await click(0,56); await segments(3)
+  await click(0,0); await click(0,-56); await segments(4)
+  await key('v')
+  const check=()=>page.evaluate(async()=>{
+    const {laneLayout}=await import('/src/utils/roadProfiles.ts')
+    const [a,b]=road.segments.values()
+    const j=rules.movements.junctions.get(a.endNodeId)
+    return {shift:[a,b].map(s=>laneLayout(s.profile).medianCenter),
+      exits:[...j.incoming.values()].map(row=>row.directions.join()).sort()}
+  })
+  const expected={shift:[-3.5,3.5],exits:Array(4).fill(['LEFT','STRAIGHT','STRAIGHT','RIGHT']).flat().sort()}
+  assert.deepEqual(await check(),expected)
+  await page.evaluate(()=>{viewCamera.position.set(0,103,34);viewCamera.lookAt(0,0,0)})
+  await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u42-cross.png'})
+  await key('Control+z'); await segments(3)
+  await key('Control+y'); await segments(4)
+  await reopenRoads(page,4)
+  assert.deepEqual(await check(),expected)
+  await page.locator('.asset-item').filter({hasText:'3进2出'}).click()
+  await key('u')
+  await click(-58,0)
+  await page.waitForFunction(()=>road.lanes.size===23)
+  await key('Control+z')
+  await page.waitForFunction(()=>road.lanes.size===24)
+  assert.deepEqual(await check(),expected)
+  assert.deepEqual(errors,[])
+})
+
+for (const [id,name] of [['bayi','南昌八一大桥'],['century','赣州新世纪大桥']]) test('U43: '+id+' bridge interchange',async t=>{
+  const {page,errors}=await drawingFixture(t)
+  await page.keyboard.press('v')
+  await page.getByTitle('项目资源').click()
+  await page.getByLabel('样例分类').selectOption('BRIDGE_INTERCHANGE')
+  assert.equal(await page.locator('.asset-card').count(),2)
+  if (id==='bayi') await page.locator('.left-panel').screenshot({path:'e2e/.cache/u43-menu.png'})
+  page.once('dialog',d=>d.accept())
+  await page.locator('.asset-load-btn').filter({hasText:name}).click()
+  await page.waitForFunction(()=>road.segments.size || editor.errorMessage)
+  assert.equal(await page.evaluate(()=>editor.errorMessage),null)
+  const check=()=>page.evaluate(async()=>{
+    const {buildRoutes}=await import('/src/services/simulationRoutes.ts')
+    const {validateRules,createValidationContext}=await import('/src/services/ruleValidation.ts')
+    const {junctionLayout,checkRampFit,clippedSections}=await import('/src/services/junctionGeometry.ts')
+    const {topology,rules:input}=rules.simulationInput(sim.odMatrix,sim.vehicleMix)
+    const graph=buildRoutes(topology,input), trips=[], defects=[]
+    const cuts=new Map()
+    for(const n of road.nodes.values())if(n.connectedSegmentIds.length>1){
+      const cut=junctionLayout(n,road.segments)
+      cuts.set(n.id,cut)
+      if(!cut)defects.push(n.id+' missing cut')
+      try { checkRampFit(n,road.segments,cut,road.nodes) } catch(e) { defects.push(n.id+' '+e.message) }
+    }
+    const paths=topology.segments.map(s=>[s.id,clippedSections(s,cuts)])
+    for(const [i,[a,pa]] of paths.entries())for(const [b,pb] of paths.slice(i+1)){
+      const A=road.getSegment(a),B=road.getSegment(b)
+      const spacing=(A.profile.totalWidth+B.profile.totalWidth)/2
+      const shared=[A.startNodeId,A.endNodeId].some(n=>n===B.startNodeId || n===B.endNodeId)
+      function overlap(left,right) {
+        return left.some(p=>right.slice(1).some((q,k)=>{
+          const u=right[k],dx=q.x-u.x,dy=q.y-u.y
+          const t=Math.max(0,Math.min(1,((p.x-u.x)*dx+(p.y-u.y)*dy)/(dx*dx+dy*dy)))
+          return Math.hypot(p.x-u.x-t*dx,p.y-u.y-t*dy)<spacing-.01 && Math.abs(p.z-u.z-t*(q.z-u.z))<4.5
+        }))
+      }
+      if(!shared && (overlap(pa,pb)||overlap(pb,pa)))defects.push(['edge',a,b])
+      for(let j=1;j<pa.length;j++)for(let k=1;k<pb.length;k++){
+        const u=pa[j-1],v=pa[j],p=pb[k-1],q=pb[k]
+        const dx=v.x-u.x,dy=v.y-u.y,ex=q.x-p.x,ey=q.y-p.y,det=dx*ey-dy*ex
+        if(Math.abs(det)<1e-8)continue
+        const t=((p.x-u.x)*ey-(p.y-u.y)*ex)/det,r=((p.x-u.x)*dy-(p.y-u.y)*dx)/det
+        if(t<0||t>1||r<0||r>1)continue
+        const gap=Math.abs(u.z+(v.z-u.z)*t-p.z-(q.z-p.z)*r)
+        if(gap<5)defects.push([a,b,gap.toFixed(1)])
+      }
+    }
+    for(const a of graph.defaultStarts.keys()) for(const b of graph.defaultStarts.keys()){
+      if(a!==b && Array.isArray(graph.plan(a,b,'CAR',()=>true,()=>0)))trips.push(a+'>'+b)
+    }
+    if(road.segments.has('bayi'))for(const [a,b] of [['bike-west-out','bike-south'],['bike-north','bike-west-in']]){
+      if(!Array.isArray(graph.plan(a,b,'BIKE',()=>true,()=>0))||graph.plan(a,b,'CAR',()=>true,()=>0)!=='RESTRICTED')
+        defects.push('bike access '+a)
+    }
+    return {size:road.segments.size,trips:trips.sort(),defects,issues:validateRules(createValidationContext()).issues.map(i=>i.message)}
+  })
+  const result=await check()
+  console.log('U43',id,JSON.stringify(result))
+  await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u43-'+id+'.png'})
+  await page.keyboard.press('l')
+  await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u43-'+id+'-links.png'})
+  await page.keyboard.press('v')
+  await page.getByText('街区背景',{exact:true}).click()
+  await page.evaluate(n=>{
+    if(n==='bayi'){viewCamera.position.set(5,460,175);viewCamera.lookAt(-25,0,68)}
+    else{viewCamera.position.set(0,573,360);viewCamera.lookAt(0,0,0)}
+  },id)
+  await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u43-'+id+'-detail.png'})
+  assert.deepEqual(result.defects,[])
+  assert.deepEqual(result.issues,[])
+  assert.equal(result.trips.length,id==='century'?12:10)
+  await reopenRoads(page,result.size)
+  assert.deepEqual(await check(),result)
+  const run=await page.evaluate(async()=>{
+    const {getSimulationWorker}=await import('/src/workers/index.ts')
+    const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE}=await import('/src/types/simulation.ts')
+    const worker=getSimulationWorker()
+    const {topology,rules:input}=JSON.parse(JSON.stringify(rules.simulationInput(sim.odMatrix,sim.vehicleMix)))
+    const {pairs,vehicleMix}=input.odConfig
+    const buffer=new ArrayBuffer(MAX_VEHICLES*VEHICLE_BUFFER_STRIDE*4)
+    await worker.init(topology,input,{pairs},DEFAULT_IDM,DEFAULT_MOBIL,vehicleMix,buffer,1972)
+    await worker.start()
+    const seen=new Set()
+    let frame
+    for(let i=0;i<1900;i++){
+      frame=await worker.tick(.1)
+      for(const f of frame.flights)for(const p of f.samples)seen.add(p.segmentId)
+    }
+    await worker.reset()
+    return {demand:pairs.length,arrived:frame.stats.completedVehicles,live:frame.vehicleCount,
+      total:frame.stats.totalVehicles,unserved:frame.stats.unserved,used:[...seen].sort()}
+  })
+  console.log('U43 run',id,JSON.stringify(run))
+  assert.equal(run.demand,result.trips.length)
+  assert.ok(run.arrived>0 && run.total===run.arrived+run.live)
+  assert.equal(run.used.length,result.size-(id==='bayi'?4:0))
+  assert.equal(run.unserved.NO_ROUTE??0,0)
+  assert.deepEqual(errors,[])
+})
+
 test('U41: unconfigured straight road, live rule change and blank demand',async t=>{
   const {page,click,key,segments,errors}=await drawingFixture(t)
   await click(-60,0)

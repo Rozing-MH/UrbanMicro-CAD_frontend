@@ -6,6 +6,7 @@ import type { MainLaneCount } from '@/utils/roadProfiles'
 import type { ODMatrix } from '@/types/simulation'
 import { createViaductScene, readTemplateScene } from '@/domain/scene-serializer/template-scene'
 import { viaductAsset } from '@/domain/scene-serializer/viaduct'
+import { bridgeAssets, createBridgeScene } from '@/domain/scene-serializer/bridgeInterchanges'
 import { buildSegmentGeometry } from '@/utils/roadGeometry'
 import { useCrossSectionEditorStore } from './crossSectionEditorStore'
 import { projectApi } from '@/api/projectApi'
@@ -329,6 +330,8 @@ export const useProjectStore = defineStore('project', () => {
     let result: SceneRebuildResult
     if (templateId===viaductAsset.id) {
       result = createViaductScene(serializer,count)
+    } else if (bridgeAssets.some(a=>a.id===templateId)) {
+      result = createBridgeScene(templateId,serializer)
     } else {
       const template = await templateApi.getTemplate(templateId)
       if (gen !== restoreGeneration) return false

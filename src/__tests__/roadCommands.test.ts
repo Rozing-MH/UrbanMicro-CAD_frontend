@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { HistoryStack } from '@/commands/HistoryStack'
 import { JoinRampCommand } from '@/commands/JoinRampCommand'
-import { rampProfile } from '@/utils/roadProfiles'
+import { approachPlan, laneLayout, mainRoadProfile, rampProfile, sectionWidth } from '@/utils/roadProfiles'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { roadSections } from '@/services/roadElevation'
 import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
@@ -129,6 +129,43 @@ function seedNetwork(profile?: CrossSectionProfile) {
 describe('road commands', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+  })
+
+  it.each(BUILT_IN_PROFILES.filter(p=>approachPlan(p)))('U42 $id 偏心方向、进口分道和禁转',profile=>{
+    const plan=approachPlan(profile)!
+    const {road,rules}=seedNetwork(profile)
+    const hub=plan.atStart?'n1':'n2'
+    const x=plan.atStart?0:100, sign=plan.atStart?-1:1
+    const approachCount=plan.turns.length, out=profile.lanes.length-approachCount
+    expect(profile.totalWidth).toBe(sectionWidth(profile))
+    expect(laneLayout(profile).medianCenter).toBe(-sign*(approachCount-out)*1.75)
+    for(const [id,dx,dy] of [['left',0,-100],['ahead',100,0],['right',0,100]] as const){
+      road.addNode(makeNode(id,x+dx*sign,dy*sign))
+      const link=makeSegment(id,hub,id,mainRoadProfile(6))
+      link.centerLine=[{x,y:0},{x:x+dx*sign,y:dy*sign}]
+      road.addSegment(link)
+    }
+    function incoming() {
+      return [...rules.movements.junctions.get(hub)!.incoming.values()].filter(r=>r.lane.segmentId==='s1')
+        .sort((a,b)=>sign*(b.lane.index-a.lane.index))
+    }
+    expect(incoming().map(r=>r.directions)).toEqual(plan.turns)
+    expect(rules.laneConnectors.size).toBe(0)
+    rules.addTurnRestriction({nodeId:hub,fromSegmentId:'s1',toSegmentId:'left',restriction:'NO_LEFT'})
+    expect(incoming().every(r=>!r.directions.includes('LEFT'))).toBe(true)
+    expect(incoming().at(-1)!.directions).toContain('RIGHT')
+  })
+
+  it('U42 upstream lanes feed the new left and right turn pockets',()=>{
+    const {road,rules}=seedNetwork(mainRoadProfile(4))
+    const profile=BUILT_IN_PROFILES.find(p=>p.id==='approach-4-2-end')!
+    road.addNode(makeNode('n3',200))
+    const link=makeSegment('widen','n2','n3',profile)
+    link.centerLine=[{x:100,y:0},{x:200,y:0}]
+    road.addSegment(link)
+    const rows=rules.movements.junctions.get('n2')!.incoming
+    expect(rows.get('s1:lane:1')!.exits).toEqual(['widen:lane:3','widen:lane:2'])
+    expect(rows.get('s1:lane:0')!.exits).toEqual(['widen:lane:1','widen:lane:0'])
   })
 
   it('T02 derives dedicated access and boundary markings without persisting defaults', () => {

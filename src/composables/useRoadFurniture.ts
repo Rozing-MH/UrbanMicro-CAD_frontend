@@ -86,7 +86,7 @@ export function useRoadFurniture() {
     const shift = medianShift(layout,roads)
     if (shift) {
       const [a,b] = layout.arms
-      const band = sectionBands(roads.get(a.id)!).find(s=>s.name==='median:GRASS')!
+      const band = sectionBands(roads.get(a.id)!).find(s=>s.name.startsWith('median:'))!
       const {nx,ny,length} = shift
       const rows = Array.from({length:33},(_,i)=>{
         const t = i/32, offset = shift.start+shift.at(t)

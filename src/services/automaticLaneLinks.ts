@@ -1,14 +1,14 @@
-import type { Lane, RoadNode, RoadSegment } from '@/types/road-network'
+import type { Lane, RoadNode, RoadSegment, TurnDirection } from '@/types/road-network'
 import type { LaneConnector } from '@/types/traffic-rule'
-import { isRampProfile, laneAnchors, laneLayout } from '@/utils/roadProfiles'
+import { approachPlan, isRampProfile, laneAnchors, laneLayout } from '@/utils/roadProfiles'
 import { junctionLayout } from './junctionGeometry'
 import type { Junction } from './laneMovements'
 
 /** 只在方向明确的接缝和分合流口派生连接，保留手调的进口车道到目标路段的映射。 */
 export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegment>, junction: Junction,
-  outward: (s: RoadSegment, nodeId: string)=>number) {
+  turn: (id:string,a:RoadSegment,b:RoadSegment)=>TurnDirection, signal:boolean) {
   const links: LaneConnector[] = []
-  if (node.controlMode==='TRAFFIC_LIGHT' || node.controlMode==='ROUNDABOUT') return links
+  if (node.controlMode==='ROUNDABOUT') return links
   const arms: RoadSegment[] = []
   for (const id of node.connectedSegmentIds) {
     const s = segments.get(id)
@@ -18,7 +18,6 @@ export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegm
     arms.push(s)
   }
   const ramps = arms.filter(s=>isRampProfile(s.profile))
-  if (arms.length!==2 && !ramps.length) return links
   const main = arms.filter(s=>!isRampProfile(s.profile))
   const anchors = new Map<string,ReturnType<typeof laneAnchors>>()
   function anchor(s: RoadSegment, lane: Lane) {
@@ -34,9 +33,41 @@ export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegm
     return lanes.filter(l=>l.segmentId===s.id && l.direction!=='BOTH' && centers[l.index]!==undefined)
       .sort((a,b)=>travel*(centers[a.index]-centers[b.index]))
   }
+  function connect(a: RoadSegment,b: RoadSegment,source:Lane,target:Lane) {
+    const row = junction.incoming.get(source.id)!
+    if (row.movements.some(m=>junction.outgoing.get(m.link.toLaneId)?.segmentId===b.id)) return
+    links.push({
+      id:'auto:'+JSON.stringify([node.id,source.id,target.id]),
+      fromLaneId:source.id, toLaneId:target.id, fromAnchor:anchor(a,source), toAnchor:anchor(b,target),
+    })
+  }
+  // 仅对选用偏心断面的进口按预设分配转向。多个同向出口时交给用户布线。
+  if (!ramps.length && arms.length>=3) {
+    for (const a of arms) {
+      const plan = approachPlan(a.profile)
+      if (!plan || plan.atStart!==(a.startNodeId===node.id)) continue
+      const from=ordered(a,true)
+      for (const direction of ['LEFT','STRAIGHT','RIGHT'] as const) {
+        const exits=arms.filter(b=>a!==b && turn(node.id,a,b)===direction && ordered(b,false).length)
+        if (exits.length!==1) continue
+        const b=exits[0], to=ordered(b,false)
+        const sources=from.filter((_,i)=>plan.turns[i]?.includes(direction))
+        sources.forEach((lane,i)=>connect(a,b,lane,to[direction==='RIGHT'?to.length-1:Math.min(i,to.length-1)]))
+      }
+    }
+    return links
+  }
+  if (signal || node.controlMode==='TRAFFIC_LIGHT') return links
   function pair(a: RoadSegment, b: RoadSegment, outside=false) {
     let from = ordered(a,true), to = ordered(b,false)
     if (!from.length || !to.length) return
+    const plan=approachPlan(b.profile)
+    if (!outside && plan && plan.atStart!==(b.startNodeId===node.id) && from.length<to.length) {
+      // 提前分道。新增左转道由内侧直行道分出，右转道由外侧分出。
+      const left=plan.turns.filter(d=>d.includes('LEFT')).length
+      to.forEach((lane,i)=>connect(a,b,from[Math.max(0,Math.min(i-left,from.length-1))],lane))
+      return
+    }
     if (outside) {
       // 只取与匝道等宽的最外侧若干道，双道匝道允许与单道主路分合流。
       const width = isRampProfile(a.profile) ? from.length : to.length
@@ -45,18 +76,13 @@ export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegm
     }
     for (let i=0; i<Math.max(from.length,to.length); i++) {
       const source = from[Math.min(i,from.length-1)], target = to[Math.min(i,to.length-1)]
-      const row = junction.incoming.get(source.id)!
-      if (row.movements.some(m=>junction.outgoing.get(m.link.toLaneId)?.segmentId===b.id)) continue
-      links.push({
-        id:'auto:'+JSON.stringify([node.id,source.id,target.id]),
-        fromLaneId:source.id, toLaneId:target.id, fromAnchor:anchor(a,source), toAnchor:anchor(b,target),
-      })
+      connect(a,b,source,target)
     }
   }
 
   if (arms.length===2) {
     const [a,b] = arms
-    if (ramps.length!==2 && Math.cos(outward(a,node.id)-outward(b,node.id)) > -Math.SQRT1_2+1e-8) return links
+    if (ramps.length!==2 && turn(node.id,a,b)!=='STRAIGHT') return links
     pair(a,b,ramps.length===1)
     pair(b,a,ramps.length===1)
   } else if (main.length===2) {

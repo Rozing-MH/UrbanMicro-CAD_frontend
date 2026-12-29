@@ -3,7 +3,7 @@ import { stopEdges } from '@/services/crosswalks'
 import type { LaneMarkingType } from '@/types/traffic-rule'
 import type { DividerRule } from '@/services/dividerRanges'
 import { buildMarkingSpecs, DASH_GAP, DASH_LENGTH, MARKING_WIDTH } from './roadMarkings'
-import { laneLayout } from './roadProfiles'
+import { approachPlan, laneLayout } from './roadProfiles'
 import type { JunctionLayout } from '@/services/junctionGeometry'
 import { cutAt, type RoadSection } from '@/services/roadElevation'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
@@ -55,6 +55,8 @@ export function guideLines(node: RoadNode, layout: JunctionLayout, segments: Map
     const {section:s, heading} = arm
     if (!layout.arms.some(other => Math.cos(heading-other.heading) < -.9)) continue
     const {profile} = segments.get(arm.id)!
+    // 偏心路口两端的分隔带错位，向节点中心延长会穿过左转道。
+    if (approachPlan(profile)) continue
     const split = profile.lanes.findIndex((l,i,lanes) => i > 0 && l.direction !== lanes[i-1].direction)
     if (split < 1) continue
     const {centers, medianWidth, order} = laneLayout(profile)
@@ -81,7 +83,7 @@ export function guideLines(node: RoadNode, layout: JunctionLayout, segments: Map
 type Arm = JunctionLayout['arms'][number]
 export type MarkingOverrides = (segmentId:string) => ReadonlyMap<number,DividerRule> | undefined
 
-// 两臂平行顺接、等宽绿化带偏移时，分道线和绿化带共用横向渐变。
+// 两臂平行顺接、等宽分隔带偏移时，分道线和分隔带共用横向渐变。
 export function medianShift(layout:JunctionLayout, roads:Map<string,RoadSegment>) {
   if (layout.arms.length!==2) return
   const [a,b] = layout.arms
@@ -92,7 +94,8 @@ export function medianShift(layout:JunctionLayout, roads:Map<string,RoadSegment>
   function center(arm:Arm) {
     const profile = roads.get(arm.id)!.profile
     const sign = arm.section.nx*nx+arm.section.ny*ny
-    if (profile.median?.type!=='GRASS' || Math.abs(sign)<.99999) return
+    const type=profile.median?.type
+    if ((type!=='GRASS' && type!=='CONCRETE') || type!==roads.get(a.id)!.profile.median?.type || Math.abs(sign)<.99999) return
     const {medianCenter,medianWidth} = laneLayout(profile)
     return {offset:medianCenter*Math.sign(sign),width:medianWidth}
   }
@@ -120,6 +123,25 @@ function boundaries(arm:Arm, entering:boolean, seg:RoadSegment, overrides:Markin
 }
 
 type Boundary=ReturnType<typeof boundaries>[number]
+
+// 同一行驶方向的两组分界线都由内向外编号，跳过专用转向道。
+function approachPairs(a:Arm,b:Arm,from:Boundary[],to:Boundary[],roads:Map<string,RoadSegment>) {
+  const pairs=new Map<Boundary,Boundary>()
+  function dividers(arm:Arm,lines:Boundary[],forward:boolean,incoming:boolean) {
+    const {profile}=roads.get(arm.id)!
+    const plan=approachPlan(profile)
+    const sorted=lines.filter(l=>l.kind==='WHITE_DASHED' && l.laneIndex!==undefined &&
+      (profile.lanes[l.laneIndex].direction==='FORWARD')===(arm.start!==incoming))
+      .sort((p,q)=>forward?p.offset-q.offset:q.offset-p.offset)
+    if (!incoming || !plan || arm.start!==plan.atStart) return sorted
+    return sorted.filter((_,i)=>plan.turns[i]?.includes('STRAIGHT') && plan.turns[i+1]?.includes('STRAIGHT'))
+  }
+  for (const forward of [true,false]) {
+    const start=dividers(a,from,forward,forward),end=dividers(b,to,forward,!forward)
+    start.forEach((line,i)=>{ if (end[i]) pairs.set(line,end[i]) })
+  }
+  return pairs
+}
 
 // 变宽段以分向线为基准，从内向外配对。单侧增减的车道在窄端外缘渐入或收束。
 function taperPairs(from:Boundary[],to:Boundary[]) {
@@ -188,7 +210,8 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
     const length=drawn?.spine?.at(-1)?.arc ?? Math.hypot(p.x-q.x,p.y-q.y)
     if (length<.3) continue
     const sa=a.start ? -1 : 1, sb=b.start ? 1 : -1
-    const pairs=drawn && taperPairs(from,to)
+    const offsetCrossing=crossing && [a,b].some(arm=>approachPlan(roads.get(arm.id)!.profile))
+    const pairs=offsetCrossing ? approachPairs(a,b,from,to,roads) : drawn && taperPairs(from,to)
     for (const line of pairs?.keys() ?? from) {
       // 渐变区已有黄线、外缘与分岔线，横向路口保留原有中心导向线。
       if ((fork || crossing) && line.kind!=='WHITE_DASHED') continue

@@ -132,8 +132,7 @@ export function buildLaneMovements(road: Network, links: Map<string, LaneConnect
   // 编辑端与规则检查各派生一次。Worker 消费已经过滤好的结果，不重新补回被排除的连接。
   const inferred = new Map<string,LaneConnector[]>()
   if (options?.autoConnect) for (const [id,junction] of junctions) {
-    if (options.trafficLights.has(id)) continue
-    const defaults = automaticLaneLinks(road.nodes.get(id)!,road.segments,junction,outward)
+    const defaults = automaticLaneLinks(road.nodes.get(id)!,road.segments,junction,turnAt,options.trafficLights.has(id))
     for (const link of defaults) add(link,true)
     const effective = defaults.filter(link=>allowed.has(link.id))
     if (effective.length) inferred.set(id,effective)
