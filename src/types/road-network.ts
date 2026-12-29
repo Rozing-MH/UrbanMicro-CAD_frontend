@@ -120,7 +120,9 @@ export interface CrossSectionProfile {
 export interface JunctionLine {
   start: Point2D
   end: Point2D
+  /** 手调曲线使用一个控制点，自动转向线用两个控制点分别顺接两端。 */
   control?: Point2D
+  control2?: Point2D
   type: 'SOLID_WHITE' | 'DASHED_WHITE'
 }
 

@@ -22,7 +22,7 @@
       <template v-if="brushMode==='junction'">
         <button v-for="(label,tool) in junctionTools" :key="tool" type="button"
           :aria-pressed="junctionTool===tool" @click="junctionTool=tool">{{ label }}</button>
-        <template v-if="junctionTool==='curve' || junctionTool==='straight'">
+        <template v-if="junctionTool!=='erase' && junctionTool!=='toggle'">
           <span class="brush-separator"></span>
           <button type="button" :aria-pressed="lineType==='DASHED_WHITE'" @click="lineType='DASHED_WHITE'">白虚线</button>
           <button type="button" :aria-pressed="lineType==='SOLID_WHITE'" @click="lineType='SOLID_WHITE'">白实线</button>
@@ -166,7 +166,7 @@ import { useGroundGrid } from '@/composables/useGroundGrid'
 import { useDecalRenderer } from '@/composables/useDecalRenderer'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { SetJunctionMarkingsCommand } from '@/commands/SetJunctionMarkingsCommand'
-import { junctionLineGeometry, nearestJunctionLine } from '@/utils/junctionLines'
+import { autoTurn, junctionLineGeometry, nearestJunctionLine, nearestTurnAnchor, turnTargets, type TurnAnchor } from '@/utils/junctionLines'
 import type { JunctionLine } from '@/types/road-network'
 import { useEditorStateStore, type ToolMode } from '@/stores/editorStateStore'
 import { useSimulationStore } from '@/stores/simulationStore'
@@ -393,9 +393,12 @@ const hint = computed(() => {
       if (brushMode.value==='junction') {
         if (junctionTool.value==='toggle') return '点击路口隐藏或恢复自动直行辅助线 · 保留手绘线'
         if (junctionTool.value==='erase') return '点击高亮的手绘标线擦除 · Ctrl+Z 撤销'
+        if (junctionTool.value==='curve') return lineDraft.value
+          ? '点击同一路口另一条路的分界线 · 自动成弯 · Esc 取消'
+          : '点击路口附近的车道分界线吸附起点 · 无分界线可选手调曲线'
         if (lineDraft.value?.end) return '3 / 3 · 移动控制点调整转向弧度 · 点击完成 · Esc 取消'
         if (lineDraft.value) return '在同一路口点击终点 · Esc 取消'
-        return '点击路口铺面设置起点 · 转向曲线依次点起点、终点、控制点'
+        return junctionTool.value==='manual' ? '在路口依次点起点、终点、控制点' : '点击路口铺面设置起点'
       }
       if (wholeDivider.value) return '点击分界线覆盖整段 · 白虚线在信控进口自动转实 · Esc 退出'
       if (!dividerStart.value) return '点击同向分界线选起点 · 贴停止线画实线可调整进口长度 · Esc 退出'
@@ -2165,10 +2168,10 @@ const markingBrushes = [
 const markingBrush = ref<typeof markingBrushes[number]['type']>('SOLID_WHITE')
 const brushMode = ref<'range'|'whole'|'junction'>('range')
 const wholeDivider = computed(()=>brushMode.value==='whole')
-const junctionTools = {curve:'转向曲线',straight:'直线',erase:'擦除',toggle:'直行线开关'} as const
+const junctionTools = {curve:'转向曲线',manual:'手调曲线',straight:'直线',erase:'擦除',toggle:'直行线开关'} as const
 const junctionTool = ref<keyof typeof junctionTools>('curve')
 const lineType = ref<JunctionLine['type']>('DASHED_WHITE')
-const lineDraft = shallowRef<{ nodeId: string; start: Point2D; end?: Point2D } | null>(null)
+const lineDraft = shallowRef<{ nodeId: string; start: Point2D; end?: Point2D; anchor?: TurnAnchor } | null>(null)
 type DividerHit = NonNullable<ReturnType<typeof pickDivider>>
 const dividerStart = shallowRef<DividerHit | null>(null)
 const dividerLength = ref(0)
@@ -2188,12 +2191,33 @@ function pickJunction(event: MouseEvent) {
   const [hit] = raycaster.intersectObjects([
     ...roadRenderer.intersectionMeshes.values(), ...roadRenderer.segmentMeshes.values(),
   ],false)
-  const node = hit && roadStore.getNode(hit.object.userData.nodeId)
-  const layout = node && roadRenderer.layouts.get(node.id)
-  if (!node || !layout || (lineDraft.value && lineDraft.value.nodeId !== node.id)) return null
-  const point = { x:hit.point.x-node.position.x, y:hit.point.z-node.position.y }
-  const erase = junctionTool.value==='erase' ? nearestJunctionLine(node.junctionLines ?? [],point) : -1
-  return {node,layout,point,erase,surface:roadRenderer.intersectionMeshes.get(node.id)!.geometry}
+  if (!hit) return null
+  const auto = junctionTool.value==='curve'
+  const {segmentId,nodeId} = hit.object.userData
+  const segment = auto && segmentId ? roadStore.getSegment(segmentId) : undefined
+  const ids = segment ? [segment.startNodeId,segment.endNodeId] : [nodeId]
+  const candidates = ids.flatMap(id=>{
+    const node = roadStore.getNode(id)
+    const layout = roadRenderer.layouts.get(id)
+    const surface = roadRenderer.intersectionMeshes.get(id)?.geometry
+    if (!node || !layout || !surface) return []
+    const point = {x:hit.point.x-node.position.x,y:hit.point.z-node.position.y}
+    const erase = junctionTool.value==='erase' ? nearestJunctionLine(node.junctionLines ?? [],point) : -1
+    const targets = auto ? layout.arms.flatMap(arm=>{
+      const seg = roadStore.getSegment(arm.id)
+      const sections = seg && roadRenderer.getSections(seg)
+      if (!seg || !sections) return []
+      return turnTargets(node.position,arm,seg,sections,roadRenderer.signalEnds(seg),
+        roadRenderer.startCut(seg),markingOverrides.value.get(seg.id))
+    }) : []
+    const snap = nearestTurnAnchor(point,targets,segmentId)
+    if (segment && !snap) return []
+    return [{node,layout,point,erase,surface,targets,snap,range:snap ? distance(point,snap.point) : Infinity}]
+  })
+  // 短路段两头都可能在拾取范围内，优先最近的切口。
+  const closest = candidates.sort((a,b)=>a.range-b.range)[0]
+  if (!closest || (lineDraft.value && lineDraft.value.nodeId!==closest.node.id)) return null
+  return closest
 }
 
 type JunctionHit = NonNullable<ReturnType<typeof pickJunction>>
@@ -2202,6 +2226,7 @@ function draftLine(hit: JunctionHit): JunctionLine | undefined {
   const draft = lineDraft.value
   if (junctionTool.value==='erase') return hit.node.junctionLines?.[hit.erase]
   if (!draft) return
+  if (draft.anchor) return hit.snap && autoTurn(draft.anchor,hit.snap,lineType.value)
   return {start:draft.start,end:draft.end ?? hit.point,type:lineType.value,
     ...(draft.end ? {control:hit.point} : {})}
 }
@@ -2219,10 +2244,14 @@ function previewJunctionLine(hit: JunctionHit | null) {
   }
   if (junctionTool.value!=='erase') {
     const height = junctionHeight(surface)
-    for (const p of [lineDraft.value?.start,lineDraft.value?.end,hit.point]) {
+    const draft = lineDraft.value
+    const auto = junctionTool.value==='curve'
+    const points = auto ? hit.targets.map(t=>t.anchor.point) : [draft?.start,draft?.end,hit.point]
+    for (const p of points) {
       if (!p) continue
       const x = p.x+node.position.x, y = p.y+node.position.y
       const marker = new THREE.Mesh(dividerMarker,dividerHighlight)
+      if (auto) marker.scale.setScalar(p===hit.snap?.point || (draft && distance(p,draft.start)<.01) ? 1.35 : .65)
       marker.position.set(x,(height(x,y) ?? node.elevation)+.1,y)
       group.add(marker)
     }
@@ -2234,8 +2263,9 @@ function previewJunctionLine(hit: JunctionHit | null) {
 async function paintJunction(event: MouseEvent, session: HistorySessionId) {
   const hit = pickJunction(event)
   const warn = (message: string) => editorStore.showNotification({type:'warning',message,durationMs:2200})
+  if (junctionTool.value==='curve' && !hit?.snap) return warn('请点击同一路口的蓝色分界线端点，或使用手调曲线')
   if (!hit) return warn('请在同一路口的铺面内点选')
-  const {node,layout,point,erase} = hit
+  const {node,layout,point,erase,snap} = hit
   let command: SetJunctionMarkingsCommand
   if (junctionTool.value==='toggle') {
     if (layout.arms.length<3 || layout.drawnRamp || layout.transition) return warn('请选择普通交叉路口')
@@ -2246,15 +2276,16 @@ async function paintJunction(event: MouseEvent, session: HistorySessionId) {
   } else {
     const draft = lineDraft.value
     if (!draft) {
-      lineDraft.value = {nodeId:node.id,start:point}
+      lineDraft.value = {nodeId:node.id,start:snap?.point ?? point,anchor:snap}
       return previewJunctionLine(hit)
     }
-    if (!draft.end && distance(draft.start,point)<.5) return warn('标线起终点至少相距 0.5 m')
-    if (!draft.end && junctionTool.value==='curve') {
+    if (!draft.end && distance(draft.start,snap?.point ?? point)<.5) return warn('标线起终点至少相距 0.5 m')
+    if (!draft.end && junctionTool.value==='manual') {
       lineDraft.value = {...draft,end:point}
       return previewJunctionLine(hit)
     }
-    const line = draftLine(hit)!
+    const line = draftLine(hit)
+    if (!line) return warn('请在另一条路的分界线上选择终点')
     const geometry = junctionLineGeometry(node.position,[line],hit.surface)
     if (!geometry) return warn('标线超出路口铺面，请调整落点')
     geometry.dispose()
