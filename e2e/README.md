@@ -2,6 +2,10 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U47 分流圆头后的间隙
+
+执行 `node --test --test-name-pattern "U30: draw a two|U34:|U31:" e2e/editor.test.mjs`。关闭连续绘制，画从 (-85, 0) 到 (85, 0) 的双向六车道干道，再从中点向 (75, 29) 画双车道匝道。对照[旧图](../docs/第二轮开发/U45/merge.png)与[新图](../docs/第二轮开发/U47/merge.png)，灰色人行道保持原宽，圆头后只留窄缝。自动化在保存前和模拟重开后检查匝道内缘与主路外缘的最小距离为 0.3 m，误差小于 2 mm。另检查[两端接主路的短弯](../docs/第二轮开发/U47/two-mouths.png)及撤销重做。
+
 ## U45–U46 道路加点与匝道圆角
 
 在 Frontend 执行 `node --test --test-name-pattern "U45:|U46:|U30: draw a two|U33:" e2e/editor.test.mjs`。

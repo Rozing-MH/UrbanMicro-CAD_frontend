@@ -4692,7 +4692,7 @@ test('U30: draw a two-lane ramp on a through road, keep the median and lane line
         .geometry.attributes.position
       return Math.min(...Array.from({length:p.count},(_,i)=>p.getZ(i)))-13.5
     })
-    assert.ok(gap>1,'ramp inner edge must stay outside the sidewalk, gap='+gap)
+    assert.ok(Math.abs(gap-.3)<.002,'U47: keep a narrow gap outside the sidewalk, gap='+gap)
     const children=await page.evaluate(id=>world.children.find(o=>o.userData.isIntersection &&
       o.userData.nodeId===id).children.map(o=>o.name),node.id)
     for (const name of ['corner-edge','median:CONCRETE','lane-divider','lane-divider-yellow']) {

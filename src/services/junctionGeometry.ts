@@ -51,19 +51,22 @@ export function junctionLayout(node: RoadNode, segments: Map<string, RoadSegment
   // 单支匝道沿主路端头继续向前时直接顺接，不能绕回主路一侧再分流。
   const extension = paths.length === 2 && Math.cos(paths[0].heading-paths[1].heading) < -.65
   const drawn = drawnRampLayout(node,segments,paths)
-  if (drawn && (!extension || matchesLayout(node,drawn))) {
+  if (drawn) {
     if (node.polygonVertices.length===drawn.vertices.length && !matchesLayout(node,drawn)) {
-      const ordinary=ordinaryLayout(node,paths.slice())
-      const previous=drawnRampLayout(node,segments,paths,'previous')
-      const old=previous && matchesLayout(node,previous) ? previous :
-        ordinary && matchesLayout(node,ordinary) ? ordinary : drawnRampLayout(node,segments,paths,'fixed')
-      if (old && matchesLayout(node,old)) {
+      const ordinary=!extension && ordinaryLayout(node,paths.slice())
+      let old=ordinary && matchesLayout(node,ordinary) ? ordinary : undefined
+      for (const version of ['u46','previous','fixed'] as const) {
+        if (old) break
+        const candidate=drawnRampLayout(node,segments,paths,version)
+        if (candidate && matchesLayout(node,candidate)) old=candidate
+      }
+      if (old) {
         const adapted=carryCorners(node,node,old,drawn,old.arms.map(a=>a.id))
         if (junctionSurface(adapted,drawn)) drawn.adaptedNode=adapted
         else return old
       }
     }
-    return drawn
+    if (!extension || drawn.adaptedNode || matchesLayout(node,drawn)) return drawn
   }
   const layout = ordinaryLayout(node,paths)
   for (const arm of layout?.arms ?? []) arm.ramp = isRampProfile(segments.get(arm.id)?.profile)

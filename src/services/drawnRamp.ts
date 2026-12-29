@@ -14,6 +14,7 @@ interface Neighbor {
   rows: RoadSection[]
   spacing: number
   halfWidth: number
+  gap: number
 }
 interface Mouth {
   arm: Arm
@@ -74,7 +75,7 @@ function along(origin:Point2D,p:Point2D,heading:number) {
 }
 
 // 每端按离开节点的方向独立放置切口。端内从右到左排列，恰好组成逆时针外轮廓。
-function rampEnd(origin:Point2D,host:JunctionPath,probes:Probe[],reach:number,
+function rampEnd(origin:Point2D,host:JunctionPath,probes:Probe[],reach:number,gap:number,
   connections:DrawnRamp['connections']) {
   const trunk=arm(host,reach)
   const head=oriented(trunk,true,0)
@@ -97,7 +98,7 @@ function rampEnd(origin:Point2D,host:JunctionPath,probes:Probe[],reach:number,
   let peak=0
   for (const {p,lateral} of ordered) {
     if (Math.abs(lateral)<.1) return
-    const offset=lateral<0 ? low-p.width-1.8 : high+p.width+1.8
+    const offset=lateral<0 ? low-p.width-gap : high+p.width+gap
     if (lateral<0) low=offset-p.width
     else high=offset+p.width
     const branch = arm(p,Math.min(p.length*.4,Math.hypot(reach,offset)))
@@ -106,7 +107,7 @@ function rampEnd(origin:Point2D,host:JunctionPath,probes:Probe[],reach:number,
     branch.heading = Math.atan2(-head.nx,head.ny)
     const side=Math.sign(offset)
     const adjacent=inner.get(side) ?? {rows:trunkRows,width:trunk.width}
-    const neighbor={rows:adjacent.rows,spacing:p.width+adjacent.width,halfWidth:p.width}
+    const neighbor={rows:adjacent.rows,spacing:p.width+adjacent.width,halfWidth:p.width,gap}
     // 下一条匝道以已经接顺的内侧道路为界，避免两条独立渐变在切口外再次相交。
     const a=p.start?branch.section:p.sections[0], b=p.start?p.sections.at(-1)!:branch.section
     const rows=alignRamp(p.sections,a,b,p.start?trunk.section:undefined,p.start?undefined:trunk.section,neighbor)
@@ -124,8 +125,10 @@ type RampEnd=NonNullable<ReturnType<typeof rampEnd>>
 
 /** 单臂端头或贯通主路。按前探点在两条主路切向的投影分组，反向绘制不改变去向。 */
 export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, paths:JunctionPath[],
-  version:'current'|'previous'|'fixed'='current'): JunctionLayout | undefined {
+  version:'current'|'u46'|'previous'|'fixed'='current'): JunctionLayout | undefined {
   const fixed=version==='fixed'
+  // 从实际铺面外缘起算，主路人行道和路肩已包含在半幅宽度中。
+  const gap=version==='current' ? .3 : 1.8
   const ramps=paths.filter(p=>isRampProfile(roads.get(p.id)!.profile))
   const main=paths.filter(p=>!ramps.includes(p))
   if (!ramps.length || !main.length || main.length>2) return
@@ -147,7 +150,7 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
   const both=groups.length===2 && groups[1].probes.length>0
   const width=Math.max(...main.map(p=>p.width))
   // 贯通直路只向没有分口的一侧延长渐变，不挤占匝道回弯空间。
-  const extend=version==='current' && main.length===2 && !both &&
+  const extend=(version==='current' || version==='u46') && main.length===2 && !both &&
     main.every(p=>p.sections.length===2) && Math.cos(main[0].heading-main[1].heading)<-.9999
   const connections:DrawnRamp['connections']=new Map()
   function build({host,probes}:typeof groups[number]) {
@@ -163,11 +166,11 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
         }))
       : Math.min(host.length*.45,width*(extend || ramps.some(short) ? 3 : 1.8))
     if (reach<.35) return
-    const end=rampEnd(origin,host,probes,reach,connections)
+    const end=rampEnd(origin,host,probes,reach,gap,connections)
     if (!end || fixed || reach<=.35 || end.peak<=.65) return end
     // 在原切口放不下整幅道路时，把切口退向节点，给短弯留出纵向空间。
     const alternate:DrawnRamp['connections']=new Map()
-    const earlier=rampEnd(origin,host,probes,.35,alternate)
+    const earlier=rampEnd(origin,host,probes,.35,gap,alternate)
     if (earlier && earlier.peak<end.peak) {
       for (const [id,link] of alternate) connections.set(id,link)
       return earlier
@@ -331,10 +334,13 @@ function separate(curve:RoadSection[],neighbor:Neighbor) {
   // 允许短弯在接近既有端点时渐收余量，不能把倒数第二排推出去再折回端点。
   const gap=(p:RoadSection)=>Math.max(.1,Math.min(.8,distance(p,projectOnPolyline(p,neighbor.rows)!)-neighbor.spacing))
   const startGap=gap(curve[0]),endGap=gap(curve[n])
+  // 窄分口从共同切向逐渐放开，避免第一排就被推离相邻路缘。
+  const marginAt=(d:number,initial:number)=>neighbor.gap<.8 && initial<=neighbor.gap+1e-5
+    ? initial+(.8-initial)*ease(Math.min(1,d/30)) : initial+.05*d
   const offsets=curve.map(p=>{
     const q=projectOnPolyline(p,neighbor.rows)!
     const d=distance(p,q)||1e-6
-    const margin=Math.min(.8,startGap+.05*distance(p,curve[0]),endGap+.05*distance(p,curve[n]))
+    const margin=Math.min(.8,marginAt(distance(p,curve[0]),startGap),marginAt(distance(p,curve[n]),endGap))
     return {x:(p.x-q.x)/d,y:(p.y-q.y)/d,min:Math.max(0,neighbor.spacing+margin-d)}
   })
   if (!offsets.some(p=>p.min>0)) return
@@ -390,7 +396,12 @@ export function alignRamp(rows:RoadSection[], from:RoadSection, to:RoadSection, 
     }
     const target = start ? b : a
     const outward = (start ? 1 : -1)*(target.ny*nx-target.nx*ny)
-    if (outward>1e-5) limit=Math.max(0,clearance(target)+.6)/outward
+    if (outward>1e-5) {
+      const lateral=clearance(target)
+      // 保留一部分横向位移给前半弯，避免先向主路内侧探入再被间距约束推回。
+      const narrow=neighbor && neighbor.gap<.8 && lateral>0
+      limit=Math.max(0,narrow ? .8*lateral : lateral+.6)/outward
+    }
   }
   const handle = distance(a,b)*.36
   const ha = start ? handle : Math.min(handle,limit)
@@ -413,7 +424,8 @@ export function alignRamp(rows:RoadSection[], from:RoadSection, to:RoadSection, 
     if (!(start && end)) separate(curve,neighbor)
     const peak=bendRatio(curve,neighbor.halfWidth)
     if (peak>.65) {
-      const arcs=rampBiarc(a,b,neighbor.halfWidth,s=>distance(s,projectOnPolyline(s,neighbor.rows)!)>neighbor.spacing+.1)
+      const arcs=rampBiarc(a,b,neighbor.halfWidth,
+        s=>distance(s,projectOnPolyline(s,neighbor.rows)!)>neighbor.spacing+.1,!!start && !!end)
       if (arcs && bendRatio(arcs,neighbor.halfWidth)<peak) curve=arcs
     }
   }

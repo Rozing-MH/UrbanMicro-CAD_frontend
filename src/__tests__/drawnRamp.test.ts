@@ -30,6 +30,31 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   return {node,roads,ramp,main,lateral,add,point,origin}
 }
 
+describe('U47 收窄分口',()=>{
+  for (const reverse of [true,false]) it('旧 1.8 m 分口重开贴近路缘且保留手调，反画 '+reverse,()=>{
+    const {node,roads,ramp,main}=fixture(6,true,1,reverse)
+    const paths=[...roads.values()].map(s=>{
+      const end=s.centerLine[reverse?0:1]
+      return {id:s.id,start:!reverse,sections:roadSections(s.centerLine,s.elevation),length:s.length,
+        heading:Math.atan2(end.y-node.position.y,end.x-node.position.x),width:s.profile.totalWidth/2}
+    })
+    const old=drawnRampLayout(node,roads,paths,'u46')!
+    const gap=(layout:typeof old)=>{
+      const port=layout.drawnRamp!.connections.get(ramp.id)!
+      return distance(port.branch.section,port.host.section)-(main.profile.totalWidth+ramp.profile.totalWidth)/2
+    }
+    expect(gap(old)).toBeCloseTo(1.8)
+    node.polygonVertices=structuredClone(old.vertices)
+    node.polygonVertices[5].x+=.2
+    const saved=structuredClone(node)
+    const layout=junctionLayout(node,roads)!
+    expect(gap(layout)).toBeCloseTo(.3)
+    expect(layout.adaptedNode!.polygonVertices[5].x).toBeCloseTo(layout.vertices[5].x+.2)
+    expect(junctionSurface(node,layout)).not.toBeNull()
+    expect(node).toEqual(saved)
+  })
+})
+
 describe('U46 匝道接合',()=>{
   for (const sign of [-1,1]) it('双车道直角弯内外缘共用圆心，方向 '+sign,()=>{
     const {node,roads,main,ramp,origin,point}=fixture(6,true,sign,false)
@@ -230,6 +255,7 @@ describe('U34 短匝道、急弯与手调边界',()=>{
     expect(rows[0].z).toBe(6)
     expect(rows.at(-1)!.z).toBe(0)
     for (const [i,s] of rows.entries()) {
+      expect(s.nx*rows[0].nx+s.ny*rows[0].ny).toBeGreaterThanOrEqual(-1e-6)
       if (!i) continue
       const p=rows[i-1]
       expect(distance(p,s)).toBeGreaterThan(1.75*Math.hypot(p.nx-s.nx,p.ny-s.ny))
@@ -375,7 +401,7 @@ describe('U31 弯坡主路同侧分口',()=>{
         expect((next.z-port.z)/Math.abs(next.arc-port.arc)).toBeCloseTo(4/main.length,2)
         const gap=Math.min(...rows.map(r=>distance(r,projectOnPolyline(r,inside)!)))-
           (branch.profile.totalWidth+previous.profile.totalWidth)/2
-        expect(gap,branch.id).toBeGreaterThan(.4)
+        expect(gap,branch.id).toBeCloseTo(.3,2)
         previous=branch
       }
     })
@@ -406,7 +432,7 @@ describe('U30 手绘匝道',()=>{
       expect(head.nx).toBeCloseTo(layout.drawnRamp!.trunk.section.nx,6)
       expect(cutAt(travel,port.arc).x).toBeCloseTo(head.x,6)
       const clearance = rows.map(r=>side*lateral(r)-ramp.profile.totalWidth/2-main.profile.totalWidth/2)
-      expect(Math.min(...clearance)).toBeGreaterThan(1)
+      expect(Math.min(...clearance)).toBeCloseTo(.3,5)
       expect(rows.every((r,i)=>!i || r.arc>rows[i-1].arc)).toBe(true)
       expect(ramp.centerLine).toEqual(original)
     })
