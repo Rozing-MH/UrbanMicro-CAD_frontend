@@ -15,6 +15,7 @@
           {{ labels.get(item.id) }}口<small v-if="showHeight">{{ height(item.id) }}</small>
         </button>
       </nav>
+      <p v-if="directions.hasCycleways" class="cycle-count">自行车在线 {{ bikeCount }} 辆 · 橙色车身</p>
       <fieldset :disabled="sim.isRunning">
         <label class="total">
           从{{ labels.get(entry.id) }}口驶入 · 合计
@@ -65,6 +66,7 @@ const directions = computed(()=>{
 })
 const entries = computed(()=>directions.value.entries)
 const labels = computed(()=>directions.value.labels)
+const bikeCount = computed(()=>[...sim.flights.values()].filter(f=>f.type==='BIKE').length)
 const entry = computed(()=>entries.value.find(e=>e.id===selected.value) ?? entries.value[0])
 const hasOther = computed(()=>editor.flowMarkers.some(item=>item.role==='other'))
 const showHeight = computed(()=>new Set([...labels.value.keys()].map(id=>road.getNode(id)?.elevation)).size > 1)
@@ -127,6 +129,7 @@ header { color:#e3ecf8; font-weight:600; }
 nav { display:grid; grid-template-columns:repeat(auto-fit,minmax(55px,1fr)); gap:4px; margin:8px 0 12px; }
 nav:has(button:nth-child(5)) { grid-template-columns:repeat(3,1fr); }
 nav small { display:block; margin-top:2px; }
+.cycle-count { color:#ffab8e; }
 nav button:hover { border-color:#8ccaff; }
 .exit:hover, .exit:focus-within { color:#ffc07b; background:#392f27; border-radius:4px; }
 .exit span { flex:1; }

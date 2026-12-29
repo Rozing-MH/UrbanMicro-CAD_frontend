@@ -13,7 +13,7 @@ export function flowDirections(topology: TopologyData, rules: RuleData, mix: Veh
   const ends = topology.nodes.filter(n => n.connectedSegmentIds.length === 1)
   const labels = new Map<string,string>()
   const entries: FlowEntry[] = []
-  if (ends.length < 2) return {entries,labels}
+  if (ends.length < 2) return {entries,labels,hasCycleways:false}
   const center = ends.reduce((c,n) => ({x:c.x+n.position.x/ends.length,y:c.y+n.position.y/ends.length}),{x:0,y:0})
   const sides = ['北','东北','东','东南','南','西南','西','西北']
   const bySide = sides.map(()=>[] as string[])
@@ -23,6 +23,13 @@ export function flowDirections(topology: TopologyData, rules: RuleData, mix: Veh
     bySide[(Math.round(angle*4/Math.PI)+8)%8].push(id)
   }
   bySide.forEach((ids,k)=>ids.forEach((id,i)=>labels.set(id,sides[k]+(ids.length>1 ? i+1 : ''))))
+  // 独立骑行道与机动车道往往紧邻，地图和流量输入框同时区分两类路端。
+  const cycleways=new Set(topology.segments.filter(s=>s.profile.lanes.length &&
+    s.profile.lanes.every(l=>l.type==='BIKE')).map(s=>s.id))
+  const bikeEnds=ends.filter(end=>cycleways.has(end.connectedSegmentIds[0]))
+  for (const end of bikeEnds) {
+    labels.set(end.id,'骑行'+labels.get(end.id))
+  }
   const graph = buildRoutes(topology,rules)
   // 每个车型独立遍历，不能把半程公交专用与半程禁公交拼成一条可行路线。
   for (const id of labels.keys()) {
@@ -40,7 +47,7 @@ export function flowDirections(topology: TopologyData, rules: RuleData, mix: Veh
     const exits = [...labels.keys()].filter(end=>reachable.has(end))
     if (exits.length) entries.push({id,exits})
   }
-  return {entries,labels}
+  return {entries,labels,hasCycleways:bikeEnds.length>0}
 }
 
 export function distribute(total: number, weights: number[]) {

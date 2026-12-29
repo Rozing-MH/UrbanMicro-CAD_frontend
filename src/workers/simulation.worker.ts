@@ -36,6 +36,7 @@ import { SimulationMetrics } from '@/services/simulationMetrics'
 import { TrafficStep } from '@/services/simulationMotion'
 
 let routes: ReturnType<typeof buildRoutes>
+const entryMix = new Map<string,VehicleMixConfig['ratios']>()
 // 轨迹单独保留两个窗口，只有用户下载时才跨线程复制。
 let collecting: TrajectorySample[] = []
 let completed: TrajectorySample[] = []
@@ -100,6 +101,13 @@ const VEHICLE_TYPES: VehicleType[] = ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM']
 
 function buildIndices(topology: TopologyData, rules: RuleData): void {
   routes = buildRoutes(topology, rules)
+  // 先按入口准入筛选，再按剩余车型的相对比例抽取。全部受限时仍交给寻路报告拒发。
+  entryMix.clear()
+  for (const [node,lanes] of routes.starts) {
+    const eligible = ctx.vehicleMix.ratios.filter(r=>r.ratio>0 && lanes.some(l=>routes.allows(l.id,r.type)))
+    const total = eligible.reduce((sum,r)=>sum+r.ratio,0)
+    if (total>0) entryMix.set(node,eligible.map(r=>({type:r.type,ratio:r.ratio/total})))
+  }
   flights = flightSampler(topology, routes)
   ctx.signalStates.clear()
   for (const set of rules.ruleSets) {
@@ -133,14 +141,15 @@ function demandRandom(seed?: number): () => number {
   }
 }
 
-function sampleVehicleType(): VehicleType {
+function sampleVehicleType(from:string): VehicleType {
+  const ratios=entryMix.get(from) ?? ctx.vehicleMix.ratios
   const r = ctx.random()
   let acc = 0
-  for (const item of ctx.vehicleMix.ratios) {
+  for (const item of ratios) {
     acc += item.ratio
     if (r < acc) return item.type
   }
-  return 'CAR'
+  return ratios.at(-1)?.type ?? 'CAR'
 }
 
 function addVehicle(traffic: TrafficStep, type: VehicleType, plannedRoute: RouteWaypoint[],
@@ -178,7 +187,7 @@ function rejectDeparture(reason: DepartureFailure) {
 }
 
 function attemptDeparture(traffic: TrafficStep, from: string, to?: string) {
-  const type = sampleVehicleType()
+  const type = sampleVehicleType(from)
   const plannedRoute = routes.plan(from, to, type, (id,path) => traffic.entranceClear(id,type,path), ctx.random)
   if (typeof plannedRoute === 'string') return rejectDeparture(plannedRoute)
   if (ctx.vehicles.size >= MAX_VEHICLES) return rejectDeparture('CAPACITY')

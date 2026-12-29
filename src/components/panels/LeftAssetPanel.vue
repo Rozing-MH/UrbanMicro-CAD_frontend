@@ -93,7 +93,7 @@
           <option v-for="n in [2,4,6]" :key="n" :value="n">{{ n }} 车道（各 {{ n/2 }}）</option>
         </select>
       </label>
-      <p class="lane-hint">适用于标准十字、通用立交和中式高架。桥头立交按公开资料简化，主线固定，预设小客车示例流量。</p>
+      <p class="lane-hint">适用于标准十字、通用立交和中式高架。桥头立交主线固定，八一大桥预设小客车和自行车，赣州预设小客车。</p>
       <p v-if="assetsFailed" class="lane-hint">在线样例加载失败，可使用本地高架和桥头立交。</p>
       <!-- Category filter -->
       <div v-if="assetCategories.length > 1" class="category-filter">

@@ -127,6 +127,9 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
   const ramps=paths.filter(p=>isRampProfile(roads.get(p.id)!.profile))
   const main=paths.filter(p=>!ramps.includes(p))
   if (!ramps.length || !main.length || main.length>2) return
+  // 共板端头向前分成两支时采用普通 Y 口，不能把切面折回主路两侧。
+  if (main.length===1 && ramps.length===2 &&
+      ramps.every(p=>Math.cos(p.heading-main[0].heading)<-.65)) return
   if (main.some(p=>(roads.get(p.id)!.profile?.lanes?.length ?? 0)<2)) return
   if (main.length===2 && Math.cos(main[0].heading-main[1].heading)>-.65) return
   const origin=node.position

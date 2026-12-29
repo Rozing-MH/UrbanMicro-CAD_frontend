@@ -655,6 +655,15 @@ for (const [id,name] of [['bayi','南昌八一大桥'],['century','赣州新世�
       if(!Array.isArray(graph.plan(a,b,'BIKE',()=>true,()=>0))||graph.plan(a,b,'CAR',()=>true,()=>0)!=='RESTRICTED')
         defects.push('bike access '+a)
     }
+    if(road.segments.has('bayi')){
+      const deck=['collector-south','collector','collector-east','collector-rise','collector-over']
+      for(const [from,to,reverse] of [['south','west',false],['east','south',true]]){
+        const route=graph.plan(from,to,'CAR',()=>true,()=>0)
+        const used=route.map(w=>graph.lanes.get(w.laneId)).filter(l=>l.reverse===reverse)
+          .map(l=>topology.lanes[l.bufferIndex].segmentId).filter(s=>deck.includes(s))
+        if(used.join('/')!==(reverse?[...deck].reverse():deck).join('/'))defects.push([from,to,used])
+      }
+    }
     return {size:road.segments.size,trips:trips.sort(),defects,issues:validateRules(createValidationContext()).issues.map(i=>i.message)}
   })
   const result=await check()
@@ -683,21 +692,113 @@ for (const [id,name] of [['bayi','南昌八一大桥'],['century','赣州新世�
     const buffer=new ArrayBuffer(MAX_VEHICLES*VEHICLE_BUFFER_STRIDE*4)
     await worker.init(topology,input,{pairs},DEFAULT_IDM,DEFAULT_MOBIL,vehicleMix,buffer,1972)
     await worker.start()
-    const seen=new Set()
+    const seen=new Set(),bikes=new Map()
     let frame
-    for(let i=0;i<1900;i++){
+    const withBikes=road.segments.has('bayi')
+    for(let i=0;i<(withBikes?3600:1900);i++){
       frame=await worker.tick(.1)
-      for(const f of frame.flights)for(const p of f.samples)seen.add(p.segmentId)
+      for(const f of frame.flights)for(const p of f.samples){
+        seen.add(p.segmentId)
+        const bike=f.type==='BIKE'
+        if(bike!==p.segmentId.startsWith('bike-'))throw Error('车型串行 '+f.type+' '+p.segmentId)
+        if(!bike)continue
+        const path=bikes.get(f.id)??[]
+        if(path.at(-1)!==p.segmentId)path.push(p.segmentId)
+        bikes.set(f.id,path)
+      }
     }
+    const active=new Set(frame.flights.map(f=>f.id))
+    const rides={}
+    for(const [id,path] of bikes)if(!active.has(id))rides[path.join('/')]=(rides[path.join('/')]??0)+1
     await worker.reset()
-    return {demand:pairs.length,arrived:frame.stats.completedVehicles,live:frame.vehicleCount,
+    return {rides,demand:pairs.length,arrived:frame.stats.completedVehicles,live:frame.vehicleCount,
       total:frame.stats.totalVehicles,unserved:frame.stats.unserved,used:[...seen].sort()}
   })
   console.log('U43 run',id,JSON.stringify(run))
-  assert.equal(run.demand,result.trips.length)
+  assert.equal(run.demand,result.trips.length+(id==='bayi'?2:0))
   assert.ok(run.arrived>0 && run.total===run.arrived+run.live)
-  assert.equal(run.used.length,result.size-(id==='bayi'?4:0))
+  assert.equal(run.used.length,result.size)
+  assert.equal(run.unserved.RESTRICTED??0,0)
   assert.equal(run.unserved.NO_ROUTE??0,0)
+  if(id==='bayi'){
+    assert.deepEqual(Object.keys(run.rides).sort(),[
+      'bike-deck-out/bike-south-loop/bike-yangming',
+      'bike-xiazheng/bike-north-climb/bike-north-loop/bike-deck-in',
+    ])
+    await page.getByTitle('仿真参数').click()
+    const entries=page.locator('.flow nav button').filter({hasText:'骑行'})
+    assert.equal(await entries.count(),2)
+    await entries.first().click()
+    assert.equal(await page.getByLabel('入口合计').inputValue(),'240')
+    await page.evaluate(()=>sim.setTimeScale(10))
+    await page.getByTitle('开始仿真',{exact:true}).click()
+    await page.waitForFunction(()=>{
+      const m=world.getObjectByName('body-BIKE')
+      if(!m || sim.currentTime<20)return false
+      for(let i=0;i<m.count;i++){
+        const x=m.instanceMatrix.array[i*16+12]
+        if(x>-430 && x<-320)return true
+      }
+      return false
+    })
+    await page.getByTitle('暂停仿真',{exact:true}).click()
+    await page.waitForFunction(()=>sim.state==='PAUSED')
+    await page.locator('.left-panel').screenshot({path:'e2e/.cache/u44-demand.png'})
+    const rendered=await page.evaluate(()=>{
+      const m=world.getObjectByName('body-BIKE')
+      const positions=Array.from({length:m.count},(_,i)=>m.instanceMatrix.array.slice(16*i+12,16*i+15))
+      const [x,y,z]=positions.find(([x])=>x>-440 && x<-290)??positions[0]
+      viewCamera.position.set(x+4,y+3,z-2)
+      viewCamera.lookAt(x,y,z)
+      return {bikes:m.count,cars:world.getObjectByName('body-CAR').count,live:sim.vehicleCount}
+    })
+    console.log('U44 rendered',rendered)
+    assert.ok(rendered.bikes>0 && rendered.bikes+rendered.cars===rendered.live)
+    assert.equal(await page.locator('.cycle-count').innerText(),'自行车在线 '+rendered.bikes+' 辆 · 橙色车身')
+    await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u44-bike.png'})
+  }
+  assert.deepEqual(errors,[])
+})
+
+test('U44: Bayi cycleway and collector keep permissions and demand through undo and redo',async t=>{
+  const {page,key,segments,errors}=await drawingFixture(t)
+  await key('v')
+  await page.getByTitle('项目资源').click()
+  page.once('dialog',d=>d.accept())
+  await page.locator('.asset-load-btn').filter({hasText:'南昌八一大桥'}).click()
+  await segments(28)
+  await page.getByText('街区背景',{exact:true}).click()
+  await page.getByText('显示网格',{exact:true}).click()
+  await page.evaluate(()=>{
+    viewCamera.position.set(42,510,296)
+    viewCamera.lookAt(-57,0,105)
+  })
+  await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u44-deck.png'})
+  const snapshot=()=>page.evaluate(()=>{
+    const {rules:input}=rules.simulationInput(sim.odMatrix,sim.vehicleMix)
+    return {ids:[...road.segments.keys()].sort(),od:input.odConfig,
+      permissions:input.ruleSets.flatMap(s=>s.laneRestrictions).sort((a,b)=>a.laneId.localeCompare(b.laneId)),
+      links:input.ruleSets.flatMap(s=>s.laneConnectors).sort((a,b)=>a.id.localeCompare(b.id))}
+  })
+  const before=await snapshot()
+  await page.evaluate(async()=>{
+    const {DeleteSegmentCommand}=await import('/src/commands/deleteRoadCommand.ts')
+    const {historyStack}=await import('/src/commands/HistoryStack.ts')
+    for(const id of ['bike-xiazheng','collector-over']){
+      historyStack.execute(new DeleteSegmentCommand(id),editor.historySessionId)
+    }
+  })
+  await segments(26)
+  const after=await snapshot()
+  for(let i=0;i<2;i++){
+    await key('Control+z'); await segments(27)
+    await key('Control+z'); await segments(28)
+    assert.deepEqual(await snapshot(),before)
+    if(i===1)break
+    await key('Control+y'); await segments(27)
+    await key('Control+y'); await segments(26)
+    assert.deepEqual(await snapshot(),after)
+  }
   assert.deepEqual(errors,[])
 })
 

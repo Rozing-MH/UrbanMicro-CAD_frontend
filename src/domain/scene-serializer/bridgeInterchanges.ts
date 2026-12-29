@@ -9,7 +9,7 @@ import { readProjectData } from './project-file'
 import type { SceneSerializer } from './scene-serializer'
 
 export const bridgeAssets = [
-  {id:'builtin:bayi',name:'南昌八一大桥立交',detail:'南引桥 · 四车道',roads:'阳明路 / 沿江大道'},
+  {id:'builtin:bayi',name:'南昌八一大桥立交',detail:'南引桥 · 四车道及骑行道',roads:'阳明路 / 沿江大道'},
   {id:'builtin:century',name:'赣州新世纪大桥立交',detail:'新世纪立交 · 六车道',roads:'赣南高架 / 东江源高架'},
 ].map(a=>({...a,category:'BRIDGE_INTERCHANGE',thumbnail:''}))
 
@@ -124,31 +124,40 @@ function bayi() {
   road('river-merge',s,join,[],bank)
   road('river-south',join,node('south',[-412,524],0),[],bank)
 
-  const merge=node('collector-in',[-73,144],7)
-  const split=node('collector-out',[8,124],7)
-  const bend=node('return-fork',[-192,208],7)
-  const cross=node('river-crossing',[-318,282],7)
-  road('bridge-south',head,merge,[[-18,13],...curve([-18,13],[44,45],[-37,83],[-73,144]).slice(0,-1)])
-  road('collector',merge,bend)
-  road('collector-south',bend,cross)
-  road('river-down',cross,join,curve([-318,282],[-355,303],[-367,378],[-375,450]).slice(0,-1))
-  road('river-up',s,split,[[-302,338],...curve([-302,338],[-248,261],[-71,175],[8,124]).slice(0,-1)])
-  road('river-return',bend,n,[...curve([-192,208],[-236,209],[-185,122],[-160,65]),
-    ...curve([-160,65],[-139,22],[-112,-21],[-110,-80]).slice(0,-1)])
-  road('to-yangming',split,exit,[...curve([8,124],[91,105],[203,13],[317,13])])
+  // 从沿江侧向东北按里程切分同一幅双向桥。正向去阳明路或上桥，反向下桥回沿江路。
+  const shared=mainRoadProfile(2)
+  shared.id='bayi-collector'
+  shared.name='八一桥集散道 · 双向共板'
+  shared.median={type:'BARRIER',width:.55}
+  shared.sidewalk={leftWidth:.5,rightWidth:.5,hasCurb:true}
+  shared.totalWidth=sectionWidth(shared)
+  const station=(id:string,x:number,z=7)=>node(id,[x,123-.55*x],z)
+  const cross=station('river-crossing',-264)
+  const bend=station('return-fork',-190)
+  const merge=station('collector-in',-60)
+  const split=station('collector-out',18)
+  const rise=station('loop-rise',146,14)
+  const crown=node('loop-fork',[161,-116],14)
+  road('collector-south',cross,bend,[],shared)
+  road('collector',bend,merge,[],shared)
+  road('collector-east',merge,split,[],shared)
+  road('collector-rise',split,rise,[],shared)
+  road('collector-over',rise,crown,[
+    ...curve([146,42.7],[207,9],[231,-38],[212,-78]),
+    ...curve([212,-78],[202,-99],[184,-113],[161,-116]).slice(0,-1),
+  ],shared)
 
-  // 东侧两道平行回旋，上跨阳明路后分别接桥面和集散道。
-  const outer=node('outer-top',[222,-75],14)
-  const inner=node('inner-top',[207,-75],14)
-  const outerSouth=node('outer-rise',[155,51],14)
-  const innerSouth=node('inner-rise',[144,37],14)
-  road('outer-ascent',split,outerSouth,curve([8,124],[53,84],[111,78],[155,51]).slice(0,-1))
-  road('outer-over',outerSouth,outer,curve([155,51],[214,17],[242,-23],[222,-75]).slice(0,-1))
-  road('to-bridge',outer,head,[...curve([222,-75],[202,-139],[111,-151],[61,-88]),
+  road('bridge-south',head,merge,[[-18,13],...curve([-18,13],[46,49],[-2,109],[-60,156]).slice(0,-1)])
+  road('river-down',cross,join,curve([-264,268.2],[-362,289],[-376,371],[-375,450]).slice(0,-1))
+  road('river-up',s,cross,curve([-333,366],[-285,332],[-294,305],[-264,268.2]).slice(0,-1))
+  // 回头弯与北向汇入分别接顺各自的导流鼻，保留中间的回转曲线。
+  const turn=node('river-turn',[-160,65],3.5)
+  road('river-return',bend,turn,curve([-190,227.5],[-250,241],[-185,122],[-160,65]).slice(0,-1))
+  road('river-northbound',turn,n,curve([-160,65],[-139,22],[-112,-21],[-110,-80]).slice(0,-1))
+  road('to-yangming',split,exit,curve([18,113.1],[104,89],[203,13],[317,13]))
+  road('to-bridge',crown,head,[...curve([161,-116],[116,-128],[92,-127],[61,-88]),
     ...curve([61,-88],[26,-38],[22,-13],[-15,-13])])
-  road('from-yangming',eastFork,inner,[[111,-13],...curve([111,-13],[39,-70],[168,-170],[207,-75]).slice(0,-1)])
-  road('inner-over',inner,innerSouth,curve([207,-75],[225,-32],[196,9],[144,37]).slice(0,-1))
-  road('inner-descent',innerSouth,merge,curve([144,37],[62,79],[-16,127],[-73,144]).slice(0,-1))
+  road('from-yangming',eastFork,crown,[[111,-13],...curve([111,-13],[51,-65],[115,-91],[161,-116]).slice(0,-1)])
 
   // 主桥两侧的非机动车引道单独成路，地面端与桥面端均不接入机动车匝道。
   const cycle:CrossSectionProfile={...rampProfile(1),id:'bayi-bike',name:'八一大桥 · 非机动车引道'}
@@ -156,15 +165,26 @@ function bayi() {
   const south=node('bike-west-out',[-474,-219],7)
   const lower=node('bike-down',[-98,8],7)
   road('bike-deck-out',south,lower,curve([-474,-219],[-254,-74],[-185,-8],[-98,8]).slice(0,-1),cycle)
-  road('bike-south-loop',lower,node('bike-south',[-118,21],0),[
+  const landing=node('bike-landing',[-118,21],0)
+  road('bike-south-loop',lower,landing,[
     ...curve([-98,8],[-42,18],[-32,81],[-82,74]),
     ...curve([-82,74],[-128,68],[-152,27],[-118,21]).slice(0,-1),
   ],cycle)
+  // 南侧下桥后穿过高架下方接阳明路地面辅路，北侧从下正街方向绕入上桥引道。
+  const service={...cycle,name:'阳明路地面辅路 · 自行车道',id:'bayi-bike-service'}
+  road('bike-yangming',landing,node('bike-south',[-235,278],0),[
+    ...curve([-118,21],[-70,13],[6,36],[12,82]),
+    ...curve([12,82],[20,146],[-146,218],[-235,278]).slice(0,-1),
+  ],service)
+  const foot=node('bike-foot',[-77,-45],0)
+  road('bike-xiazheng',node('bike-north',[265,-38],0),foot,[
+    ...curve([265,-38],[156,-136],[99,-70],[35,-31]),
+    ...curve([35,-31],[-2,-9],[-52,-20],[-77,-45]).slice(0,-1),
+  ],{...cycle,name:'下正街 · 自行车道',id:'bayi-bike-street'})
   const upper=node('bike-up',[-129,-34],7)
-  road('bike-north-loop',node('bike-north',[-77,-45],0),upper,[
-    ...curve([-77,-45],[-96,-86],[-59,-123],[-23,-82]),
-    ...curve([-23,-82],[19,-44],[-37,-8],[-129,-34]).slice(0,-1),
-  ],cycle)
+  const arc=node('bike-north-arc',[-23,-82],4.6)
+  road('bike-north-climb',foot,arc,curve([-77,-45],[-96,-86],[-59,-123],[-23,-82]).slice(0,-1),cycle)
+  road('bike-north-loop',arc,upper,curve([-23,-82],[19,-44],[-37,-8],[-129,-34]).slice(0,-1),cycle)
   road('bike-deck-in',upper,node('bike-west-in',[-458,-243],7),
     curve([-129,-34],[-196,-53],[-264,-116],[-458,-243]).slice(0,-1),cycle)
   return topology
@@ -187,7 +207,12 @@ export function createBridgeScene(id:string,serializer:SceneSerializer) {
   const pairs=ends.flatMap((fromNodeId,i)=>ends.flatMap((toNodeId,j)=>
     i===j || (isBayi && i===1 && j!==3) ? [] :
       [{fromNodeId,toNodeId,volumePerHour:Math.abs(i-j)===2?360:120}]))
-  const odConfig={pairs,vehicleMix:{ratios:[{type:'CAR',ratio:1}]}}
+  if (isBayi) pairs.push(
+    {fromNodeId:'bike-west-out',toNodeId:'bike-south',volumePerHour:240},
+    {fromNodeId:'bike-north',toNodeId:'bike-west-in',volumePerHour:240},
+  )
+  const vehicleMix={ratios:isBayi?[{type:'CAR',ratio:.8},{type:'BIKE',ratio:.2}]:[{type:'CAR',ratio:1}]}
+  const odConfig={pairs,vehicleMix}
   const {scene}=readProjectData({topologyData,ruleData:{ruleSets:[],odConfig}},serializer)
   const {nodes,segments}=scene.network
   for (const n of nodes.values()) n.polygonVertices=recalculateBoundary(n.id,nodes,segments)
@@ -200,15 +225,18 @@ export function createBridgeScene(id:string,serializer:SceneSerializer) {
   for (const lane of scene.network.lanes.values()) {
     const segment=segments.get(lane.segmentId)!
     const restriction=defaultRestriction(lane,segment.profile)
-    restriction.speedLimit=lane.type==='BIKE'?20:segment.profile.lanes.length===1?40:60
+    if (isBayi && lane.type==='CAR') restriction.allowedVehicleTypes=['CAR','BUS','TRUCK']
+    restriction.speedLimit=lane.type==='BIKE'?20:segment.profile.lanes.length===1 || segment.profile.id==='bayi-collector'?40:60
     rules(segment.startNodeId).laneRestrictions.push({laneId:lane.id,restriction})
   }
-  // 集散道的三处单向 Y 口无贯通主路，显式保存各进口与出口的对应关系。
+  // 共板两端仅允许同向汇入和分出，禁止从一侧匝道直接掉头至另一侧。
   const {junctions}=buildLaneMovements(scene.network,new Map(),new Map())
-  for (const id of ['collector-in','collector-out','return-fork']) {
+  for (const id of ['river-crossing','loop-fork']) {
     const j=junctions.get(id)
     if (!j) continue
-    const laneConnectors=[...j.incoming.values()].flatMap(({lane:a})=>[...j.outgoing.values()].map(b=>({
+    const shared=(id:string)=>segments.get(id)!.profile.id==='bayi-collector'
+    const laneConnectors=[...j.incoming.values()].flatMap(({lane:a})=>[...j.outgoing.values()]
+      .filter(b=>shared(a.segmentId)!==shared(b.segmentId)).map(b=>({
       id:'link-'+a.id+'-'+b.id,fromLaneId:a.id,toLaneId:b.id,
       fromAnchor:laneAnchors(segments.get(a.segmentId)!)[a.index],
       toAnchor:laneAnchors(segments.get(b.segmentId)!)[b.index],
