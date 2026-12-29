@@ -1,5 +1,6 @@
 import { useRoadFurniture } from './useRoadFurniture'
 import { guideLines, junctionDividers, stopLine, type MarkingOverrides } from '@/utils/junctionMarkings'
+import { junctionLineGeometry } from '@/utils/junctionLines'
 import { clippedSections, type JunctionLayout } from '@/services/junctionGeometry'
 import * as THREE from 'three'
 import { shallowReactive, type Ref } from 'vue'
@@ -322,10 +323,14 @@ export function useRoadRenderer(
       surface.add(mesh)
     }
     add('corner-edge',furniture.addCorners(surface,layout,segments))
-    const lines = junctionDividers(layout,surface.geometry,segments,overrides)
-    add('lane-divider',lines.white)
-    add('lane-divider-yellow',lines.yellow,markingYellowMaterial)
-    if (!layout.transition && !layout.drawnRamp) add('guide',guideLines(node,layout,segments))
+    const crossing = !layout.transition && !layout.drawnRamp && layout.arms.length >= 3
+    if (!crossing || !node.hideStraightGuides) {
+      const lines = junctionDividers(layout,surface.geometry,segments,overrides)
+      add('lane-divider',lines.white)
+      add('lane-divider-yellow',lines.yellow,markingYellowMaterial)
+      if (crossing) add('guide',guideLines(node,layout,segments))
+    }
+    if (node.junctionLines?.length) add('junction-lines',junctionLineGeometry(node.position,node.junctionLines,surface.geometry))
     if (node.controlMode !== 'TRAFFIC_LIGHT') return
     for (const arm of layout.arms) {
       const seg = segments.get(arm.id)!

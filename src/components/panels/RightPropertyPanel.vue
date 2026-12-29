@@ -210,6 +210,11 @@
           <span>{{ selectedNode.connectedSegmentIds.length }} 条</span>
         </div>
 
+        <label v-if="showStraightOption" class="prop-row">
+          显示直行辅助线
+          <input type="checkbox" :checked="!selectedNode.hideStraightGuides"
+            @change="executePanelCommand(new SetJunctionMarkingsCommand(selectedNode.id, {hideStraight: !selectedNode.hideStraightGuides}))" />
+        </label>
         <TrafficLightEditor v-if="selectedLight" :key="selectedLight.id" :light="selectedLight"
                             :focus-id="focusSignal" />
         <template v-if="selectedNode.connectedSegmentIds.length > 1">
@@ -369,6 +374,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { turnLabel } from '@/services/laneMovements'
+import { junctionLayout } from '@/services/junctionGeometry'
 import type { ValidationIssue } from '@/types/validation'
 import { storeEventBus } from '@/stores/storeEventBus'
 import {
@@ -412,7 +418,7 @@ import TrafficLightEditor from '@/components/panels/TrafficLightEditor.vue'
 import { useRuleValidation } from '@/composables/useRuleValidation'
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
 import type { ElevationMode, LaneDirection, Point2D, RoadSegment } from '@/types/road-network'
-import { ClearLegacyCrosswalkCommand } from '@/commands'
+import { ClearLegacyCrosswalkCommand, SetJunctionMarkingsCommand } from '@/commands'
 import { JoinRampCommand, rampJoinOptions } from '@/commands/JoinRampCommand'
 import { crosswalkArms } from '@/services/crosswalks'
 import { defaultRestriction, markingRule, vehicleLabels, vehicleRule, vehicleTypes } from '@/services/laneRestrictions'
@@ -444,6 +450,13 @@ const selectedNode = computed(() => {
   const id = Array.from(road.selectedNodeIds)[0]
   if (!id) return null
   return road.nodes.get(id) ?? null
+})
+
+const showStraightOption = computed(() => {
+  const node = selectedNode.value
+  if (!node || node.connectedSegmentIds.length < 3) return false
+  const layout = junctionLayout(node,road.segments)
+  return layout && !layout.transition && !layout.drawnRamp
 })
 
 const rampJoins = computed(() => {

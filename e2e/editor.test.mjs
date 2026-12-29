@@ -1,4 +1,5 @@
 import { checkUrban } from './urban-checks.mjs'
+import { paintTurn } from './u37-checks.mjs'
 import { checkCorridorViews, checkReverseFlight, checkSignalViews } from './e02-checks.mjs'
 import { checkMetrics } from './e01-checks.mjs'
 import { checkReplay, checkWorkerReset } from './s04-checks.mjs'
@@ -747,6 +748,98 @@ test('U22: dragging down with the middle button moves the camera towards screen 
     await drag('middle',-50,0)
   }
   assert.equal(await page.evaluate(()=>road.segments.size),0)
+  assert.deepEqual(errors,[])
+})
+
+test('U36: type the start height before and after the first click, protect a shared node',async t=>{
+  const {page,key,click,move,segments,errors}=await drawingFixture(t)
+  const start=page.getByLabel('起点高程 (m)',{exact:true})
+  const end=page.getByLabel('终点高程 (m)',{exact:true})
+  const set=async (input,value)=>{await input.fill(String(value)); await input.press('Enter')}
+  await key('q')
+  await set(start,7.25)
+  await click(-75,0)
+  assert.equal(await end.inputValue(),'7.25')
+  await set(end,0)
+  await set(start,8.75)
+  await move(-30,0)
+  assert.match(await page.locator('.hud-reason').innerText(),/坡度超限/)
+  await move(65,0)
+  assert.match(await page.locator('.hud-metrics').innerText(),/高差 -8.75m/)
+  await page.locator('.three-viewport').screenshot({path:fileURLToPath(new URL('./.cache/g04/start-height.png',import.meta.url))})
+  await click(65,0)
+  await segments(1)
+  const saved=await sectionState(page)
+  assert.deepEqual(saved.segments[0].elevation,{startZ:8.75,endZ:0,mode:'BRIDGE'})
+  await click(65,0)
+  assert.ok(await start.isDisabled())
+  await key('Escape')
+  await key('Control+z')
+  await segments(0)
+  await key('Control+y')
+  await segments(1)
+  await reopenRoads(page,1)
+  assert.deepEqual(await sectionState(page),saved)
+  assert.deepEqual(errors,[])
+})
+
+test('U36: detach the continued start without moving the previous road',async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  await click(-70,0)
+  await click(0,0)
+  await segments(1)
+  const first=await sectionState(page)
+  await page.getByRole('button',{name:'独立调整起点'}).click()
+  for(const label of ['起点高程 (m)','终点高程 (m)']){
+    const input=page.getByLabel(label,{exact:true})
+    await input.fill('6.5')
+    await input.press('Enter')
+  }
+  await click(70,0)
+  await segments(2)
+  await key('Escape')
+  const both=await sectionState(page)
+  assert.equal(both.nodes.length,4)
+  assert.deepEqual(both.segments.find(s=>s.id===first.segments[0].id),first.segments[0])
+  assert.deepEqual(both.segments.find(s=>s.id!==first.segments[0].id).elevation,{startZ:6.5,endZ:6.5,mode:'BRIDGE'})
+  await key('Control+z')
+  await segments(1)
+  assert.deepEqual(await sectionState(page),first)
+  assert.deepEqual(errors,[])
+})
+
+test('U37: turn curve, automatic straight guides, erase and replay',async t=>{
+  const fixture=await drawingFixture(t)
+  const {page,click,key,segments,errors}=fixture
+  const {choose,inspect,automatic,painted,hidden}=await paintTurn(page,fixture,segments)
+  for(const [k,state] of [['z',painted],['z',automatic],['y',painted],['y',hidden]]) {
+    await key('Control+'+k)
+    assert.deepEqual(await inspect(),state)
+  }
+  await choose('直线')
+  await choose('白实线')
+  await click(-10,-5)
+  await click(-10,6)
+  const both=await inspect()
+  assert.equal(both.lines[1].type,'SOLID_WHITE')
+  assert.ok(!both.lines[1].control && both.custom>hidden.custom)
+  await choose('擦除')
+  await click(-10,-2)
+  assert.deepEqual(await inspect(),hidden)
+  await key('v')
+  await click(0,0)
+  await page.getByLabel('显示直行辅助线').check()
+  assert.deepEqual(await inspect(),painted)
+  await page.getByLabel('显示直行辅助线').uncheck()
+  await reopenRoads(page,4)
+  assert.deepEqual(await inspect(),hidden)
+  await key('r')
+  await choose('路口')
+  await choose('直行线开关')
+  await inspectScene(page,'turn-marking',[0,45,14],[0,0,0])
+  await click(0,0)
+  assert.deepEqual(await inspect(),painted)
+  await inspectScene(page,'turn-straight',[0,45,14],[0,0,0])
   assert.deepEqual(errors,[])
 })
 

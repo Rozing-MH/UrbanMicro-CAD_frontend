@@ -379,6 +379,17 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     drawingContext.value = { ...drawingContext.value, startElevation: elevation, endElevation: elevation }
   }
 
+  function setDrawStartElevation(elevation: number): void {
+    const ctx = drawingContext.value
+    if (ctx.startPoint && !ctx.startNodeId && Number.isFinite(elevation)) {
+      drawingContext.value = { ...ctx, startElevation: elevation }
+    }
+  }
+
+  function detachDrawStart(): void {
+    drawingContext.value = { ...drawingContext.value, startNodeId: null }
+  }
+
   function setActiveCrossSection(id: string): void {
     drawingContext.value = { ...drawingContext.value, activeCrossSectionId: id }
   }
@@ -459,7 +470,7 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     rebuildSegmentLanes, rebuildSegmentMeshData, replaceSegmentProfile, createParallelSegmentDraft,
     setLaneArrow, removeLaneArrow,
     startDrawing, updatePreview, confirmDrawing, cancelDrawing,
-    setDrawingMode, setElevationMode, setIdleElevation, setActiveCrossSection,
+    setDrawingMode, setElevationMode, setIdleElevation, setDrawStartElevation, detachDrawStart, setActiveCrossSection,
     selectNode, selectSegment, clearSelection, setHoveredSegment,
     serialize, deserialize, restoreNetwork, clear,
   }

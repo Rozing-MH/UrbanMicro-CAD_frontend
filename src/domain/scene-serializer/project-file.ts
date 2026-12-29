@@ -62,6 +62,10 @@ function checkNetwork(network: RoadNetwork): void {
   for (const n of nodes.values()) {
     check(point(n.position) && Number.isFinite(n.elevation) &&
       Array.isArray(n.polygonVertices) && n.polygonVertices.every(point), '节点坐标')
+    check(n.hideStraightGuides === undefined || typeof n.hideStraightGuides === 'boolean', '直行辅助线开关')
+    check(n.junctionLines === undefined || (Array.isArray(n.junctionLines) && n.junctionLines.every(line =>
+      (line?.type === 'SOLID_WHITE' || line?.type === 'DASHED_WHITE') && point(line.start) && point(line.end) &&
+      (line.control === undefined || point(line.control)))), '路口标线')
     check(Array.isArray(n.connectedSegmentIds) && new Set(n.connectedSegmentIds).size === n.connectedSegmentIds.length &&
       n.connectedSegmentIds.every(key => {
         const s = segments.get(key)

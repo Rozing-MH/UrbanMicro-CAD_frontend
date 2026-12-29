@@ -1,15 +1,39 @@
 <template>
   <div ref="containerRef" class="three-viewport" :style="{ cursor: drawCursorStyle }">
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
+    <div v-if="editorStore.activeTool === 'ROAD_DRAW'" class="parallel-offset draw-heights"
+      role="group" aria-label="画路高程" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
+      <label>起点高程 <input type="number" step="0.1" aria-label="起点高程 (m)"
+        :value="drawContext.state==='IDLE' ? drawContext.endElevation : drawContext.startElevation"
+        :disabled="startAttached" @change="setDrawHeight($event,true)" @keydown.enter.prevent="blurHeight" /> m</label>
+      <label>终点高程 <input type="number" step="0.1" aria-label="终点高程 (m)"
+        :value="curveEnd?.elevation ?? drawContext.endElevation" :disabled="drawContext.state==='IDLE'"
+        @change="setDrawHeight($event,false)" @keydown.enter.prevent="blurHeight" /> m</label>
+      <button v-if="startAttached" type="button" @click="detachDrawStart"
+        title="起点当前随路。改高后独立成层，不移动已有道路">独立调整起点</button>
+      <span v-else-if="drawContext.state==='IDLE'">落笔前设置起点</span>
+    </div>
     <div v-if="editorStore.activeTool === 'LANE_RESTRICTION'" class="parallel-offset marking-brush"
-      role="group" aria-label="标线画笔" @pointerdown.stop @pointerup.stop @mousedown.stop @wheel.stop>
-      <button type="button" :aria-pressed="!wholeDivider" @click="wholeDivider=false">两点</button>
-      <button type="button" :aria-pressed="wholeDivider" title="覆盖整段及已有分段标线" @click="wholeDivider=true">整段</button>
+      role="group" aria-label="标线画笔" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
+      <button type="button" :aria-pressed="brushMode==='range'" @click="brushMode='range'">两点</button>
+      <button type="button" :aria-pressed="wholeDivider" title="覆盖整段及已有分段标线" @click="brushMode='whole'">整段</button>
+      <button type="button" :aria-pressed="brushMode==='junction'" @click="brushMode='junction'">路口</button>
       <span class="brush-separator"></span>
-      <button v-for="brush in markingBrushes" :key="brush.type" type="button"
-        :aria-pressed="brush.type===markingBrush" @click="markingBrush=brush.type">
-        {{ brush.label }}
-      </button>
+      <template v-if="brushMode==='junction'">
+        <button v-for="(label,tool) in junctionTools" :key="tool" type="button"
+          :aria-pressed="junctionTool===tool" @click="junctionTool=tool">{{ label }}</button>
+        <template v-if="junctionTool==='curve' || junctionTool==='straight'">
+          <span class="brush-separator"></span>
+          <button type="button" :aria-pressed="lineType==='DASHED_WHITE'" @click="lineType='DASHED_WHITE'">白虚线</button>
+          <button type="button" :aria-pressed="lineType==='SOLID_WHITE'" @click="lineType='SOLID_WHITE'">白实线</button>
+        </template>
+      </template>
+      <template v-else>
+        <button v-for="brush in markingBrushes" :key="brush.type" type="button"
+          :aria-pressed="brush.type===markingBrush" @click="markingBrush=brush.type">
+          {{ brush.label }}
+        </button>
+      </template>
     </div>
     <svg v-if="curveGuide" class="curve-guide" ref="curveOverlay">
       <polyline fill="none" stroke="#9bdfff" stroke-width="1.5" stroke-dasharray="6 4" />
@@ -141,6 +165,9 @@ import { useLOSBadges } from '@/composables/useLOSBadges'
 import { useGroundGrid } from '@/composables/useGroundGrid'
 import { useDecalRenderer } from '@/composables/useDecalRenderer'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
+import { SetJunctionMarkingsCommand } from '@/commands/SetJunctionMarkingsCommand'
+import { junctionLineGeometry, nearestJunctionLine } from '@/utils/junctionLines'
+import type { JunctionLine } from '@/types/road-network'
 import { useEditorStateStore, type ToolMode } from '@/stores/editorStateStore'
 import { useSimulationStore } from '@/stores/simulationStore'
 import { useEvaluationStore } from '@/stores/evaluationStore'
@@ -166,7 +193,7 @@ import {
 import type { DeleteTargets } from '@/commands/deleteRoadCommand'
 import { pointAtArc, projectTOnSegment } from '@/services/polylineGeometry'
 import { dividerBounds, editDivider } from '@/services/dividerRanges'
-import { interval } from '@/utils/junctionMarkings'
+import { interval, junctionHeight } from '@/utils/junctionMarkings'
 import { buildSegmentGeometry, createSegmentFromPoints } from '@/utils/roadGeometry'
 import { connectorNode, turnAt, turnBan, turnLabel } from '@/services/laneMovements'
 import { getProfileById, laneLayout, isRampProfile } from '@/utils/roadProfiles'
@@ -215,6 +242,9 @@ import type { LaneRestriction, TurnRestriction as TurnRestrictionType } from '@/
 
 const containerRef = ref<HTMLDivElement | null>(null)
 const roadStore = useRoadNetworkStore()
+const drawContext = computed(() => roadStore.drawingContext)
+const startAttached = ref(false)
+let fixedDrawHeight = false
 const editorStore = useEditorStateStore()
 const simStore = useSimulationStore()
 const evaluationStore = useEvaluationStore()
@@ -360,6 +390,13 @@ const hint = computed(() => {
     case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，重复连接可移除，红线表示冲突' : '点击或拖动蓝色进口锚点连接车道'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
     case 'LANE_RESTRICTION':
+      if (brushMode.value==='junction') {
+        if (junctionTool.value==='toggle') return '点击路口隐藏或恢复自动直行辅助线 · 保留手绘线'
+        if (junctionTool.value==='erase') return '点击高亮的手绘标线擦除 · Ctrl+Z 撤销'
+        if (lineDraft.value?.end) return '3 / 3 · 移动控制点调整转向弧度 · 点击完成 · Esc 取消'
+        if (lineDraft.value) return '在同一路口点击终点 · Esc 取消'
+        return '点击路口铺面设置起点 · 转向曲线依次点起点、终点、控制点'
+      }
       if (wholeDivider.value) return '点击分界线覆盖整段 · 白虚线在信控进口自动转实 · Esc 退出'
       if (!dividerStart.value) return '点击同向分界线选起点 · 贴停止线画实线可调整进口长度 · Esc 退出'
       return (dividerLength.value ? dividerLength.value.toFixed(1)+' m · ' : '')+'在同一分界线上选终点 · Esc 取消本笔'
@@ -533,7 +570,7 @@ function snapPointForDraw(raw: Point2D, controlOnly = false): DrawSnapTarget {
     nodes: roadStore.nodes,
     segments: roadStore.segments,
     roadEnabled: !controlOnly && editorStore.snapToRoad,
-    rampSnap: isRampProfile(pendingProfile ?? getProfileById(editorStore.activeProfileId)),
+    rampSnap: !fixedDrawHeight && isRampProfile(pendingProfile ?? getProfileById(editorStore.activeProfileId)),
     project(point, z = elevation) {
       clip.set(point.x, z, point.y, 1).applyMatrix4(matrix)
       return { x: clip.x / clip.w * halfWidth, y: -clip.y / clip.w * halfHeight, depth: clip.w }
@@ -778,6 +815,8 @@ function beginDrawAt(target: DrawSnapTarget, continuedProfile?: CrossSectionProf
     startElevation = placement.plan.elevation
   }
   pendingStart = target
+  startAttached.value = target.kind === 'NODE' || target.kind === 'SEGMENT'
+  fixedDrawHeight = false
   lastDrawRaw = null
   const startNodeId = target.kind === 'NODE' ? (target.nodeId ?? null) : null
   const node = startNodeId ? roadStore.getNode(startNodeId) : undefined
@@ -802,6 +841,8 @@ function beginDrawAt(target: DrawSnapTarget, continuedProfile?: CrossSectionProf
 /** 取消未确认段：回到悬停态但保留工具（右键第二下 / 失焦 / Esc 首层） */
 function cancelCurrentSegment(): void {
   pendingStart = null
+  startAttached.value = false
+  fixedDrawHeight = false
   drawPointer = null
   pendingProfile = null
   pendingAngles = []
@@ -1952,11 +1993,49 @@ async function confirmDrawSegment(path: DrawPath, sessionId: HistorySessionId): 
   }
 }
 
+function blurHeight(event: KeyboardEvent) {
+  const input = event.target as HTMLInputElement
+  input.blur()
+}
+
+function detachDrawStart() {
+  const { startPoint } = drawContext.value
+  if (!startPoint || !startAttached.value || submitting) return
+  pendingStart = { kind:'FREE', point:{...startPoint}, distancePx:0 }
+  pendingAngles = []
+  roadStore.detachDrawStart()
+  startAttached.value = false
+  editorStore.showNotification({type:'info',message:'修改起点高程后与原路分层，同高仍会连接',durationMs:3000})
+}
+
+function setDrawHeight(event: Event, start: boolean) {
+  const input = event.target as HTMLInputElement
+  const z = input.valueAsNumber
+  const ctx = drawContext.value
+  if (!Number.isFinite(z) || (start && startAttached.value) || submitting) {
+    input.value = String(start && ctx.startPoint ? ctx.startElevation : ctx.endElevation)
+    return
+  }
+  // 数值输入不受 PageUp 步进夹紧。按两端实际高程选择坡度限制，保留用户显式例外。
+  const from = start ? z : ctx.startElevation
+  const to = start && ctx.startPoint ? ctx.endElevation : z
+  if (ctx.currentElevationMode !== 'ANARCHY') roadStore.setElevationMode(rampElevationMode('GROUND',from,to))
+  if (!start || !ctx.startPoint) fixedDrawHeight = true
+  if (start && ctx.startPoint) {
+    roadStore.setDrawStartElevation(z)
+    if (lastDrawRaw) updateDrawPreview(lastDrawRaw,false)
+  } else setDrawPlane(z)
+}
+
 /** 高程步进：夹紧后刷新预览与 HUD */
 function applyElevationDelta(delta: number): void {
   const ctx = roadStore.drawingContext
-  // F1/F2/F3 回到该层的默认高程；落笔后起点固定，只移动终点。
-  const nextEnd = adjustElevation(delta === 0 ? 0 : ctx.endElevation, ctx.currentElevationMode, delta)
+  fixedDrawHeight = false
+  setDrawPlane(adjustElevation(delta === 0 ? 0 : ctx.endElevation, ctx.currentElevationMode, delta))
+}
+
+function setDrawPlane(nextEnd: number) {
+  const ctx = roadStore.drawingContext
   if (ctx.state === 'IDLE') {
     roadStore.setIdleElevation(nextEnd)
   } else if (ctx.startPoint) {
@@ -1989,6 +2068,7 @@ function clearDrawInteraction(): void {
 /** 滚轮调整终点高程（捕获阶段拦截，避免触发相机缩放） */
 function onWheel(event: WheelEvent): void {
   if (editorStore.activeTool !== 'ROAD_DRAW') return
+  if ((event.target as Element)?.closest('.draw-heights')) return
   if (roadStore.drawingContext.state === 'IDLE') return
   event.preventDefault()
   event.stopPropagation()
@@ -2017,7 +2097,8 @@ function onPointerLeave(event: Event): void {
 
 function onPointerMove(event: MouseEvent): void {
   if (editorStore.activeTool==='LANE_RESTRICTION') {
-    previewDivider(event.buttons ? null : pickDivider(event))
+    if (brushMode.value==='junction') previewJunctionLine(event.buttons ? null : pickJunction(event))
+    else previewDivider(event.buttons ? null : pickDivider(event))
     return
   }
   if (boxSelectStart.value) {
@@ -2082,7 +2163,12 @@ const markingBrushes = [
   {type:'AUTO',label:'恢复默认'},
 ] as const
 const markingBrush = ref<typeof markingBrushes[number]['type']>('SOLID_WHITE')
-const wholeDivider = ref(false)
+const brushMode = ref<'range'|'whole'|'junction'>('range')
+const wholeDivider = computed(()=>brushMode.value==='whole')
+const junctionTools = {curve:'转向曲线',straight:'直线',erase:'擦除',toggle:'直行线开关'} as const
+const junctionTool = ref<keyof typeof junctionTools>('curve')
+const lineType = ref<JunctionLine['type']>('DASHED_WHITE')
+const lineDraft = shallowRef<{ nodeId: string; start: Point2D; end?: Point2D } | null>(null)
 type DividerHit = NonNullable<ReturnType<typeof pickDivider>>
 const dividerStart = shallowRef<DividerHit | null>(null)
 const dividerLength = ref(0)
@@ -2090,9 +2176,92 @@ const dividerMarker = new THREE.SphereGeometry(.48,12,8)
 const dividerHighlight = new THREE.MeshBasicMaterial({color:0x48dfff,side:THREE.DoubleSide,transparent:true,opacity:.8})
 
 function cancelDivider() {
+  lineDraft.value = null
   dividerStart.value = null
   dividerLength.value = 0
   if (previewGroup?.name.startsWith('divider:')) clearPreview()
+}
+
+function pickJunction(event: MouseEvent) {
+  // 忽略节点黄球与预览，保留上层路面对下层路口的遮挡。
+  if (!screenToWorld(event)) return null
+  const [hit] = raycaster.intersectObjects([
+    ...roadRenderer.intersectionMeshes.values(), ...roadRenderer.segmentMeshes.values(),
+  ],false)
+  const node = hit && roadStore.getNode(hit.object.userData.nodeId)
+  const layout = node && roadRenderer.layouts.get(node.id)
+  if (!node || !layout || (lineDraft.value && lineDraft.value.nodeId !== node.id)) return null
+  const point = { x:hit.point.x-node.position.x, y:hit.point.z-node.position.y }
+  const erase = junctionTool.value==='erase' ? nearestJunctionLine(node.junctionLines ?? [],point) : -1
+  return {node,layout,point,erase,surface:roadRenderer.intersectionMeshes.get(node.id)!.geometry}
+}
+
+type JunctionHit = NonNullable<ReturnType<typeof pickJunction>>
+
+function draftLine(hit: JunctionHit): JunctionLine | undefined {
+  const draft = lineDraft.value
+  if (junctionTool.value==='erase') return hit.node.junctionLines?.[hit.erase]
+  if (!draft) return
+  return {start:draft.start,end:draft.end ?? hit.point,type:lineType.value,
+    ...(draft.end ? {control:hit.point} : {})}
+}
+
+function previewJunctionLine(hit: JunctionHit | null) {
+  clearPreview()
+  if (!hit || !sceneRef.value || junctionTool.value==='toggle') return
+  const group = new THREE.Group()
+  group.name = 'divider:junction'
+  const line = draftLine(hit)
+  const {node,surface} = hit
+  if (line) {
+    const geometry = junctionLineGeometry(node.position,[line],surface,true)
+    if (geometry) group.add(new THREE.Mesh(geometry,dividerHighlight))
+  }
+  if (junctionTool.value!=='erase') {
+    const height = junctionHeight(surface)
+    for (const p of [lineDraft.value?.start,lineDraft.value?.end,hit.point]) {
+      if (!p) continue
+      const x = p.x+node.position.x, y = p.y+node.position.y
+      const marker = new THREE.Mesh(dividerMarker,dividerHighlight)
+      marker.position.set(x,(height(x,y) ?? node.elevation)+.1,y)
+      group.add(marker)
+    }
+  }
+  previewGroup = group
+  sceneRef.value.add(group)
+}
+
+async function paintJunction(event: MouseEvent, session: HistorySessionId) {
+  const hit = pickJunction(event)
+  const warn = (message: string) => editorStore.showNotification({type:'warning',message,durationMs:2200})
+  if (!hit) return warn('请在同一路口的铺面内点选')
+  const {node,layout,point,erase} = hit
+  let command: SetJunctionMarkingsCommand
+  if (junctionTool.value==='toggle') {
+    if (layout.arms.length<3 || layout.drawnRamp || layout.transition) return warn('请选择普通交叉路口')
+    command = new SetJunctionMarkingsCommand(node.id,{hideStraight:!node.hideStraightGuides})
+  } else if (junctionTool.value==='erase') {
+    if (erase<0) return warn('请点击手绘标线，自动线用直行线开关控制')
+    command = new SetJunctionMarkingsCommand(node.id,{erase})
+  } else {
+    const draft = lineDraft.value
+    if (!draft) {
+      lineDraft.value = {nodeId:node.id,start:point}
+      return previewJunctionLine(hit)
+    }
+    if (!draft.end && distance(draft.start,point)<.5) return warn('标线起终点至少相距 0.5 m')
+    if (!draft.end && junctionTool.value==='curve') {
+      lineDraft.value = {...draft,end:point}
+      return previewJunctionLine(hit)
+    }
+    const line = draftLine(hit)!
+    const geometry = junctionLineGeometry(node.position,[line],hit.surface)
+    if (!geometry) return warn('标线超出路口铺面，请调整落点')
+    geometry.dispose()
+    command = new SetJunctionMarkingsCommand(node.id,{add:line})
+  }
+  await executeHistoryCommand(command,session)
+  cancelDivider()
 }
 
 function pickDivider(event:MouseEvent) {
@@ -2710,7 +2879,10 @@ async function onPointerDown(event: MouseEvent): Promise<void> {
     return
   }
   if (editorStore.activeTool === 'SELECT') handleSelect(event)
-  else if (editorStore.activeTool === 'LANE_RESTRICTION') await paintDivider(event,sessionId)
+  else if (editorStore.activeTool === 'LANE_RESTRICTION') {
+    if (brushMode.value==='junction') await paintJunction(event,sessionId)
+    else await paintDivider(event,sessionId)
+  }
   else if (editorStore.activeTool === 'ROAD_UPGRADE') await handleRoadUpgrade(event, sessionId)
   else if (editorStore.activeTool === 'PARALLEL_ROAD') await createParallelRoad(pickSceneObject(event)?.segmentId)
   else if (editorStore.activeTool === 'BULLDOZER') {
@@ -2741,7 +2913,7 @@ function renderNetwork(nodes: Map<string, RoadNode>, segments: Map<string, RoadS
     if (partial) for (const id of node.connectedSegmentIds) adjacent.add(id)
     roadRenderer.addNode(node)
     const marker = roadRenderer.nodeMarkers.get(node.id)
-    if (marker) marker.visible = simStore.state==='IDLE'
+    if (marker) marker.visible = showNodeMarkers.value
     layouts.delete(node.id)
     const layout = junctionLayout(node, segments)
     let surface = layout && junctionSurface(node, layout)
@@ -2872,6 +3044,7 @@ async function onMeshRebuildNeeded(): Promise<void> {
 
 function onContextMenu(event: MouseEvent): void {
   event.preventDefault()
+  if (editorStore.activeTool==='LANE_RESTRICTION') return cancelDivider()
   cancelNodeGesture()
   cancelCurveEdit()
   if (editorStore.activeTool === 'ROAD_DRAW' || editorStore.activeTool === 'NODE_ADJUST') return
@@ -2936,7 +3109,7 @@ function onKeyDown(event: KeyboardEvent): void {
   }
   if (event.key === 'Escape') {
     if (editorStore.activeTool==='LANE_RESTRICTION') {
-      if (dividerStart.value) return cancelDivider()
+      if (dividerStart.value || lineDraft.value) return cancelDivider()
       editorStore.setActiveTool('SELECT')
     }
     if (curveEdit.value) {
@@ -2961,7 +3134,7 @@ function onKeyDown(event: KeyboardEvent): void {
   } else if ((event.ctrlKey || event.metaKey) && event.key === 'z' && !event.shiftKey) {
     event.preventDefault()
     // 画路：先取消未确认段，未确认段不存在时才撤销上一段
-    if (dividerStart.value) return cancelDivider()
+    if (dividerStart.value || lineDraft.value) return cancelDivider()
     if (editorStore.activeTool === 'ROAD_DRAW') {
       if (roadStore.drawingContext.state !== 'IDLE' || freehandCapturing.value) {
         cancelCurrentSegment()
@@ -3178,7 +3351,7 @@ watch(
 
 watch(() => editorStore.showGrid, visible => groundGrid.setVisible(visible))
 watch(() => editorStore.activeTool, cancelDeleteGesture)
-watch([() => editorStore.activeTool, () => roadStore.topologyVersion, markingBrush, wholeDivider,
+watch([() => editorStore.activeTool, () => roadStore.topologyVersion, markingBrush, brushMode, junctionTool, lineType,
   markingOverrides, () => trafficRuleStore.crossings, () => editorStore.historySessionId],cancelDivider)
 watch([() => editorStore.activeTool, () => nodeAdjustStore.gizmoMode], cancelNodeGesture)
 watch(() => props.deletionPreview, ids => roadRenderer.highlightSegments(new Set(ids)))
@@ -3209,11 +3382,16 @@ watch(
   },
 )
 
+const showNodeMarkers = computed(()=>simStore.state==='IDLE' &&
+  !(editorStore.activeTool==='LANE_RESTRICTION' && brushMode.value==='junction'))
+watch(showNodeMarkers, visible=>{
+  for (const marker of roadRenderer.nodeMarkers.values()) marker.visible = visible
+})
+
 /** Clear evaluation data when simulation resets */
 watch(
   () => simStore.state,
   (newState) => {
-    for (const marker of roadRenderer.nodeMarkers.values()) marker.visible = newState==='IDLE'
     groundGrid.setAxesVisible(newState==='IDLE')
     if (newState === 'IDLE') {
       updateTrafficLightRender()
@@ -3418,6 +3596,9 @@ onBeforeUnmount(() => {
 .viewport-hint {
   position: absolute;
   top: 12px;
+  width: max-content;
+  max-width: 94%;
+  box-sizing: border-box;
   left: 50%;
   transform: translateX(-50%);
   padding: 6px 14px;
@@ -3470,7 +3651,10 @@ onBeforeUnmount(() => {
 .parallel-offset input { width: 76px; }
 .parallel-offset button { cursor: pointer; background: #215f9f; }
 .parallel-offset button:disabled { opacity: 0.5; cursor: default; }
-.marking-brush { gap: 5px; }
+.marking-brush { gap: 5px; width: max-content; max-width: 95%; flex-wrap: wrap; justify-content: center; }
+.draw-heights { flex-wrap: wrap; justify-content: center; width: max-content; max-width: 94%; }
+.draw-heights span { color: #aad8ff; font-size: 12px; }
+.draw-heights input:disabled { color: #a9b5c4; opacity: .8; }
 .brush-separator { height: 22px; border-left: 1px solid #516584; margin: 0 3px; }
 .marking-brush button { background: #222f42; }
 .marking-brush button[aria-pressed=true] { background: #185f9d; border-color: #66b9ff; }

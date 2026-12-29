@@ -1,5 +1,6 @@
 export { ClearLegacyCrosswalkCommand } from './ClearLegacyCrosswalkCommand'
 export { JoinRampCommand } from './JoinRampCommand'
+export { SetJunctionMarkingsCommand } from './SetJunctionMarkingsCommand'
 export { MoveNodeCommand, AdjustNodeCommand } from './adjustNodeCommand'
 export { HistoryStack, historyStack } from './HistoryStack'
 export {

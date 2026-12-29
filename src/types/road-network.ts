@@ -116,6 +116,14 @@ export interface CrossSectionProfile {
 // Road Network Entities
 // ============================================================
 
+/** 平面坐标相对节点中心，渲染时在实际路口铺面取高。 */
+export interface JunctionLine {
+  start: Point2D
+  end: Point2D
+  control?: Point2D
+  type: 'SOLID_WHITE' | 'DASHED_WHITE'
+}
+
 export interface RoadNode {
   id: string
   position: Point2D
@@ -123,6 +131,8 @@ export interface RoadNode {
   controlMode: 'YIELD' | 'TRAFFIC_LIGHT' | 'ROUNDABOUT' | 'NONE'
   connectedSegmentIds: string[]
   polygonVertices: Point2D[]
+  junctionLines?: JunctionLine[]
+  hideStraightGuides?: boolean
   /** 切线手柄数据（FR2.2），undefined 表示未初始化 */
   tangentHandles?: TangentHandleData[]
 }
