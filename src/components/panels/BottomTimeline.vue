@@ -129,7 +129,7 @@
 
 <script setup lang="ts">
 import type { HeatmapMode } from '@/types/evaluation'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { departureReasons, METRIC_WINDOW_SECONDS } from '@/types/simulation'
 import {
   ChevronDownIcon,
@@ -154,6 +154,7 @@ import { useSimulationStore } from '@/stores/simulationStore'
 import { useEditorStateStore } from '@/stores/editorStateStore'
 import { useEvaluationStore } from '@/stores/evaluationStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
+import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 
 defineEmits<{ reports: [] }>()
 
@@ -162,6 +163,18 @@ const unservedCount = computed(() => Object.values(sim.stats.unserved).reduce((s
 const editor = useEditorStateStore()
 const evalStore = useEvaluationStore()
 const rules = useTrafficRuleStore()
+const road = useRoadNetworkStore()
+
+// Worker 在开始时复制输入。编辑后暂停，避免界面已经变了，车辆仍按旧路网行驶。
+watch([()=>road.topologyVersion,()=>rules.ruleVersion,()=>sim.odMatrix,()=>sim.vehicleMix],async()=>{
+  if (!sim.isRunning) return
+  try {
+    await sim.pause()
+    if (sim.state==='PAUSED') editor.showNotification({type:'warning',message:'路网或车流已修改，仿真已暂停。点击开始按新设置重新仿真。'})
+  } catch {
+    editor.setError('仿真暂停失败，请重置后再运行')
+  }
+})
 
 const stateLabel = computed(() => {
   switch (sim.state) {
@@ -194,6 +207,11 @@ function toggleCollapse(): void {
 
 async function onPlay(): Promise<void> {
   try {
+    const blank = sim.odMatrix.pairs.findIndex(p=>p.volumePerHour>0 && (!p.fromNodeId || !p.toNodeId))
+    if (blank>=0) {
+      editor.setError('手动 OD 第 '+(blank+1)+' 组缺少起点或终点，请补齐或删除空行后再开始')
+      return
+    }
     const input = rules.simulationInput(sim.odMatrix, sim.vehicleMix)
     await sim.start(input.topology, input.rules)
     if (sim.isRunning && editor.viewMode === 'EDIT') editor.setViewMode('SIMULATION')

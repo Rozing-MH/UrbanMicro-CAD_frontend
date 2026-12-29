@@ -397,7 +397,7 @@ const hint = computed(() => {
     case 'ROAD_EDIT': return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : '选路段调弯 · 拖动节点调整位置'
     case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
     case 'TRAFFIC_LIGHT': return '点击交叉口添加或编辑信号灯'
-    case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点击或拖至绿色出口，重复连接可移除，红线表示冲突' : '点击或拖动蓝色进口锚点连接车道'
+    case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点绿色出口手动连接，重复连接恢复自动，红线表示冲突' : '青线自动衔接 · 黄线手动连接 · 点击或拖动蓝色进口锚点连接车道'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
     case 'LANE_RESTRICTION':
       if (brushMode.value==='junction') {
@@ -1040,6 +1040,7 @@ const exitMaterial = new THREE.MeshBasicMaterial({ color: 0x5de2a2 })
 const conflictMaterial = new THREE.LineBasicMaterial({ color: 0xff5757 })
 const selectedLaneAnchorMaterial = new THREE.MeshBasicMaterial({ color: 0xffd166 })
 const laneConnectorMaterial = new THREE.LineBasicMaterial({ color: 0xffb020 })
+const automaticLinkMaterial = new THREE.LineBasicMaterial({ color: 0x46e4db })
 
 // Node adjust (FR2.1) — polygon boundary vertex editing
 const nodeAdjustVertexGeometry = new THREE.SphereGeometry(0.65, 10, 10)
@@ -2693,7 +2694,7 @@ function updateLaneConnectorMeshes(): void {
     for (const row of junction.incoming.values()) {
       if (!row.movements.length) continue
       const from = anchorAt(row.lane, nodeId)
-      for (const { link, banned, excluded } of row.movements) {
+      for (const { link, banned, excluded, automatic } of row.movements) {
         const to = anchorAt(junction.outgoing.get(link.toLaneId)!, nodeId)
         const guide = connectorGuide(roadStore.nodes.get(nodeId)!, from, to)
         const points = Array.from({length:65},(_,i)=>{
@@ -2701,7 +2702,7 @@ function updateLaneConnectorMeshes(): void {
           return new THREE.Vector3(p.x,p.z+.18,p.y)
         })
         const geom = new THREE.BufferGeometry().setFromPoints(points)
-        const line = new THREE.Line(geom, banned || excluded ? conflictMaterial : laneConnectorMaterial)
+        const line = new THREE.Line(geom, banned || excluded ? conflictMaterial : automatic ? automaticLinkMaterial : laneConnectorMaterial)
         line.userData.connectorId = link.id
         scene.add(line)
         laneConnectorMeshes.set(link.id, line)
@@ -2783,7 +2784,7 @@ async function handleLaneConnector(event: MouseEvent, sessionId: HistorySessionI
     : new SetLaneConnectorCommand(connector), sessionId)
   if (!isCurrentHistorySession(sessionId)) return
   if (existing) {
-    editorStore.showNotification({ type: 'success', message: '已取消车道连接' })
+    editorStore.showNotification({ type: 'success', message: '已取消手动连接' })
   } else if (!trafficRuleStore.movements.allowed.has(connector.id)) {
     editorStore.showNotification({ type: 'warning', message: '连接与禁转或手动箭头冲突，请检查规则' })
   }
@@ -3616,6 +3617,7 @@ onBeforeUnmount(() => {
   exitMaterial.dispose()
   conflictMaterial.dispose()
   laneConnectorMaterial.dispose()
+  automaticLinkMaterial.dispose()
   nodeAdjustVertexGeometry.dispose()
   nodeAdjustVertexMaterial.dispose()
   nodeAdjustOutlineMaterial.dispose()

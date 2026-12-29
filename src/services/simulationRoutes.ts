@@ -210,14 +210,9 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
     }
   }
 
-  // 默认需求从网络入口发车，避免直接在匝道口生成。闭合网络保留原入口。
-  const connected = new Set(Array.from(lanes.values()).flatMap(l => [...l.exits.keys()]))
-  const origins = new Map<string, DirectedLane[]>()
-  for (const [node, list] of starts) {
-    const sources = list.filter(l => !connected.has(l.id))
-    if (sources.length) origins.set(node, sources)
-  }
-  const defaultStarts = origins.size ? origins : starts
+  // 与方向车流共用单臂端点定义。缺少连接、禁转或车型受限都不能把内部节点变成车源或终点。
+  const terminals = new Set(topology.nodes.filter(n=>n.connectedSegmentIds.length===1).map(n=>n.id))
+  const defaultStarts = new Map([...starts].filter(([node])=>terminals.has(node)))
 
   // 只缓存显式 OD。入口占用随帧变化，保留各入口最短路供当次选择。
   const cache = new Map<string, RouteWaypoint[][] | DepartureFailure>()
@@ -246,33 +241,41 @@ export function buildRoutes(topology: TopologyData, rules: RuleData) {
       return options.find(route => clear(route[0].laneId,route)) ?? 'BLOCKED'
     }
 
-    const entries = (defaultStarts.get(from) ?? starts.get(from) ?? []).filter(l => allows(l.id, type))
+    const start = defaultStarts.get(from)
+    if (!start) return 'NO_OUTLET'
+    const entries = start.filter(l => allows(l.id, type))
     if (!entries.length) return 'RESTRICTED'
     const free = entries.filter(l => clear(l.id))
     if (!free.length) return 'BLOCKED'
-    // 随机深搜至合法终点。遇到环时回溯，不能在仍有可走出口的中间口掷骰子下车。
-    const first = free[Math.floor(random() * free.length)]
-    const seen = new Set<string>()
-    function visit(lane: DirectedLane, connectorId?: string) {
-      seen.add(lane.id)
-      const exits = [...lane.exits.keys()].filter(id => allows(id, type))
-      return {lane, connectorId, exits, terminal: !exits.length}
-    }
-    const stack = [visit(first)]
-    let loop: typeof stack | undefined
-    while (stack.length) {
-      const top = stack[stack.length-1]
-      if (top.terminal) break
-      if (!top.exits.length) {
-        loop ??= stack.slice()
-        stack.pop()
-        continue
+    // 随机深搜，断路或闭环时回溯到上一分支，必要时换一条入口车道。
+    let blocked = false
+    while (free.length) {
+      const [first] = free.splice(Math.floor(random()*free.length),1)
+      const seen = new Set<string>()
+      function visit(lane: DirectedLane, connectorId?: string) {
+        seen.add(lane.id)
+        const exits = [...lane.exits.keys()].filter(id => allows(id, type))
+        return {lane, connectorId, exits}
       }
-      const [id] = top.exits.splice(Math.floor(random()*top.exits.length),1)
-      if (!seen.has(id)) stack.push(visit(lanes.get(id)!,top.lane.exits.get(id)!.id))
+      const stack = [visit(first)]
+      while (stack.length) {
+        const top = stack[stack.length-1]
+        if (terminals.has(top.lane.endNodeId) && top.lane.endNodeId!==from) {
+          const path = stack.map(({lane,connectorId}) => ({laneId:lane.id, connectorId}))
+          if (clear(first.id,path)) return path
+          blocked = true
+          stack.pop()
+          continue
+        }
+        if (!top.exits.length) {
+          stack.pop()
+          continue
+        }
+        const [id] = top.exits.splice(Math.floor(random()*top.exits.length),1)
+        if (!seen.has(id)) stack.push(visit(lanes.get(id)!,top.lane.exits.get(id)!.id))
+      }
     }
-    const path = (stack.length ? stack : loop!).map(({lane,connectorId}) => ({laneId:lane.id, connectorId}))
-    return clear(first.id,path) ? path : 'BLOCKED'
+    return blocked ? 'BLOCKED' : 'NO_ROUTE'
   }
 
   function fromLane(id: string, destination: string, type: VehicleType) {

@@ -160,7 +160,9 @@
         <ul v-if="segmentConnectors.length" class="connector-list">
           <li v-for="conn in segmentConnectors" :key="conn.id" class="connector-row">
             <span class="mono">{{ laneLabel(conn.fromLaneId) }} → {{ laneLabel(conn.toLaneId) }}</span>
-            <button class="conn-delete" title="删除连接" @click="removeConnector(conn.id)"><XIcon :size="12" /></button>          </li>
+            <span v-if="!rules.laneConnectors.has(conn.id)" class="auto-link">自动</span>
+            <button v-else class="conn-delete" title="删除连接" @click="removeConnector(conn.id)"><XIcon :size="12" /></button>
+          </li>
         </ul>
         <p v-else class="no-connectors">暂无连接器</p>
 
@@ -267,6 +269,7 @@
           <div v-for="m in row.movements" :key="m.link.id" :title="m.link.toLaneId"
                :class="{ blocked: m.banned || m.excluded }">
             → {{ laneLabel(m.link.toLaneId) }} · {{ turnLabel[m.direction] }}
+            {{ m.automatic ? '自动衔接' : '手动连接' }}
             {{ m.banned ? '禁转' : m.excluded ? '箭头排除' : '' }}
           </div>
         </div>
@@ -511,7 +514,9 @@ const segmentConnectors = computed(() => {
   if (!selectedSegment.value) return []
   const segId = selectedSegment.value.id
   const laneIds = new Set(road.getSegmentLaneIds(segId))
-  return Array.from(rules.laneConnectors.values()).filter(
+  const {startNodeId,endNodeId} = selectedSegment.value
+  const automatic = [startNodeId,endNodeId].flatMap(id=>rules.movements.inferred.get(id) ?? [])
+  return [...rules.laneConnectors.values(),...automatic].filter(
     (c) => laneIds.has(c.fromLaneId) || laneIds.has(c.toLaneId),
   )
 })
@@ -541,7 +546,7 @@ function locate(issue: ValidationIssue) {
   if (!issue.nodeId) return
   focusNode.value = issue.nodeId
   focusExit.value = issue.checkId === 'DEAD_END_OUTGOING'
-  const link = rules.laneConnectors.get(issue.entityId)
+  const link = rules.laneConnectors.get(issue.entityId) ?? rules.movements.inferred.get(issue.nodeId)?.find(c=>c.id===issue.entityId)
   const signal = issue.ruleType === 'TRAFFIC_LIGHT' || issue.ruleType === 'SENSOR'
   focusSignal.value = signal ? issue.entityId : ''
   const lane = signal ? undefined : road.lanes.get(link?.fromLaneId ?? issue.entityId)
@@ -943,6 +948,7 @@ function onRunValidation(): void {
 .danger-btn:hover { background: #b94a4a; }
 .mono { font-family: ui-monospace, Menlo, Consolas, monospace; color: #aab2bf; }
 .connector-list { list-style: none; padding: 0; margin: 0; }
+.auto-link { color:#46e4db; }
 .connector-row { display: flex; align-items: center; justify-content: space-between; padding: 3px 0; font-size: 11px; border-bottom: 1px dashed #2a2f3a; }
 .conn-delete {
   display: flex; align-items: center; justify-content: center;

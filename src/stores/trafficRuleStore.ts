@@ -65,6 +65,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   const ruleVersion = ref(1)
   const movements = computed(() => buildLaneMovements(
     useRoadNetworkStore(), laneConnectors.value, turnRestrictions.value,
+    {autoConnect:true, trafficLights:new Set([...trafficLights.value.values()].map(l=>l.nodeId))},
   ))
 
   const selectedLightId = ref<string | null>(null)
@@ -226,6 +227,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   ): RuleData {
     const road = useRoadNetworkStore()
     const nodeIds = collectNodeIds()
+    if (includeDefaults) for (const id of movements.value.inferred.keys()) nodeIds.add(id)
     const byNode = new Map<string, LaneRestriction[]>()
     const source = includeDefaults ? road.lanes.keys() : laneRestrictions.value.keys()
     for (const laneId of source) {
@@ -277,7 +279,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
   function simulationInput(od: ODMatrix, mix: VehicleMixConfig) {
     const topology = useRoadNetworkStore().serialize()
     const rules = serialize(od, mix, true)
-    const { arrows, allowed } = movements.value
+    const { arrows, allowed, inferred } = movements.value
     topology.laneArrows = arrows
     for (const set of rules.ruleSets) {
       // 删除或移动路臂后保留工程中的方位记录，未能唯一定位的横道不参与仿真。
@@ -285,7 +287,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
         set.crosswalks = [...(crossings.value.get(set.nodeId)?.values() ?? [])]
         set.crosswalkEnabled = set.crosswalks.length > 0
       }
-      set.laneConnectors = set.laneConnectors.filter(c => allowed.has(c.id))
+      set.laneConnectors = set.laneConnectors.concat(inferred.get(set.nodeId) ?? []).filter(c => allowed.has(c.id))
       set.laneArrows = arrows.filter(a => a.nodeId === set.nodeId)
     }
     return { topology, rules }

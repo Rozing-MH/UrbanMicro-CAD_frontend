@@ -1,5 +1,6 @@
 import type { Lane, LaneArrow, RoadNetwork, RoadSegment, TurnDirection } from '@/types/road-network'
 import type { LaneConnector, TurnRestriction } from '@/types/traffic-rule'
+import { automaticLaneLinks } from './automaticLaneLinks'
 
 export function laneArrowKey(arrow: Pick<LaneArrow, 'nodeId' | 'laneId'>): string {
   return `${arrow.nodeId}:${arrow.laneId}`
@@ -56,6 +57,7 @@ export function turnAt(nodeId: string, from: RoadSegment, to: RoadSegment): Turn
 
 export interface Movement {
   link: LaneConnector
+  automatic: boolean
   direction: TurnDirection
   banned: boolean
   excluded: boolean
@@ -76,7 +78,8 @@ export interface Junction {
 }
 
 /** 保留配置供纠错和重放，出口只取有效连接器、禁转和手动箭头的交集。 */
-export function buildLaneMovements(road: Network, links: Map<string, LaneConnector>, bans: Map<string, TurnRestriction>) {
+export function buildLaneMovements(road: Network, links: Map<string, LaneConnector>, bans: Map<string, TurnRestriction>,
+  options?: { autoConnect: true; trafficLights: ReadonlySet<string> }) {
   const junctions = new Map<string, Junction>()
   for (const node of road.nodes.values()) {
     if (node.connectedSegmentIds.length >= 2) {
@@ -104,25 +107,36 @@ export function buildLaneMovements(road: Network, links: Map<string, LaneConnect
   }
   const allowed = new Set<string>()
   const invalid = new Set<string>()
-  for (const link of links.values()) {
+  function add(link: LaneConnector, automatic: boolean) {
     const nodeId = connectorNode(road, link)
     const junction = nodeId && junctions.get(nodeId)
     const row = junction && junction.incoming.get(link.fromLaneId)
     const to = junction && junction.outgoing.get(link.toLaneId)
     if (!row || !to) {
       invalid.add(link.id)
-      continue
+      return
     }
     const a = road.segments.get(row.lane.segmentId)!
     const b = road.segments.get(to.segmentId)!
     const direction = turnAt(row.nodeId, a, b)
     const banned = prohibited.has(JSON.stringify([row.nodeId, a.id, b.id]))
     const excluded = row.manual && !row.directions.includes(direction)
-    row.movements.push({ link, direction, banned, excluded })
-    if (banned || excluded) continue
+    if (automatic && (banned || excluded)) return
+    row.movements.push({ link, direction, banned, excluded, automatic })
+    if (banned || excluded) return
     allowed.add(link.id)
     if (!row.exits.includes(to.id)) row.exits.push(to.id)
     if (!row.manual && !row.directions.includes(direction)) row.directions.push(direction)
+  }
+  for (const link of links.values()) add(link,false)
+  // 编辑端与规则检查各派生一次。Worker 消费已经过滤好的结果，不重新补回被排除的连接。
+  const inferred = new Map<string,LaneConnector[]>()
+  if (options?.autoConnect) for (const [id,junction] of junctions) {
+    if (options.trafficLights.has(id)) continue
+    const defaults = automaticLaneLinks(road.nodes.get(id)!,road.segments,junction,outward)
+    for (const link of defaults) add(link,true)
+    const effective = defaults.filter(link=>allowed.has(link.id))
+    if (effective.length) inferred.set(id,effective)
   }
   const arrows: LaneArrow[] = []
   for (const [nodeId, junction] of junctions) {
@@ -132,5 +146,5 @@ export function buildLaneMovements(road: Network, links: Map<string, LaneConnect
       })
     }
   }
-  return { junctions, arrows, invalid, allowed }
+  return { junctions, arrows, invalid, allowed, inferred }
 }

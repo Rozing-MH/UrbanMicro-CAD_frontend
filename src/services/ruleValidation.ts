@@ -289,7 +289,8 @@ function checkSignalPhaseConflicts(ctx: ValidationContext, issues: ValidationIss
 export function validateRules(ctx: ValidationContext): ValidationResult {
   const issues: ValidationIssue[] = []
   checkDanglingReferences(ctx, issues)
-  const movements = buildLaneMovements(ctx, ctx.laneConnectors, ctx.turnRestrictions)
+  const movements = buildLaneMovements(ctx, ctx.laneConnectors, ctx.turnRestrictions,
+    {autoConnect:true, trafficLights:new Set([...ctx.trafficLights.values()].map(l=>l.nodeId))})
   checkMovements(ctx, issues, movements)
   checkSignalPhaseConflicts(ctx, issues, movements)
   return { issues, timestamp: Date.now() }

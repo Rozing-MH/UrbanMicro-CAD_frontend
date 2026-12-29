@@ -1,7 +1,7 @@
 <template>
   <section class="flow">
     <header>方向车流 <small>辆 / 小时</small></header>
-    <p v-if="!entry">未找到相互可达的道路端点。检查车道方向和连接器，或在下方手动添加 OD。</p>
+    <p v-if="!entry">没有可达的路网端点，随机车流无法发车。按 L 检查车道方向和连接，封闭路网可手动添加 OD。</p>
     <template v-else>
       <div class="map-key">
         <span>蓝色起点</span><span>橙色去向</span><span v-if="hasOther">灰色不可达</span>

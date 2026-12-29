@@ -517,7 +517,8 @@ test('S01 D06: disconnected OD never departs or counts as arrived', async t => {
   await click(-40, 0)
   await click(0, 0)
   await segments(1)
-  await click(40, 0)
+  // U41 同向直线接缝会自动贯通。用没有连接器的直角转弯验证无路拒发。
+  await click(0, -40)
   await segments(2)
   await key('Escape')
   const result = await page.evaluate(async () => {
@@ -558,6 +559,35 @@ test('S01 D06: disconnected OD never departs or counts as arrived', async t => {
   await page.getByTitle('重置仿真').click()
   await page.waitForFunction(() => sim.state === 'IDLE' && !Object.keys(sim.stats.unserved).length)
   assert.deepEqual(errors, [])
+})
+
+test('U41: unconfigured straight road, live rule change and blank demand',async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  await click(-60,0)
+  await click(0,0)
+  await segments(1)
+  await click(60,0)
+  await segments(2)
+  await key('v')
+  await page.getByTitle('仿真参数').click()
+  assert.equal(await page.locator('.flow nav button').count(),2)
+  await page.getByTitle('开始仿真').click()
+  await page.waitForFunction(()=>sim.vehicleCount>0)
+  await page.evaluate(()=>{
+    const [a,b]=road.segments.values()
+    rules.addTurnRestriction({nodeId:a.endNodeId,fromSegmentId:a.id,toSegmentId:b.id,restriction:'NO_STRAIGHT'})
+  })
+  await page.waitForFunction(()=>sim.state==='PAUSED')
+  assert.equal(await page.locator('.flow nav button').count(),1)
+  await page.getByTitle('开始仿真').click()
+  await page.waitForFunction(()=>sim.isRunning)
+  assert.equal(await page.evaluate(()=>rules.movements.allowed.size),1)
+  await page.getByTitle('重置仿真').click()
+  await page.getByText('添加 OD',{exact:true}).click()
+  await page.getByTitle('开始仿真').click()
+  await page.locator('.toast').filter({hasText:'缺少起点或终点'}).waitFor()
+  assert.equal(await page.evaluate(()=>sim.state),'IDLE')
+  assert.deepEqual(errors,[])
 })
 
 test('S01: seeded Worker replays directed lanes, restrictions and default demand', async t => {
@@ -3727,6 +3757,121 @@ for (const curved of [false,true]) test('U34: '+(curved?'return bend':'11 m ramp
   if (!curved) assert.ok(stats.length<12)
   if (curved) await inspectScene(page,'return-bend',[6,47,16],[6,0,15])
   else await inspectScene(page,'compact',[-1,24,8],[-1,0,7])
+  assert.deepEqual(errors,[])
+})
+
+for (const width of [1,2]) test('U41: automatic mainline and ramp trips, ramp lanes = '+width,async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  await key('q')
+  await page.evaluate(()=>editor.setActiveProfile('main-6lane'))
+  await click(-88,45); await click(92,45); await segments(1)
+  await click(48,-60); await click(48,10); await segments(2)
+  await page.evaluate(n=>editor.setActiveProfile('ramp-'+n+'lane'),width)
+  await key('c')
+  await click(48,-28); await click(15,3); await click(48,3); await segments(4)
+  await click(15,3); await click(-30,45); await click(-8,3)
+  assert.equal(await page.evaluate(()=>editor.errorMessage),null)
+  await segments(6)
+  await key('v')
+  const check = ()=>page.evaluate(()=>({
+    manual:rules.laneConnectors.size,active:rules.movements.allowed.size,
+    persisted:rules.serialize().ruleSets.flatMap(s=>s.laneConnectors).length,
+  }))
+  const expected = {manual:0,active:12+3*width,persisted:0}
+  assert.deepEqual(await check(),expected)
+  await key('Control+z'); await segments(4)
+  await key('Control+y'); await segments(6)
+  assert.deepEqual(await check(),expected)
+  await reopenRoads(page,6)
+  assert.deepEqual(await check(),expected)
+  await page.getByTitle('仿真参数').click()
+  assert.equal(await page.locator('.flow nav button').count(),4)
+  await key('l')
+  const result=await page.evaluate(async()=>{
+    const {getSimulationWorker}=await import('/src/workers/index.ts')
+    const {buildRoutes}=await import('/src/services/simulationRoutes.ts')
+    const {validateRules,createValidationContext}=await import('/src/services/ruleValidation.ts')
+    const issues=validateRules(createValidationContext()).issues
+    const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE}=await import('/src/types/simulation.ts')
+    const worker=getSimulationWorker(), mix={ratios:[{type:'CAR',ratio:1}]}, od={pairs:[]}
+    const {topology,rules:input}=JSON.parse(JSON.stringify(rules.simulationInput(od,mix)))
+    const graph=buildRoutes(topology,input)
+    const ramps=topology.segments.filter(s=>s.profile.id.startsWith('ramp-'))
+    const buffer=new ArrayBuffer(MAX_VEHICLES*VEHICLE_BUFFER_STRIDE*4)
+    await worker.init(topology,input,od,DEFAULT_IDM,DEFAULT_MOBIL,mix,buffer,1972)
+    await worker.start()
+    const traces=new Map()
+    let frame
+    for(let i=0;i<1200;i++){
+      frame=await worker.tick(.1)
+      for(const f of frame.flights){
+        const path=traces.get(f.id)??[]
+        for(const p of f.samples)if(path.at(-1)!==p.segmentId)path.push(p.segmentId)
+        traces.set(f.id,path)
+      }
+    }
+    const active=new Set(frame.flights.map(f=>f.id))
+    let through=0,complete=0
+    for(const [id,path] of traces){
+      if(active.has(id))continue
+      complete++
+      const first=road.getSegment(path[0]),last=road.getSegment(path.at(-1))
+      const terminal=s=>[s.startNodeId,s.endNodeId].some(n=>road.getNode(n).connectedSegmentIds.length===1)
+      if(!terminal(first)||!terminal(last)||path.length<2)throw Error('internal trip '+path.join(','))
+      if(path.some(s=>ramps.some(r=>r.id===s))){
+        if(path.length!==4||path[1]!==ramps[0].id||path[2]!==ramps[1].id)throw Error('broken ramp trip')
+        through++
+      }
+    }
+    await worker.reset()
+    viewCamera.position.set(6,122,36)
+    viewCamera.lookAt(6,0,0)
+    return {starts:graph.defaultStarts.size,through,complete,arrivals:frame.stats.completedVehicles,issues}
+  })
+  console.log('U41',width,result)
+  assert.equal(result.starts,4)
+  assert.ok(result.through>0)
+  assert.equal(result.complete,result.arrivals)
+  assert.deepEqual(result.issues,[])
+  await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u41-'+width+'.png'})
+  const overrides=await page.evaluate(async()=>{
+    const {buildRoutes}=await import('/src/services/simulationRoutes.ts')
+    const ramp=[...road.segments.values()].find(s=>s.profile.id.startsWith('ramp-'))
+    const nodeId=ramp.startNodeId
+    const links=rules.movements.inferred.get(nodeId)
+    const branch=links.find(c=>road.lanes.get(c.toLaneId).segmentId===ramp.id)
+    const straight=links.find(c=>c.fromLaneId===branch.fromLaneId && c!==branch)
+    const adjacent=links.find(c=>c.fromLaneId!==branch.fromLaneId &&
+      road.lanes.get(c.toLaneId).segmentId===road.lanes.get(straight.toLaneId).segmentId)
+    rules.addLaneConnector({...straight,id:'manual',toLaneId:adjacent.toLaneId,toAnchor:adjacent.toAnchor})
+    const input=()=>rules.simulationInput(sim.odMatrix,sim.vehicleMix)
+    const atFork=()=>input().rules.ruleSets.find(s=>s.nodeId===nodeId).laneConnectors
+      .filter(c=>c.fromLaneId===branch.fromLaneId)
+    const mixed=atFork()
+    rules.removeLaneConnector('manual')
+    const restored=atFork().some(c=>c.id===straight.id)
+    rules.setLaneRestriction({laneId:branch.toLaneId,speedLimit:40,allowedVehicleTypes:['BUS'],isBusOnly:true,
+      allowLeftChange:false,allowRightChange:false,markingType:'SOLID_WHITE'})
+    const snapshot=input(), graph=buildRoutes(snapshot.topology,snapshot.rules)
+    const entry=[...graph.lanes.values()].find(l=>l.physicalId===branch.toLaneId)
+    road.setLaneArrow({nodeId,laneId:branch.fromLaneId,isManualOverride:true,allowedDirections:['U_TURN']})
+    return {mixed:mixed.length===2 && mixed.some(c=>c.id==='manual') && mixed.some(c=>c.id===branch.id),
+      restored,afterArrow:atFork().length,car:graph.allows(entry.id,'CAR'),bus:graph.allows(entry.id,'BUS')}
+  })
+  assert.deepEqual(overrides,{mixed:true,restored:true,afterArrow:0,car:false,bus:true})
+  assert.deepEqual(errors,[])
+})
+
+test('U41: no automatic ramp crossing through a median',async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  await key('q')
+  await page.evaluate(()=>editor.setActiveProfile('main-6lane'))
+  await click(-85,0); await click(85,0); await segments(1)
+  await page.evaluate(()=>editor.setActiveProfile('ramp-1lane'))
+  await key('c')
+  await click(0,0); await click(34,-42); await click(34,0); await segments(3)
+  await key('v')
+  assert.equal(await page.evaluate(()=>rules.movements.allowed.size),6)
   assert.deepEqual(errors,[])
 })
 
