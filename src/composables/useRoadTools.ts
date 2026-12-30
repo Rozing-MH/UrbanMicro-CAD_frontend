@@ -3,9 +3,10 @@ import { Vector3, type PerspectiveCamera } from 'three'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useEditorStateStore } from '@/stores/editorStateStore'
 import { historyStack } from '@/commands/HistoryStack'
+import { ringFrame } from '@/commands/createRoadRing'
 import { isConnection, RoadToolCommand, type RoadMode, type RoadPick } from '@/commands/RoadToolCommand'
 import { roadSections } from '@/services/roadElevation'
-import { roadNodePath } from '@/services/roadNodePath'
+import { roadCycles, roadNodePath } from '@/services/roadNodePath'
 import { outward } from '@/services/roadConnections'
 import { polylineLength, projectArcOnPolyline } from '@/services/polylineGeometry'
 import type { Point2D } from '@/types/road-network'
@@ -21,7 +22,8 @@ const hints:Record<RoadMode,string>={
 }
 
 type Hit={nodeId?:string;segmentId?:string;point:Point2D}
-type Overlay={lines:{points:string;branch:boolean}[];dots:{x:number;y:number;label:string}[]}
+type Overlay={lines:{points:string;branch:boolean}[];dots:{x:number;y:number;label:string}[]
+  ring?:{center:Point2D;handle:Point2D}}
 
 export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HTMLElement|null>,genId:()=>string) {
   const road=useRoadNetworkStore(), editor=useEditorStateStore()
@@ -29,26 +31,67 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
   const tool=computed(()=>mode.value==='insert'?null:mode.value)
   const picks=ref<RoadPick[]>([])
   const manual=ref(false)
+  const loopChoice=ref<boolean>()
+  const frame=computed(()=>{
+    if (tool.value!=='loop' || picks.value.length!==2) return
+    const [p,q]=picks.value
+    const a=road.nodes.get(p.nodeId), b=road.nodes.get(q.nodeId)
+    const from=road.segments.get(p.segmentId!), to=road.segments.get(q.segmentId!)
+    if (!a || !b || !from || !to) return
+    try { return {...ringFrame(a,b,from,to),z:(a.elevation+b.elevation)/2} }
+    catch { return undefined } // 由命令显示具体错误
+  })
+  const foldback=computed({
+    get:()=>{
+      if (loopChoice.value!==undefined) return loopChoice.value
+      if (!frame.value) return false
+      const {u,v,axis}=frame.value
+      return u.x*v.x+u.y*v.y>1-1e-10 && Math.abs(u.x*axis.y-u.y*axis.x)>.001
+    },
+    set:(value:boolean)=>{loopChoice.value=value},
+  })
   const auto=computed(()=>!manual.value && (tool.value==='line' || tool.value==='slope'))
+  const autoRing=computed(()=>!manual.value && tool.value==='circle')
+  const ringIndex=ref(0)
+  const rings=computed(()=>autoRing.value && picks.value[0] ?
+    roadCycles(road,picks.value[0].nodeId,picks.value[0].segmentId) : [])
   // 保留用户点下的端点，退一步只撤回终点，不让自动选中的节点变成新的输入。
   const selection=computed<RoadPick[]>(()=>{
+    if (autoRing.value) {
+      const ids=rings.value[ringIndex.value] ?? []
+      return ids.map((nodeId,i)=>{
+        const next=road.nodes.get(ids[(i+1)%ids.length])!
+        const segmentId=road.nodes.get(nodeId)!.connectedSegmentIds.find(id=>next.connectedSegmentIds.includes(id))
+        return {nodeId,segmentId}
+      })
+    }
     if (!auto.value || picks.value.length!==2) return picks.value
     const [from,to]=picks.value
     return roadNodePath(road,from.nodeId,to.nodeId).map(nodeId=>({nodeId}))
   })
   const selected=computed(()=>selection.value.length ? selection.value : picks.value)
+  watch(()=>autoRing.value?selection.value:null,(ring,previous)=>{
+    if (!ring && !previous) return
+    road.clearSelection()
+    for (const p of ring ?? []) {
+      road.selectNode(p.nodeId,true)
+      if (p.segmentId) road.selectSegment(p.segmentId,true)
+    }
+  })
   const size=ref<number|''>('')
   const pending=ref(false)
   const overlay=shallowRef<Overlay>({lines:[],dots:[]})
   const hint=computed(()=>{
     if (!tool.value) return ''
+    if (tool.value==='loop' && !foldback.value) return '点两路端 · 拖橙点调整环半径 · 平行断头默认 U 型'
+    if (autoRing.value) return '点击环上任一节点或路段 · 自动选中整圈 · Esc 退出'
     if (!auto.value) return hints[tool.value]+' · Esc 退出'
     const action=['点选起点','点选终点','再点可更换终点'][picks.value.length]
     return action+' · 沿最短道路自动选点 · Esc 退出'
   })
   const parameter=computed(()=>{
     if (tool.value==='curve') return '控制距'
-    if (tool.value==='loop' && picks.value.length===2) {
+    if (tool.value==='loop' && foldback.value && picks.value.length===2) {
       const [a,b]=picks.value.map(p=>road.segments.get(p.segmentId!))
       if (a && b) {
         const u=outward(a,picks.value[0].nodeId), v=outward(b,picks.value[1].nodeId)
@@ -59,9 +102,12 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
   })
   function reset() {
     picks.value=[]
+    loopChoice.value=undefined
+    ringIndex.value=0
     size.value=''
   }
   watch(mode,()=>{manual.value=false; reset()},{flush:'sync'})
+  watch(foldback,()=>{size.value=''},{flush:'sync'})
   watch(manual,reset,{flush:'sync'})
   watch(()=>editor.activeTool,()=>{mode.value=null})
   watch(()=>road.topologyVersion,()=>{ if (tool.value) reset() })
@@ -72,6 +118,7 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
     const m=tool.value
     if (!m || pending.value) return
     let nodeId=hit?.nodeId, segmentId=hit?.segmentId
+    if (autoRing.value && !nodeId && segmentId) nodeId=road.segments.get(segmentId)?.startNodeId
     if (isConnection(m)) {
       if (nodeId) {
         const ids=road.nodes.get(nodeId)?.connectedSegmentIds
@@ -85,6 +132,11 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
     }
     if (!nodeId) return warn(isConnection(m)?'请点选路段或独立路端':'请点选道路节点')
     const i=picks.value.findIndex(p=>p.nodeId===nodeId)
+    if (autoRing.value) {
+      ringIndex.value=0
+      picks.value=i>=0 && picks.value[i].segmentId===segmentId?[]:[{nodeId,segmentId}]
+      return
+    }
     if (auto.value) {
       if (i>=0) picks.value.splice(i)
       else if (picks.value.length===2) picks.value[1]={nodeId}
@@ -99,23 +151,37 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
   const draft=computed(()=>{
     const m=tool.value
     if (!m) return null
-    const required=m==='remove'?1:(isConnection(m) || auto.value)?2:3
+    const required=m==='remove' || autoRing.value?1:(isConnection(m) || auto.value)?2:3
     if (picks.value.length<required) return null
+    if (autoRing.value && !selection.value.length) return {error:'此处不在闭合环路上，可切换逐点选择'}
     if (!selection.value.length) return {error:'起终点之间没有相连的道路，请更换终点'}
     if (auto.value && selection.value.length===2) return {error:'两点间没有中间节点，请换远一点的终点'}
-    const command=new RoadToolCommand(m,[...selection.value],genId,size.value===''?undefined:size.value)
+    const command=new RoadToolCommand(m,[...selection.value],genId,size.value===''?undefined:size.value,foldback.value)
     try { return {command,plan:command.plan()} }
     catch (e) { return {error:e instanceof Error?e.message:'无法生成预览'} }
   })
   async function apply() {
     const command=draft.value?.command, session=editor.historySessionId
     if (!command || session===null || pending.value) return
+    const newRing=tool.value==='loop' && !foldback.value
     pending.value=true
     try {
       await historyStack.execute(command,session)
       reset()
+      if (newRing && mode.value==='loop' && historyStack.isSessionActive(session)) mode.value='circle'
     } catch (e) { warn(e instanceof Error?e.message:'请重新选择') }
     finally { pending.value=false }
+  }
+
+  function dragRadius(event:PointerEvent) {
+    const f=frame.value,cam=camera.value,rect=container.value?.getBoundingClientRect()
+    if (!f || !cam || !rect || f.max<f.min || !(event.buttons&1)) return
+    const p=new Vector3((event.clientX-rect.left)*2/rect.width-1,1-(event.clientY-rect.top)*2/rect.height,.5)
+      .unproject(cam).sub(cam.position)
+    if (Math.abs(p.y)<1e-8) return
+    p.multiplyScalar((f.z-cam.position.y)/p.y).add(cam.position)
+    const r=Math.hypot(p.x-f.center.x,p.z-f.center.y)
+    size.value=Math.min(f.max,Math.max(f.min,Math.round(r*10)/10))
   }
 
   // 投影结果仅在相机、选点或草稿变化时更新，预览不参与 Three 拾取。
@@ -124,7 +190,8 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
     const order=new Map(selected.value.map((p,i)=>[p.nodeId,i]))
     const lines=plan?.preview.map(s=>{
       const a=order.get(s.startNodeId), b=order.get(s.endNodeId)
-      const branch=auto.value && (a===undefined || b===undefined || Math.abs(a-b)!==1)
+      const gap=a===undefined || b===undefined ? 0 : Math.abs(a-b)
+      const branch=(auto.value || autoRing.value) && gap!==1 && !(autoRing.value && gap===order.size-1)
       return {branch,sections:roadSections(s.centerLine,s.elevation)}
     }) ?? []
     const dots=selected.value.flatMap(({nodeId},i)=>{
@@ -133,7 +200,13 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
       const label=tool.value==='slope'?n.elevation.toFixed(2)+' m':String(i+1)
       return [{...n.position,z:n.elevation,label}]
     })
-    return {lines,dots}
+    const f=frame.value
+    const radius=size.value || f?.radius
+    const ring=f && !foldback.value && radius && f.max>=f.min ? {
+      center:{...f.center,z:f.z},
+      handle:{x:f.center.x+f.normal.x*radius,y:f.center.y+f.normal.y*radius,z:f.z},
+    } : undefined
+    return {lines,dots,ring}
   })
   let last:typeof geometry.value|undefined, view=''
   function project() {
@@ -149,11 +222,13 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
       return {x:(1+v.x)*w/2,y:(1-v.y)*h/2}
     }
     overlay.value={
+      ring:g.ring ? {center:point(g.ring.center),handle:point(g.ring.handle)} : undefined,
       lines:g.lines.map(({branch,sections})=>({
         branch,points:sections.map(p=>{const {x,y}=point(p); return x+','+y}).join(' '),
       })),
       dots:g.dots.map(p=>({...point(p),label:p.label})),
     }
   }
-  return {mode,tool,hint,picks,manual,selected,parameter,size,pending,draft,overlay,reset,pick,apply,project}
+  return {mode,tool,hint,picks,manual,selected,parameter,size,pending,draft,overlay,reset,pick,apply,project,
+    rings,ringIndex,foldback,dragRadius}
 }

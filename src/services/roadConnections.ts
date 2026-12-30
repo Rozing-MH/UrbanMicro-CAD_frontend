@@ -85,11 +85,15 @@ export function connectionPaths(mode:ConnectionMode,a:P,u:P,b:P,v:P,halfWidth:nu
     ? [buildCubicCenterLine(a,offset(a,u,handle),offset(b,v,-handle),b,64)]
     : mode==='loop' ? loops(a,u,b,v,radius,size ?? Math.max(5,gap*.25))
     : connections(a,u,b,v,radius)
-  return paths.filter(line=>!polylineSelfIntersects(line) && line.every((p,i)=>{
+  return paths.filter(line=>fitsRoadWidth(line,halfWidth)).sort((a,b)=>polylineLength(a)-polylineLength(b))
+}
+
+export function fitsRoadWidth(line:P[],halfWidth:number) {
+  return !polylineSelfIntersects(line) && line.every((p,i)=>{
     if (!i || i===line.length-1) return true
     const prev=line[i-1], next=line[i+1]
     const x=sub(p,prev), y=sub(next,p)
     return dot(x,y)>0 && 2*halfWidth*Math.abs(cross(x,y)) <
       distance(prev,p)*distance(p,next)*distance(prev,next)
-  })).sort((a,b)=>polylineLength(a)-polylineLength(b))
+  })
 }

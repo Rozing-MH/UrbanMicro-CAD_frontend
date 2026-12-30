@@ -9,7 +9,7 @@ import {DEFAULT_PROFILE,rampProfile} from '@/utils/roadProfiles'
 import {createSegmentFromPoints} from '@/utils/roadGeometry'
 import {defaultRestriction} from '@/services/laneRestrictions'
 import {connectionPaths} from '@/services/roadConnections'
-import {roadNodePath} from '@/services/roadNodePath'
+import {roadCycles,roadNodePath} from '@/services/roadNodePath'
 import {distance,polylineLength} from '@/services/polylineGeometry'
 import type {Point2D} from '@/types/road-network'
 
@@ -31,6 +31,73 @@ function fixture() {
 
 describe('道路编辑多工具',()=>{
   beforeEach(()=>setActivePinia(createPinia()))
+
+  it('U57 从共享节点找到两条闭环，按周长排列，支路和开口不入环',()=>{
+    const {road,node,segment}=fixture()
+    node('o',0,0); node('a',30,0); node('b',0,30)
+    node('c',-60,0); node('d',0,-60); node('e',60,0)
+    segment('oa','o','a'); segment('bo','b','o'); segment('ab','a','b')
+    segment('oc','o','c'); segment('dc','d','c'); segment('od','o','d')
+    segment('ae','a','e')
+    expect(roadCycles(road,'o')).toEqual([['o','a','b'],['o','c','d']])
+    expect(roadCycles(road,'a')).toEqual([['a','b','o']])
+    expect(roadCycles(road,'e')).toEqual([])
+    road.removeSegment('ab')
+    expect(roadCycles(road,'a')).toEqual([])
+  })
+
+  it('U58 两侧相切接入异高单行路，闭环可遍历，原道路和限速保留',()=>{
+    const {road,rules,node,segment,gen}=fixture()
+    node('a',-120,-12); node('b',-60,0); node('c',60,0,4); node('d',120,-12,4)
+    segment('ab','a','b',[],rampProfile(1))
+    segment('cd','c','d',[],rampProfile(1))
+    rules.setLaneRestriction({...defaultRestriction(road.lanes.get('ab:lane:0')!,rampProfile(1)),speedLimit:30})
+    const before=road.serialize()
+    const picks=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
+    const cmd=new RoadToolCommand('loop',picks,gen,25)
+    const {preview}=cmd.plan()
+    expect(preview).toHaveLength(6)
+    const [entry,exit]=preview.slice(4)
+    for (const [s,sign,i] of [[entry,1,1],[exit,-1,exit.centerLine.length-1]] as const) {
+      const p=s.centerLine[i-1],q=s.centerLine[i]
+      expect(Math.abs((q.y-p.y)/(q.x-p.x)-sign*.2)).toBeLessThan(.025)
+    }
+    expect(road.serialize()).toEqual(before)
+    cmd.execute()
+    const original=new Set(['a','b','c','d'])
+    const arcs=[...road.segments.values()].filter(s=>!original.has(s.startNodeId) && !original.has(s.endNodeId))
+    expect(arcs).toHaveLength(4)
+    for (const s of arcs) {
+      const ids=roadCycles(road,s.startNodeId,s.id)[0]
+      expect(ids).toHaveLength(4)
+      expect(arcs.some(next=>next.startNodeId===s.endNodeId)).toBe(true)
+      expect(s.elevation.endZ).toBe(road.nodes.get(s.endNodeId)?.elevation)
+    }
+    expect(rules.laneRestrictions.get('ab:lane:0')?.speedLimit).toBe(30)
+    const saved=road.serialize()
+    cmd.undo()
+    expect(road.serialize().segments).toEqual(before.segments)
+    cmd.execute()
+    expect(road.serialize().segments).toEqual(saved.segments)
+  })
+
+  it('U58 半径、坡度与同高穿插失败均不写入半圈',()=>{
+    const {road,node,segment,gen}=fixture()
+    node('a',-90,0); node('b',-50,0); node('c',50,0); node('d',90,0)
+    segment('ab','a','b'); segment('cd','c','d')
+    const ends=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
+    const apply=(r:number)=>new RoadToolCommand('loop',ends,gen,r).execute()
+    expect(()=>apply(3)).toThrow(/半径/)
+    expect(()=>apply(49)).toThrow(/半径/)
+    road.updateNode('c',{elevation:30})
+    expect(()=>apply(25)).toThrow(/坡度/)
+    road.updateNode('c',{elevation:0})
+    node('e',-10,-50); node('f',-10,50)
+    segment('ef','e','f')
+    const before=road.serialize()
+    expect(()=>apply(25)).toThrow(/交叉/)
+    expect(road.serialize()).toEqual(before)
+  })
 
   it('U56 按中心线实长选路，跳过较少段的绕行、岔路，允许逆单行方向编辑',()=>{
     const {road,node,segment}=fixture()

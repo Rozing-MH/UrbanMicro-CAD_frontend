@@ -12,11 +12,18 @@
       </template>
       <span v-if="addingNode && splitHint">{{ splitHint }}</span>
       <div v-if="roadTool" class="tool-actions">
-        <template v-if="roadTool==='line' || roadTool==='slope'">
-          <button type="button" :aria-pressed="!toolManual" @click="toolManual=false">两点选路</button>
-          <button type="button" :aria-pressed="toolManual" @click="toolManual=true">逐点选择</button>
+        <template v-if="roadTool==='loop'">
+          <button type="button" :aria-pressed="!toolFoldback" @click="toolFoldback=false">标准圆环</button>
+          <button type="button" :aria-pressed="toolFoldback" @click="toolFoldback=true">U 型 / 折返</button>
         </template>
-        <span>已选 {{ toolSelected.length }}</span>
+        <template v-if="roadTool==='line' || roadTool==='slope' || roadTool==='circle'">
+          <button type="button" :aria-pressed="!toolManual" @click="toolManual=false">{{ roadTool==='circle'?'一键选环':'两点选路' }}</button>
+          <button type="button" :aria-pressed="toolManual" @click="toolManual=true">逐点选择</button>
+          <button v-if="toolRings.length>1" type="button" @click="toolRingIndex=(toolRingIndex+1)%toolRings.length">
+            切换环路 {{ toolRingIndex+1 }}/{{ toolRings.length }}
+          </button>
+        </template>
+        <span>已选 {{ toolSelected.length }}<template v-if="toolRings.length"> 点 · {{ toolSelected.length }} 段</template></span>
         <label v-if="toolParameter">{{ toolParameter }}
           <input v-model.number="toolSize" type="number" placeholder="自动" min="0.1" step="0.1"
             :aria-label="toolParameter+' (m)'" @keydown.enter.prevent.stop="applyTool(); blurHeight($event)"
@@ -32,6 +39,14 @@
     </div>
     <svg v-if="roadTool && toolPicks.length" class="tool-preview" aria-hidden="true">
       <polyline v-for="(line,i) in toolOverlay.lines" :key="i" :points="line.points" :class="{branch:line.branch}" />
+      <g v-if="toolOverlay.ring" class="ring-guide">
+        <line :x1="toolOverlay.ring.center.x" :y1="toolOverlay.ring.center.y"
+          :x2="toolOverlay.ring.handle.x" :y2="toolOverlay.ring.handle.y" />
+        <circle :cx="toolOverlay.ring.center.x" :cy="toolOverlay.ring.center.y" r="3" />
+        <circle class="radius-handle" :cx="toolOverlay.ring.handle.x" :cy="toolOverlay.ring.handle.y" r="8"
+          @pointerdown.stop.prevent="captureRadius" @pointermove.stop="roadTools.dragRadius"
+          @pointerup.stop @mousedown.stop><title>拖动调整圆环半径</title></circle>
+      </g>
       <g v-for="(p,i) in toolOverlay.dots" :key="i" :transform="'translate('+p.x+' '+p.y+')'">
         <rect :x="roadTool==='slope'?-34:-11" y="-11" :width="roadTool==='slope'?68:22" height="22" rx="11" />
         <text y="4" text-anchor="middle">{{ p.label }}</text>
@@ -411,8 +426,12 @@ async function executeHistoryCommand(
 }
 
 const roadTools=useRoadTools(cameraRef,containerRef,genId)
+function captureRadius(event:PointerEvent) {
+  if (event.button===0) (event.currentTarget as SVGCircleElement).setPointerCapture(event.pointerId)
+}
 const {mode:editMode,tool:roadTool,picks:toolPicks,selected:toolSelected,manual:toolManual,parameter:toolParameter,size:toolSize,
-  draft:toolDraft,overlay:toolOverlay,apply:applyTool,pending:toolPending}=roadTools
+  draft:toolDraft,overlay:toolOverlay,apply:applyTool,pending:toolPending,rings:toolRings,ringIndex:toolRingIndex,
+  foldback:toolFoldback}=roadTools
 const addingNode = computed(()=>editMode.value==='insert')
 const splitHint = ref('')
 const hint = computed(() => {
@@ -3377,7 +3396,7 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   } else if ((event.key === 'Delete' || event.key === 'Backspace') && !isEditableTarget(event)) {
     event.preventDefault()
-    if (event.repeat || boxSelectStart.value) return
+    if (event.repeat || boxSelectStart.value || toolRings.value.length) return
     emit('request-delete', {
       segmentIds: [...roadStore.selectedSegmentIds], nodeIds: [...roadStore.selectedNodeIds],
     })
@@ -3844,6 +3863,10 @@ onBeforeUnmount(() => {
 .tool-preview { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:4; }
 .tool-preview polyline { fill:none; stroke:#48ffe0; stroke-width:3; stroke-linejoin:round; }
 .tool-preview polyline.branch { stroke:#c1d3ea; stroke-width:2; stroke-dasharray:6 5; }
+.ring-guide { stroke:#ffc763; fill:#ffae32; }
+.ring-guide line { stroke-width:2; stroke-dasharray:4 4; }
+.ring-guide .radius-handle { stroke:#fff4d5; stroke-width:2; cursor:grab; pointer-events:all; touch-action:none; }
+.ring-guide .radius-handle:active { cursor:grabbing; }
 .tool-preview rect { fill:#0b4352; stroke:#76ffdf; stroke-width:2; }
 .tool-preview text { fill:white; font-size:12px; font-weight:600; }
 .draw-hud {
