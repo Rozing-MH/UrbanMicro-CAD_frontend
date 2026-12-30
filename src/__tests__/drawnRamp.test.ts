@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { BufferAttribute, BufferGeometry } from 'three'
 import { junctionDividers, junctionHeight } from '@/utils/junctionMarkings'
 import { mainRoadProfile, rampProfile } from '@/utils/roadProfiles'
+import { createLanesForSegment } from '@/utils/roadGeometry'
+import { buildLaneMovements } from '@/services/laneMovements'
 import { checkRampFit, clippedSections, junctionHandles, junctionLayout, junctionSurface, rebaseJunction, travelSections } from '@/services/junctionGeometry'
 import { cutAt, roadSections } from '@/services/roadElevation'
 import { drawnRampLayout } from '@/services/drawnRamp'
@@ -31,6 +33,28 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   const ramp = add('ramp',rampProfile(through?2:1),[origin,point(120,30*side)],0)
   return {node,roads,ramp,main,lateral,add,point,origin}
 }
+
+describe('U66 外道在变宽处分合流',()=>{
+  for(const reverse of [false,true]) for(const adjacent of [false,true]){
+    it((reverse?'汇入':'分出')+(adjacent?'靠行车侧':'隔着中央分隔带'),()=>{
+      const side=(reverse?-1:1)*(adjacent?1:-1)
+      const {node,roads,ramp}=fixture(2,true,side,reverse)
+      roads.get('back')!.profile=mainRoadProfile(4)
+      ramp.profile=rampProfile(1)
+      const lanes=new Map([...roads.values()].flatMap(createLanesForSegment).map(l=>[l.id,l]))
+      const network={nodes:new Map([[node.id,node]]),segments:roads,lanes,laneArrows:new Map()}
+      const links=buildLaneMovements(network,new Map(),new Map(),{
+        autoConnect:true,trafficLights:new Set(),
+      }).inferred.get(node.id)!
+      const pairs=links.map(link=>reverse?[link.toLaneId,link.fromLaneId]:[link.fromLaneId,link.toLaneId])
+      const fromBack=pairs.filter(([id])=>id.startsWith('back:')).sort()
+      expect(fromBack).toEqual([
+        ['back:lane:2','main:lane:0'],
+        ['back:lane:3',adjacent?'ramp:lane:0':'main:lane:0'],
+      ])
+    })
+  }
+})
 
 describe('U62 端头向前分合流',()=>{
   for (const reverse of [false,true]) for (const count of [2,4,6] as const) {

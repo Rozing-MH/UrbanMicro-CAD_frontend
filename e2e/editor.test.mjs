@@ -630,6 +630,7 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
       if(!cut)defects.push(n.id+' missing cut')
       try { checkRampFit(n,road.segments,cut,road.nodes) } catch(e) { defects.push(n.id+' '+e.message) }
     }
+    if(defects.length)throw Error(JSON.stringify(defects))
     const paths=topology.segments.map(s=>[s.id,clippedSections(s,cuts)])
     for(const [i,[a,pa]] of paths.entries())for(const [b,pb] of paths.slice(i+1)){
       const A=road.getSegment(a),B=road.getSegment(b)
@@ -661,6 +662,28 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
         defects.push('bike access '+a)
     }
     if(road.segments.has('bayi')){
+      // U66 逐道核对内道直行、外道分合流，杜绝单靠断面宽度通过。
+      const head=rules.movements.junctions.get('bridgehead')
+      const links=[...head.incoming.values()].flatMap(({lane:a,exits})=>exits.map(key=>{
+        const b=head.outgoing.get(key)
+        return [a.segmentId,a.index,b.segmentId,b.index].join('/')
+      })).sort()
+      if(links.join()!==['bayi/0/bridge-south/0','bayi/1/yangming/0','bridge-entry/0/bayi/3','yangming/1/bayi/2'].join())
+        defects.push(['bridgehead',links])
+      for(const [key,count] of [['bayi',4],['yangming',2],['bridge-south',1],['bridge-entry',1],['yangming-main',4],
+        ['river-avenue',6],['river-north',4]]){
+        if(road.getSegment(key).profile.lanes.length!==count)defects.push(['lanes',key])
+      }
+      const {laneLayout}=await import('/src/utils/roadProfiles.ts')
+      for(const key of ['xiazheng','service-westbound']){
+        const street=road.getSegment(key)
+        if(street.elevation.mode!=='GROUND'||!['CAR','BIKE'].every(t=>street.profile.lanes.some(l=>l.type===t)))
+          defects.push(['street',key])
+        const lanes=street.profile.lanes,bike=lanes.findIndex(l=>l.type==='BIKE')
+        const {centers}=laneLayout(street.profile)
+        const outer=key==='xiazheng'?Math.min(...centers):Math.max(...centers)
+        if(centers[bike]!==outer)defects.push(['cycle curb',key])
+      }
       const deck=['collector-south','collector','collector-east','collector-rise','collector-over']
       for(const id of deck) {
         const lanes=road.getSegment(id).profile.lanes
@@ -719,7 +742,8 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
   if (id==='bayi') {
     await page.getByText('显示网格',{exact:true}).click()
     await inspectScene(page,'bayi-south',[-45,202,76.01],[-45,7,76])
-    for (const [name,x,y,h] of [['river',-371,382,320],['loop',93,-43,306],['deck',-47,148,242]]) {
+    for (const [name,x,y,h] of [['river',-371,382,320],['loop',93,-43,306],['deck',-47,148,242],
+      ['fork',-22,0,110],['streets',95,52,535],['cycles',-62,-8,204],['landing',-51,117,155]]) {
       await inspectScene(page,'bayi-'+name,[x,h,y+.01],[x,0,y])
     }
   }
@@ -730,12 +754,15 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
   await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u43-'+id+'-detail.png'})
   assert.deepEqual(result.defects,[])
   assert.deepEqual(result.issues,[])
-  assert.equal(result.trips.length,12)
+  for(const from of ['west','east','north','south'])for(const to of ['west','east','north','south']){
+    if(from!==to)assert.ok(result.trips.includes(from+'>'+to))
+  }
+  assert.equal(result.trips.length,id==='bayi'?44:12)
   await reopenRoads(page,result.size)
   assert.deepEqual(await check(),result)
   const run=await page.evaluate(async()=>{
     const {getSimulationWorker}=await import('/src/workers/index.ts')
-    const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE}=await import('/src/types/simulation.ts')
+    const {DEFAULT_IDM,DEFAULT_MOBIL,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE,VEHICLE_BUFFER_OFFSETS}=await import('/src/types/simulation.ts')
     const worker=getSimulationWorker()
     const {topology,rules:input}=JSON.parse(JSON.stringify(rules.simulationInput(sim.odMatrix,sim.vehicleMix)))
     const {pairs,vehicleMix}=input.odConfig
@@ -747,14 +774,17 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
     const withBikes=road.segments.has('bayi')
     for(let i=0;i<(withBikes?3600:1900);i++){
       frame=await worker.tick(.1)
-      for(const f of frame.flights)for(const p of f.samples){
-        seen.add(p.segmentId)
-        const bike=f.type==='BIKE'
-        if(bike!==p.segmentId.startsWith('bike-'))throw Error('车型串行 '+f.type+' '+p.segmentId)
-        if(!bike)continue
-        const path=bikes.get(f.id)??[]
-        if(path.at(-1)!==p.segmentId)path.push(p.segmentId)
-        bikes.set(f.id,path)
+      for(const [index,f] of frame.flights.entries()){
+        const data=frame.vehicleData
+        const lane=topology.lanes[data[index*VEHICLE_BUFFER_STRIDE+VEHICLE_BUFFER_OFFSETS.laneIndex]]
+        if(lane.type!==f.type)throw Error('车型串行 '+f.type+' '+lane.id)
+        for(const p of f.samples){
+          seen.add(p.segmentId)
+          if(f.type!=='BIKE')continue
+          const path=bikes.get(f.id)??[]
+          if(path.at(-1)!==p.segmentId)path.push(p.segmentId)
+          bikes.set(f.id,path)
+        }
       }
     }
     const active=new Set(frame.flights.map(f=>f.id))
@@ -762,18 +792,20 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
     for(const [id,path] of bikes)if(!active.has(id))rides[path.join('/')]=(rides[path.join('/')]??0)+1
     await worker.reset()
     return {rides,demand:pairs.length,arrived:frame.stats.completedVehicles,live:frame.vehicleCount,
-      total:frame.stats.totalVehicles,unserved:frame.stats.unserved,used:[...seen].sort()}
+      total:frame.stats.totalVehicles,unserved:frame.stats.unserved,used:[...seen].sort(),
+      missing:topology.segments.filter(s=>!seen.has(s.id)).map(s=>s.id)}
   })
   console.log('U43 run',id,JSON.stringify(run))
-  assert.equal(run.demand,result.trips.length+(id==='bayi'?2:0))
+  assert.equal(run.demand,id==='bayi'?22:12)
   assert.ok(run.arrived>0 && run.total===run.arrived+run.live)
+  assert.deepEqual(run.missing,[])
   assert.equal(run.used.length,result.size)
   assert.equal(run.unserved.RESTRICTED??0,0)
   assert.equal(run.unserved.NO_ROUTE??0,0)
   if(id==='bayi'){
     assert.deepEqual(Object.keys(run.rides).sort(),[
-      'bike-deck-out/bike-south-loop/bike-yangming',
-      'bike-xiazheng/bike-north-climb/bike-north-loop/bike-deck-in',
+      'bike-deck-out/bike-south-loop/bike-yangming/service-westbound/bike-service',
+      'bike-xiazheng/xiazheng/bike-park/bike-north-climb/bike-north-loop/bike-deck-in',
     ])
     await page.getByTitle('仿真参数').click()
     const entries=page.locator('.flow nav button').filter({hasText:'骑行'})
@@ -816,7 +848,7 @@ test('U44: Bayi cycleway and collector keep permissions and demand through undo 
   await page.getByTitle('项目资源').click()
   page.once('dialog',d=>d.accept())
   await page.locator('.asset-load-btn').filter({hasText:'南昌八一大桥'}).click()
-  const count=43
+  const count=69
   await segments(count)
   await page.getByText('街区背景',{exact:true}).click()
   await page.getByText('显示网格',{exact:true}).click()

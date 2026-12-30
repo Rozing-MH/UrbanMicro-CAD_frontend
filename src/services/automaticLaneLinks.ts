@@ -58,7 +58,7 @@ export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegm
     return links
   }
   if (signal || node.controlMode==='TRAFFIC_LIGHT') return links
-  function pair(a: RoadSegment, b: RoadSegment, outside=false) {
+  function pair(a: RoadSegment, b: RoadSegment, outside=false, dedicated=false) {
     let from = ordered(a,true), to = ordered(b,false)
     if (!from.length || !to.length) return
     const plan=approachPlan(b.profile)
@@ -74,7 +74,8 @@ export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegm
       from = from.slice(-width)
       to = to.slice(-width)
     }
-    for (let i=0; i<Math.max(from.length,to.length); i++) {
+    const count=dedicated ? Math.min(from.length,to.length) : Math.max(from.length,to.length)
+    for (let i=0; i<count; i++) {
       const source = from[Math.min(i,from.length-1)], target = to[Math.min(i,to.length-1)]
       connect(a,b,source,target)
     }
@@ -110,8 +111,7 @@ export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegm
   } else if (main.length===2) {
     const layout = junctionLayout(node,segments)
     if (!layout?.drawnRamp && !layout?.transition) return links
-    pair(main[0],main[1])
-    pair(main[1],main[0])
+    const branches: {trunk:RoadSegment,branch:RoadSegment}[]=[]
     for (const branch of ramps) {
       // 与导流鼻并排的主路和匝道在节点同侧。分流来自另一臂，汇流驶入另一臂。
       const host = layout.drawnRamp?.connections.get(branch.id)?.host ?? layout.transition?.through
@@ -122,6 +122,16 @@ export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegm
       const h = host.section, r = ramp.section
       const side = ((r.x-h.x)*h.nx + (r.y-h.y)*h.ny) * (ramp.start===host.start ? 1 : -1)
       if (side<=0 && laneLayout(trunk.profile).medianWidth>0) continue
+      branches.push({trunk,branch})
+    }
+    // 增减的外道恰好对应一支同向匝道时，内道逐一接续，外道专供分合流。
+    for (const [a,b] of [[main[0],main[1]],[main[1],main[0]]]) {
+      const delta=ordered(a,true).length-ordered(b,false).length
+      const dedicated=delta!==0 && branches.some(({trunk,branch})=>
+        trunk===(delta>0?a:b) && ordered(branch,delta<0).length===Math.abs(delta))
+      pair(a,b,false,dedicated)
+    }
+    for (const {trunk,branch} of branches) {
       pair(trunk,branch,true)
       pair(branch,trunk,true)
     }

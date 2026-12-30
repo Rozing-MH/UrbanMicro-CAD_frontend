@@ -2,6 +2,14 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U66 / D94 八一立交分叉与地面接驳
+
+在 Frontend 执行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U43:|U44:|U41:|U62:" e2e/editor.test.mjs`。按 P01 说明准备 PG_BIN 和隔离构建的 P01_JAR，在工作区根运行 `node Frontend/e2e/u66.mjs` 验证 PostgreSQL 保存重开。使用独立临时库。
+
+1. 先保存手头工作，在空工程载入八一立交。关闭街区背景与网格，核对[桥头](../docs/第二轮开发/U66/fork.png)内道直行，北侧一道汇入，南侧一道分出，斜向集散道每向两道。
+2. 观察[两侧回旋坡道](../docs/第二轮开发/U66/cycles.png)。上桥从下正街靠路缘骑行，绕牡丹亭一侧上桥。下桥从南侧坡道落地进入[阳明路辅路](../docs/第二轮开发/U66/landing.png)。复核[桥下地面道路](../docs/第二轮开发/U66/streets.png)和转向。
+3. U43 运行 360 秒，按每帧车道索引检查车型，核对 22 组需求、两条完整骑行轨迹和 69 段覆盖。U44 比较删除两段前后的权限、连接器、流量、两步撤销重做。U66 实库比较全部拓扑及规则快照。
+
 ## U64–U65 / D93 八一立交下桥匝道与仿真车色
 
 在 Frontend 执行 `node --test --test-name-pattern "U43: bayi|U44:|U65:|S04:" e2e/editor.test.mjs`，实例重排与部件颜色执行 `npm.cmd test -- --no-cache src/__tests__/roadElevation.test.ts`。

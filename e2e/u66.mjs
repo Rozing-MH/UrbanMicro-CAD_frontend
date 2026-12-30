@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict'
+import { scene } from './project-checks.mjs'
+import { runRuleTest } from './rule-browser.mjs'
+
+await runRuleTest('U66 八一立交地面路网',async(page,{key,ready,save,current},errors)=>{
+  await key('v')
+  await page.getByTitle('项目资源').click()
+  await page.getByLabel('样例分类').selectOption('BRIDGE_INTERCHANGE')
+  await page.locator('.asset-load-btn').filter({hasText:'南昌八一大桥'}).click()
+  await ready(69)
+  const saved=await save()
+  await page.reload()
+  await ready(69)
+  assert.deepEqual(await current(),scene(saved))
+  assert.deepEqual(errors,[])
+  console.log('U66 Bayi topology, lane rules and demand survived reload')
+})
