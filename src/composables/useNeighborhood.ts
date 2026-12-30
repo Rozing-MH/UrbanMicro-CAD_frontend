@@ -2,6 +2,8 @@ import * as THREE from 'three'
 import type { Ref } from 'vue'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { districtNames, neighborhood } from '@/services/neighborhood'
+import { hasBayiRiver, riverInset } from '@/services/bayiRiver'
+import { roadSections } from '@/services/roadElevation'
 
 // 所有楼栋共享一个实例网格。按屏幕像素平滑轮廓，远景逐渐淡出楼层细节。
 function buildingMaterial() {
@@ -108,6 +110,38 @@ function buildingShadows(count: number) {
   return shadows
 }
 
+// 按桥面实际宽度和高程投影，主桥和骑行道合批，沿两侧和岸线淡出。
+function bridgeShadows(roads:Iterable<RoadSegment>) {
+  const positions:number[]=[], colors:number[]=[], indices:number[]=[]
+  for (const road of roads) {
+    if (road.elevation?.mode!=='BRIDGE' || !road.centerLine.some(p=>riverInset(p)>0)) continue
+    const half=road.profile.totalWidth/2
+    for (const [i,section] of roadSections(road.centerLine,road.elevation).entries()) {
+      const {x,y,nx,ny,z}=section
+      const shift=Math.max(0,z)*.5
+      const alpha=THREE.MathUtils.smoothstep(riverInset(section),0,20)*Math.min(.46,shift*.15)
+      const base=positions.length/3
+      for (const [j,d] of [half+4,half*.7,-half*.7,-half-4].entries()) {
+        positions.push(x-shift+d*nx,0,y-shift+d*ny)
+        colors.push(.001,.006,.016,j===0 || j===3?0:alpha)
+        if (i && j) {
+          const k=base+j
+          indices.push(k-5,k-1,k-4,k-4,k-1,k)
+        }
+      }
+    }
+  }
+  if (!indices.length) return
+  const geometry=new THREE.BufferGeometry()
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3))
+  geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4))
+  geometry.setIndex(indices)
+  const mesh=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,depthWrite:false}))
+  mesh.name='bridge-shadows'
+  mesh.renderOrder=-1
+  return mesh
+}
+
 export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
   const group = new THREE.Group()
   group.name = 'neighborhood'
@@ -130,13 +164,16 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
   }
 
   function populate(nodes: Map<string,RoadNode>, segments: Map<string,RoadSegment>) {
-    const lots = neighborhood(nodes.values(),segments.values())
+    const river = hasBayiRiver(segments)
+    const lots = neighborhood(nodes.values(),segments.values(),river)
     if (!scene.value || !lots.length) return
     const matrix = new THREE.Matrix4()
     const buildings = new THREE.InstancedMesh(new THREE.BoxGeometry(),buildingMaterial(),lots.length)
     buildings.name = 'buildings'
     const shadows = buildingShadows(lots.length)
     group.add(shadows,buildings)
+    const bridge = river && bridgeShadows(segments.values())
+    if (bridge) group.add(bridge)
     for (const [i,lot] of lots.entries()) {
       const {x,y:z,width:w,depth:d,height:h} = lot
       buildings.setMatrixAt(i,matrix.makeScale(w,h,d).setPosition(x,h/2,z))

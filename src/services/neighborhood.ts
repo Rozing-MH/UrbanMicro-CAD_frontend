@@ -1,5 +1,6 @@
 import type { Point2D, RoadNode, RoadSegment } from '@/types/road-network'
 import { distance, projectOnSegment } from './polylineGeometry'
+import { riverInset } from './bayiRiver'
 
 const spacing = 18
 const clearance = 14
@@ -14,7 +15,7 @@ function sample(x: number, y: number, seed: number) {
   return ((h ^ h >>> 16) >>> 0) / 4294967296
 }
 
-export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegment>) {
+export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegment>, river=false) {
   const cells = new Map<string,Point2D>()
   const blocked = new Set<string>()
   // 沿道路按段枚举小范围候选，避免扫描相距很远的两个路网之间的空白。
@@ -59,6 +60,8 @@ export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegm
   const lots = []
   for (const [key,{x,y}] of cells) {
     if (blocked.has(key) || sample(x,y,1)<.13) continue
+    // 同时留出楼角、接触阴影和滨江步道的宽度。
+    if (river && riverInset({x,y})>-27) continue
     const u = Math.floor(x/districtSize), v = Math.floor(y/districtSize)
     const district = Math.floor(sample(u,v,2)*districtNames.length)
     const centerDistance = Math.hypot(x-(u+.5)*districtSize,y-(v+.5)*districtSize)

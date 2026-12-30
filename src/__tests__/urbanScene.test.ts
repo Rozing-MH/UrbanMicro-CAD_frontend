@@ -3,6 +3,7 @@ import { VEHICLE_SPECS, type VehicleType } from '@/types/simulation'
 import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { vehicleGeometry } from '@/utils/vehicleGeometry'
 import { neighborhood } from '@/services/neighborhood'
+import { riverInset, riverSections, riverOutline } from '@/services/bayiRiver'
 import { distance,projectOnPolyline } from '@/services/polylineGeometry'
 import { clippedSections,junctionLayout,junctionSurface } from '@/services/junctionGeometry'
 
@@ -74,6 +75,22 @@ it('U04 keeps deterministic lots outside the road, elevated ramp and junction en
       .toBeGreaterThanOrEqual(s.profile.totalWidth/2+14)
   }
   expect(neighborhood([],[])).toEqual([])
+})
+
+it('U70 keeps the preview and building exclusion on the same banks',()=>{
+  for (const point of riverOutline().split(' ')) {
+    const [x,y]=point.split(',').map(Number)
+    expect(Math.abs(riverInset({x,y}))).toBeLessThan(1)
+  }
+  for (const [s,near,far] of riverSections) {
+    const cross=(offset:number)=>{
+      const d=offset+300/Math.sqrt(5)
+      return riverInset({x:(-s-2*d)/Math.sqrt(5),y:(2*s-d)/Math.sqrt(5)})
+    }
+    expect(cross(near-20)).toBeCloseTo(-20)
+    expect(cross(far+20)).toBeCloseTo(-20)
+    expect(cross((near+far)/2)).toBeGreaterThan(100)
+  }
 })
 
 it('U08 densifies empty lots without overlapping buildings or filling the loop',()=>{

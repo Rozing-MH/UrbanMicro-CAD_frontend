@@ -614,6 +614,70 @@ async function loadInterchange(page,id) {
   assert.equal(await page.evaluate(()=>editor.errorMessage),null)
 }
 
+test('U70: Gan River stays below the Bayi bridge and clear of the riverside streets',async t=>{
+  const {page,errors}=await drawingFixture(t)
+  const visible=()=>page.evaluate(()=>world.getObjectByName('ground').material.uniforms.showRiver.value)
+  assert.equal(await visible(),false)
+  await loadInterchange(page,'bayi')
+  await page.waitForFunction(()=>world.getObjectByName('buildings'))
+  assert.equal(await visible(),true)
+  await page.getByText('显示网格',{exact:true}).click()
+  await inspectScene(page,'gan-overview',[-122,605,56],[-122,0,55.99])
+  await inspectScene(page,'gan-bridge',[-478,162,107],[-245,0,-107])
+  // 从桥南侧江心取实际渲染像素，防止只有开关变化、水面着色失效。
+  const sample=()=>page.evaluate(()=>new Promise(resolve=>{
+    viewCamera.position.set(-345,80,5.01)
+    viewCamera.lookAt(-345,0,5)
+    const previous=world.onAfterRender
+    world.onAfterRender=renderer=>{
+      world.onAfterRender=previous
+      const gl=renderer.getContext(), n=32, data=new Uint8Array(n*n*4)
+      gl.readPixels((gl.drawingBufferWidth-n)>>1,(gl.drawingBufferHeight-n)>>1,n,n,gl.RGBA,gl.UNSIGNED_BYTE,data)
+      let blue=0
+      for(let i=0;i<data.length;i+=4)blue+=data[i+2]-data[i]
+      resolve(blue/(n*n))
+    }
+  }))
+  const water=await sample()
+  assert.ok(water>60)
+  const issues=await page.evaluate(async()=>{
+    const {riverInset}=await import('/src/services/bayiRiver.ts')
+    const problems=[]
+    const buildings=world.getObjectByName('buildings')
+    const matrix=buildings.matrix.clone()
+    for(let i=0;i<buildings.count;i++){
+      buildings.getMatrixAt(i,matrix)
+      const [x,,y]=matrix.elements.slice(12)
+      if(riverInset({x,y})>-27)problems.push(['lot',x,y])
+    }
+    for(const seg of road.segments.values()){
+      const depths=seg.centerLine.map(riverInset)
+      if(['bayi','bike-deck-in','bike-deck-out'].includes(seg.id)){
+        if(depths[0]>=0 || depths.at(-1)>=0 || Math.max(...depths)<100)problems.push(['crossing',seg.id])
+      }else if(Math.max(...depths)+seg.profile.totalWidth/2>=0)problems.push(['bank',seg.id])
+    }
+    return problems
+  })
+  assert.deepEqual(issues,[])
+  await page.evaluate(()=>{
+    const shadow=world.getObjectByName('bridge-shadows')
+    window.disposed=[]
+    for(const obj of [shadow.geometry,shadow.material])obj.addEventListener('dispose',()=>disposed.push(obj.type))
+  })
+  await page.getByText('街区背景',{exact:true}).click()
+  assert.deepEqual(await page.evaluate(()=>disposed),['BufferGeometry','MeshBasicMaterial'])
+  assert.equal(await visible(),false)
+  assert.ok(await sample()<water-30)
+  await page.getByText('街区背景',{exact:true}).click()
+  assert.equal(await visible(),true)
+  await reopenRoads(page,69)
+  assert.equal(await visible(),true)
+  await loadInterchange(page,'century')
+  await page.waitForFunction(()=>!road.segments.has('bayi'))
+  assert.equal(await visible(),false)
+  assert.deepEqual(errors,[])
+})
+
 for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async t=>{
   const {page,errors}=await drawingFixture(t)
   await loadInterchange(page,id)

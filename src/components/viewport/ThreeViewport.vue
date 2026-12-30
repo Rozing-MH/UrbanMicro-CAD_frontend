@@ -208,6 +208,7 @@ import * as THREE from 'three'
 import { useThreeRenderer } from '@/composables/useThreeRenderer'
 import { useRoadRenderer } from '@/composables/useRoadRenderer'
 import { useNeighborhood } from '@/composables/useNeighborhood'
+import { hasBayiRiver } from '@/services/bayiRiver'
 import { VEHICLE_COLORS, useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRenderer'
 import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
@@ -405,6 +406,7 @@ const losBadges = shallowRef<ReturnType<typeof useLOSBadges> | null>(null)
 const groundGrid = useGroundGrid(sceneRef)
 const neighborhood = useNeighborhood(sceneRef)
 function scheduleNeighborhood() {
+  groundGrid.setRiver(editorStore.showNeighborhood && hasBayiRiver(roadStore.segments))
   neighborhood.schedule(roadStore.nodes,roadStore.segments,editorStore.showNeighborhood)
 }
 watch([() => roadStore.topologyVersion, () => editorStore.showNeighborhood],scheduleNeighborhood)

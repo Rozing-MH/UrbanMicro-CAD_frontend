@@ -114,6 +114,7 @@
         <li v-for="a in filteredAssets" :key="a.id" class="asset-card">
           <button class="asset-load-btn" :title="'加载到当前工程 · ' + a.name" @click="onLoadAsset(a.id, a.name, sampleLanes(a))">
             <svg v-if="previews[a.id]" class="bridge-preview" :viewBox="previews[a.id].box" aria-hidden="true">
+              <polygon v-if="previews[a.id].river" :points="previews[a.id].river" fill="#155779" stroke="none" />
               <polyline v-for="line in previews[a.id].lines" :key="line.id" :points="line.points"
                 :class="{main:line.main,bike:line.bike}" vector-effect="non-scaling-stroke" />
             </svg>

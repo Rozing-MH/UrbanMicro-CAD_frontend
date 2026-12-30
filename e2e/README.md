@@ -2,6 +2,13 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U70 八一立交赣江背景
+
+在 Frontend 执行 `npm.cmd test -- --no-cache urbanScene` 和 `node --test --test-name-pattern "U70:|U19:|U43:|U44:|G04 D39:" e2e/editor.test.mjs`。
+
+1. 打开街区背景，加载南昌八一大桥立交。检查[俯视岸线](../docs/第二轮开发/U70/gan-overview.png)避开沿江大道、地面引道和建筑，[斜视](../docs/第二轮开发/U70/gan-bridge.png)可见主桥、两侧骑行道、桥墩及投影。
+2. 关闭网格，江面仍可见。切换街区背景，对比同一江心位置的 WebGL 像素并检查投影资源释放。保存重开后应有江面，再加载赣州新世纪大桥应恢复普通地面。
+
 ## U68–U69 / D96–D97 分合流标线与回旋单道
 
 在 Frontend 运行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U68:|U43: bayi|U44:|U62:" e2e/editor.test.mjs`。按 P01 准备环境后在工作区根运行 `node Frontend/e2e/u66.mjs`。

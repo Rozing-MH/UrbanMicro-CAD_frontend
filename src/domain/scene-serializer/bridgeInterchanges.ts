@@ -5,12 +5,13 @@ import { defaultRestriction, markingRule } from '@/services/laneRestrictions'
 import type { TrafficRuleSetData } from '@/types/traffic-rule'
 import { polylineLength } from '@/services/polylineGeometry'
 import { circleArc } from '@/services/roadConnections'
+import { riverOutline } from '@/services/bayiRiver'
 import { recalculateBoundary } from '@/services/topologyHealingService'
 import { readProjectData } from './project-file'
 import type { SceneSerializer } from './scene-serializer'
 
 export const bridgeAssets = [
-  {id:'builtin:bayi',name:'南昌八一大桥立交',detail:'南引桥 · 地面街巷及骑行道',roads:'阳明路 / 沿江大道'},
+  {id:'builtin:bayi',name:'南昌八一大桥立交',detail:'赣江南引桥 · 街巷及骑行道',roads:'阳明路 / 沿江大道'},
   {id:'builtin:century',name:'赣州新世纪大桥立交',detail:'新世纪立交 · 六车道',roads:'赣南高架 / 东江源高架'},
 ].map(a=>({...a,category:'BRIDGE_INTERCHANGE',thumbnail:''}))
 
@@ -344,6 +345,7 @@ export function bridgePreview(id:string) {
   const isBayi=id==='builtin:bayi'
   const {segments}=isBayi?bayi():century()
   return {box:isBayi?'-500 -290 1130 950':'-640 -640 1280 1280',
+    river:isBayi?riverOutline():undefined,
     lines:segments.map(s=>({id:s.id,main:s.profile.lanes.length>1,bike:s.profile.lanes.every(l=>l.type==='BIKE'),
       points:s.centerLine.map(p=>Math.round(p.x)+','+Math.round(p.y)).join(' ')}))}
 }
