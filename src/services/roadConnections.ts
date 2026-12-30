@@ -37,7 +37,49 @@ export function outward(seg:RoadSegment,id:string) {
   return {x:d.x/length,y:d.y/length}
 }
 
-// u 指向连接段，v 指向下一段。圆心必须同时落在两条切线的等距偏移线上。
+// u 为出发方向，v 为驶入下一段的方向。两条延长线在两个断头的后方相交时，
+// 按 u → -v → -u → v 绕外侧。直角断头对应三个同向的四分之一圆。
+export function outsideLoop(a:P,u:P,b:P,v:P,halfWidth:number,size?:number) {
+  const det=cross(u,v)
+  if (Math.abs(det)<1e-7) return
+  const delta=sub(b,a)
+  const first=-cross(delta,v)/det, last=-cross(u,delta)/det
+  if (first<=0 || last<=0) return
+  const sign=-Math.sign(det)
+  const turn=Math.atan2(Math.abs(det),dot(u,v))
+  const factor=Math.tan(turn/2)
+  const min=halfWidth+.2
+  const radius=size ?? Math.max(min,Math.min(distance(a,b)*.4,Math.max(first,last)/factor))
+  // 半径较大时沿原路延伸，多出的长度移到外弧之前和之后，避免折回。
+  const reach=radius*factor
+  const p=offset(a,u,Math.max(0,reach-first))
+  const q=offset(b,v,-Math.max(0,reach-last))
+  const c=offset(p,normal(u),sign*radius)
+  const d=offset(q,normal(v),sign*radius)
+  const center=offset(c,v,-Math.max(0,last-reach))
+  // 把手落在第一弯，沿出发方向的位移随半径单调增加，斜交时也能往返拖动。
+  const angle=Math.min(Math.PI/2,(Math.PI-turn)*2/3)
+  const forward=Math.sin(angle)
+  const handle=offset(offset(c,u,radius*forward),normal(u),-sign*radius*Math.cos(angle))
+
+  function radiusAt(point:P) {
+    const projection=dot(sub(point,a),u)
+    const r=projection/forward
+    return r*factor<=first ? r : (projection+first)/(forward+factor)
+  }
+  function line() {
+    const s=sign*radius
+    const points=[a,
+      ...arc(c,p,offset(c,normal(v),s),sign),
+      ...arc(center,offset(center,normal(v),s),offset(center,normal(u),s),sign),
+      ...arc(d,offset(d,normal(u),s),q,sign),b]
+    // 共圆或直段收缩为零时只留一个切点。
+    return points.filter((point,i)=>!i || distance(point,points[i-1])>1e-7)
+  }
+  return {radius,min,center:c,handle,radiusAt,line}
+}
+
+// 其余接法用一条圆弧和两侧直线。圆心必须同时落在两条切线的等距偏移线上。
 function loops(a:P,u:P,b:P,v:P,r:number,extension:number) {
   const det=cross(u,v), delta=sub(b,a)
   if (Math.abs(det)<1e-7) {
@@ -78,11 +120,13 @@ export function connectionPaths(mode:ConnectionMode,a:P,u:P,b:P,v:P,halfWidth:nu
   if (gap<1e-5) throw new Error('请选择两个不同位置的路端')
   const parallel=mode==='loop' && Math.abs(cross(u,v))<1e-7
   if (parallel && dot(u,v)>0) throw new Error('回路需要相向折返或相交的切线，可改用创建连接')
-  const radius=parallel ? Math.abs(cross(u,sub(b,a)))/2 : size ?? Math.max(halfWidth+1,gap*.25)
+  const outside=mode==='loop' && outsideLoop(a,u,b,v,halfWidth,size)
+  const radius=parallel ? Math.abs(cross(u,sub(b,a)))/2 : outside ? outside.radius : size ?? Math.max(halfWidth+1,gap*.25)
   if (mode!=='curve' && radius<=halfWidth+.1) throw new Error('半径小于路幅所需空间，请加大半径或路端间距')
   const handle=size ?? gap*.4
   const paths=mode==='curve'
     ? [buildCubicCenterLine(a,offset(a,u,handle),offset(b,v,-handle),b,64)]
+    : outside ? [outside.line()]
     : mode==='loop' ? loops(a,u,b,v,radius,size ?? Math.max(5,gap*.25))
     : connections(a,u,b,v,radius)
   return paths.filter(line=>fitsRoadWidth(line,halfWidth)).sort((a,b)=>polylineLength(a)-polylineLength(b))

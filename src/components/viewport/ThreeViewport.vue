@@ -13,8 +13,8 @@
       <span v-if="addingNode && splitHint">{{ splitHint }}</span>
       <div v-if="roadTool" class="tool-actions">
         <template v-if="roadTool==='loop'">
-          <button type="button" :aria-pressed="!toolFoldback" @click="toolFoldback=false">标准圆环</button>
-          <button type="button" :aria-pressed="toolFoldback" @click="toolFoldback=true">U 型 / 折返</button>
+          <button type="button" :aria-pressed="!toolRoundabout" @click="toolRoundabout=false">{{ roadTools.loopLabel.value }}</button>
+          <button type="button" :aria-pressed="toolRoundabout" @click="toolRoundabout=true">独立环岛</button>
         </template>
         <template v-if="roadTool==='line' || roadTool==='slope' || roadTool==='circle'">
           <button type="button" :aria-pressed="!toolManual" @click="toolManual=false">{{ roadTool==='circle'?'一键选环':'两点选路' }}</button>
@@ -25,7 +25,7 @@
         </template>
         <span>已选 {{ toolSelected.length }}<template v-if="toolRings.length"> 点 · {{ toolSelected.length }} 段</template></span>
         <label v-if="toolParameter">{{ toolParameter }}
-          <input v-model.number="toolSize" type="number" placeholder="自动" min="0.1" step="0.1"
+          <input v-model.number="toolSize" type="number" :placeholder="roadTools.sizeHint.value" min="0.1" step="0.1"
             :aria-label="toolParameter+' (m)'" @keydown.enter.prevent.stop="applyTool(); blurHeight($event)"
             @keydown.esc.stop="editMode=null"> m
         </label>
@@ -45,7 +45,7 @@
         <circle :cx="toolOverlay.ring.center.x" :cy="toolOverlay.ring.center.y" r="3" />
         <circle class="radius-handle" :cx="toolOverlay.ring.handle.x" :cy="toolOverlay.ring.handle.y" r="8"
           @pointerdown.stop.prevent="captureRadius" @pointermove.stop="roadTools.dragRadius"
-          @pointerup.stop @mousedown.stop><title>拖动调整圆环半径</title></circle>
+          @pointerup.stop @mousedown.stop><title>拖动调整弯道半径</title></circle>
       </g>
       <g v-for="(p,i) in toolOverlay.dots" :key="i" :transform="'translate('+p.x+' '+p.y+')'">
         <rect :x="roadTool==='slope'?-34:-11" y="-11" :width="roadTool==='slope'?68:22" height="22" rx="11" />
@@ -431,7 +431,7 @@ function captureRadius(event:PointerEvent) {
 }
 const {mode:editMode,tool:roadTool,picks:toolPicks,selected:toolSelected,manual:toolManual,parameter:toolParameter,size:toolSize,
   draft:toolDraft,overlay:toolOverlay,apply:applyTool,pending:toolPending,rings:toolRings,ringIndex:toolRingIndex,
-  foldback:toolFoldback}=roadTools
+  roundabout:toolRoundabout}=roadTools
 const addingNode = computed(()=>editMode.value==='insert')
 const splitHint = ref('')
 const hint = computed(() => {

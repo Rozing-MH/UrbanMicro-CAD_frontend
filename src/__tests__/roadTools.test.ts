@@ -8,7 +8,7 @@ import {useSimulationStore} from '@/stores/simulationStore'
 import {DEFAULT_PROFILE,rampProfile} from '@/utils/roadProfiles'
 import {createSegmentFromPoints} from '@/utils/roadGeometry'
 import {defaultRestriction} from '@/services/laneRestrictions'
-import {connectionPaths} from '@/services/roadConnections'
+import {connectionPaths,outsideLoop} from '@/services/roadConnections'
 import {roadCycles,roadNodePath} from '@/services/roadNodePath'
 import {distance,polylineLength} from '@/services/polylineGeometry'
 import type {Point2D} from '@/types/road-network'
@@ -54,7 +54,7 @@ describe('道路编辑多工具',()=>{
     rules.setLaneRestriction({...defaultRestriction(road.lanes.get('ab:lane:0')!,rampProfile(1)),speedLimit:30})
     const before=road.serialize()
     const picks=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
-    const cmd=new RoadToolCommand('loop',picks,gen,25)
+    const cmd=new RoadToolCommand('loop',picks,gen,25,true)
     const {preview}=cmd.plan()
     expect(preview).toHaveLength(6)
     const [entry,exit]=preview.slice(4)
@@ -86,7 +86,7 @@ describe('道路编辑多工具',()=>{
     node('a',-90,0); node('b',-50,0); node('c',50,0); node('d',90,0)
     segment('ab','a','b'); segment('cd','c','d')
     const ends=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
-    const apply=(r:number)=>new RoadToolCommand('loop',ends,gen,r).execute()
+    const apply=(r:number)=>new RoadToolCommand('loop',ends,gen,r,true).execute()
     expect(()=>apply(3)).toThrow(/半径/)
     expect(()=>apply(49)).toThrow(/半径/)
     road.updateNode('c',{elevation:30})
@@ -214,6 +214,61 @@ describe('道路编辑多工具',()=>{
     expect(next.segments.get('ab')?.centerLine).toEqual(road.segments.get('ab')?.centerLine)
     node('d',60,-20); segment('bd','b','d')
     expect(()=>cmd.plan()).toThrow(/坡度/)
+  })
+
+  it('U59 直角外绕沿两端切向转 270°，镜像和反选保持线位',()=>{
+    for (const sign of [1,-1]) {
+      const a={x:100,y:0}, b={x:0,y:sign*76}
+      const u={x:1,y:0}, v={x:0,y:-sign}
+      const [path]=connectionPaths('loop',a,u,b,v,4,50)
+      expect(path[0]).toEqual(a)
+      expect(path.at(-1)).toEqual(b)
+      expect(path[1].x).toBeGreaterThan(a.x)
+      expect(sign*path.at(-2)!.y).toBeGreaterThan(76)
+      expect(polylineLength(path)).toBeCloseTo(76+75*Math.PI,1)
+      const [reverse]=connectionPaths('loop',b,{x:0,y:sign},a,{x:-1,y:0},4,50)
+      expect(reverse).toHaveLength(path.length)
+      reverse.reverse().forEach((p,i)=>expect(distance(p,path[i])).toBeLessThan(1e-6))
+    }
+  })
+
+  it('U59 斜向断头从三弧过渡到同圆，拖动半径可反算且切点无重叠',()=>{
+    const a={x:100,y:0},u={x:1,y:0},v={x:.5,y:-Math.sqrt(3)/2}
+    const b={x:-70*v.x,y:-70*v.y}
+    const initial=outsideLoop(a,u,b,v,4)!
+    for (const r of [35,70*Math.sqrt(3),150,100*Math.sqrt(3),190]) {
+      const {handle}=outsideLoop(a,u,b,v,4,r)!
+      expect(initial.radiusAt(handle)).toBeCloseTo(r,6)
+      const [path]=connectionPaths('loop',a,u,b,v,4,r)
+      for (let i=1;i<path.length;i++) expect(distance(path[i],path[i-1])).toBeGreaterThan(1e-7)
+      for (let i=1;i<path.length-1;i++) {
+        const p=path[i-1],q=path[i],s=path[i+1]
+        const cosine=((q.x-p.x)*(s.x-q.x)+(q.y-p.y)*(s.y-q.y))/(distance(p,q)*distance(q,s))
+        expect(cosine).toBeGreaterThan(Math.cos(.041))
+      }
+    }
+  })
+
+  it('U59 外绕接通单行路只增加一段，保留高差和限速，撤销恢复原断头',()=>{
+    const {road,rules,node,segment,gen}=fixture()
+    node('a',60,0); node('b',100,0); node('c',0,76,5); node('d',0,36,5)
+    segment('ab','a','b',[],rampProfile(1))
+    segment('cd','c','d',[],rampProfile(1))
+    rules.setLaneRestriction({...defaultRestriction(road.lanes.get('ab:lane:0')!,rampProfile(1)),speedLimit:30})
+    const picks=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
+    const cmd=new RoadToolCommand('loop',picks,gen,50)
+    const before=road.serialize()
+    const {preview}=cmd.plan()
+    expect(preview).toHaveLength(1)
+    cmd.execute()
+    expect(road.nodes.size).toBe(4)
+    expect(road.segments.size).toBe(3)
+    const added=[...road.segments.values()].find(s=>s.startNodeId==='b')!
+    expect(added.centerLine).toEqual(preview[0].centerLine)
+    expect(added.elevation).toMatchObject({startZ:0,endZ:5})
+    expect(rules.laneRestrictions.get('ab:lane:0')?.speedLimit).toBe(30)
+    cmd.undo()
+    expect(road.serialize().segments).toEqual(before.segments)
   })
 
   it('U53 非平行切线按指定半径接圆弧，两端保留直线',()=>{
