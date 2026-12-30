@@ -4555,6 +4555,153 @@ test('U30: hand-drawn curved ramps meet a six-lane road without crossing its cur
   assert.deepEqual(errors,[])
 })
 
+async function roadToolFixture(t) {
+  const f=await drawingFixture(t)
+  const {page,key}=f
+  const button=name=>page.getByRole('group',{name:'道路编辑'}).getByRole('button',{name,exact:true})
+  const choose=async name=>{
+    await key('e')
+    await button(name).click()
+  }
+  const preview=async name=>{
+    const status=page.locator('.tool-result')
+    assert.ok(await button('应用').isEnabled(),await status.textContent({timeout:2000}))
+    await page.locator('.tool-preview polyline').first().waitFor({state:'attached'})
+    await page.locator('.three-viewport').screenshot({path:'e2e/.cache/'+name+'.png'})
+  }
+  const replay=async(before,count)=>{
+    const after=await sectionState(page)
+    assert.notDeepEqual(after,before)
+    await checkRenderedPaths(page,true)
+    await key('Control+z')
+    assert.deepEqual(await sectionState(page),before)
+    await key('Control+y')
+    assert.deepEqual(await sectionState(page),after)
+    await reopenRoads(page,count)
+    assert.deepEqual(await sectionState(page),after)
+    await checkRenderedPaths(page,true)
+    assert.deepEqual(f.errors,[])
+  }
+  return {...f,choose,button,preview,replay}
+}
+
+test('U49 U50: line up, remove, keep speed, undo two edits and reopen',async t=>{
+  const {page,click,key,segments,choose,button,preview,errors}=await roadToolFixture(t)
+  await click(-75,0)
+  await click(-20,24)
+  await segments(1)
+  await click(75,0)
+  await segments(2)
+  await page.evaluate(()=>{for(const lane of road.lanes.values()) rules.setLaneRestriction({
+    laneId:lane.id,speedLimit:35,markingType:'DASHED_WHITE',allowedVehicleTypes:['CAR'],
+    allowLeftChange:true,allowRightChange:true,isBusOnly:false,
+  })})
+  const original=await sectionState(page)
+  await choose('线性排列')
+  await click(-75,0)
+  await click(-20,24)
+  await click(75,0)
+  await preview('u50')
+  assert.deepEqual(await sectionState(page),original)
+  await button('应用').click()
+  const aligned=await sectionState(page)
+  assert.ok(aligned.nodes.every(n=>Math.abs(n.position.y)<.1))
+  await button('移除节点').click()
+  await click(-75,0)
+  assert.ok(await button('应用').isDisabled())
+  await click(0,0)
+  await preview('u49')
+  await key('Enter')
+  await segments(1)
+  const after=await sectionState(page)
+  assert.equal(after.nodes.length,2)
+  assert.equal(await page.evaluate(()=>[...rules.laneRestrictions.values()].filter(r=>r.speedLimit===35).length),2)
+  await checkRenderedPaths(page,true)
+  await key('Control+z')
+  assert.deepEqual(await sectionState(page),aligned)
+  await key('Control+z')
+  assert.deepEqual(await sectionState(page),original)
+  await key('Control+y')
+  await key('Control+y')
+  assert.deepEqual(await sectionState(page),after)
+  await reopenRoads(page,1)
+  assert.deepEqual(await sectionState(page),after)
+  assert.deepEqual(errors,[])
+})
+
+test('U51: arrange a closed road as four circular arcs, cancel and apply',async t=>{
+  const {page,click,key,segments,choose,button,preview,replay}=await roadToolFixture(t)
+  const points=[[-50,-30],[50,-30],[50,30],[-50,30]]
+  for (const [i,p] of [...points,points[0]].entries()) {
+    await click(...p)
+    if (i) await segments(i)
+  }
+  await segments(4)
+  const before=await sectionState(page)
+  await choose('环形排列')
+  for (const p of points) await click(...p)
+  await key('Escape')
+  assert.deepEqual(await sectionState(page),before)
+  await button('环形排列').click()
+  for (const p of points) await click(...p)
+  await page.getByLabel('半径 (m)',{exact:true}).fill('45')
+  await preview('u51')
+  await button('应用').click()
+  for (const s of (await sectionState(page)).segments) {
+    assert.ok(s.centerLine.length>20)
+    assert.ok(s.centerLine.every(p=>Math.abs(Math.hypot(p.x,p.y)-45)<.1))
+  }
+  await replay(before,4)
+})
+
+test('U52: slope by actual distance with fixed heights at both ends',async t=>{
+  const {page,click,segments,choose,button,preview,replay}=await roadToolFixture(t)
+  await click(-80,0)
+  await click(-20,0)
+  await segments(1)
+  const end=page.getByLabel('终点高程 (m)',{exact:true})
+  await end.fill('4')
+  await end.press('Enter')
+  await click(80,0)
+  await segments(2)
+  const before=await sectionState(page)
+  await choose('坡度调整')
+  await click(-80,0)
+  await click(-20,0)
+  await page.mouse.click(...await page.evaluate(()=>project(80,0,4)))
+  await preview('u52')
+  await button('应用').click()
+  const after=await sectionState(page)
+  assert.ok(Math.abs(after.nodes.find(n=>n.connectedSegmentIds.length===2).elevation-1.5)<.01)
+  await replay(before,2)
+})
+
+for(const [id,name] of [['u53','创建回路'],['u54','创建连接'],['u55','创建曲线']]) {
+  test(id.toUpperCase()+': '+name+' between separate stubs and reopen',async t=>{
+    const {page,key,click,segments,choose,button,preview,replay}=await roadToolFixture(t)
+    await key('q')
+    const loop=id==='u53'
+    await click(-80,-30)
+    await click(loop?0:-35,-30)
+    await segments(1)
+    await click(loop?0:35,30)
+    await click(loop?-80:80,30)
+    await segments(2)
+    const before=await sectionState(page)
+    await choose(name)
+    await click(loop?-12:-45,-30)
+    await click(loop?-12:45,30)
+    await preview(id)
+    await button('应用').click()
+    await segments(3)
+    const s=(await sectionState(page)).segments.find(s=>s.centerLine.length>2)
+    assert.ok(s.centerLine.length>10)
+    assert.ok(s.centerLine[1].x>s.centerLine[0].x)
+    assert.equal(s.centerLine.at(-1).x>s.centerLine.at(-2).x,!loop)
+    await replay(before,3)
+  })
+}
+
 test('U48: dragging an inserted ramp node moves both sampled curves smoothly',async t=>{
   const {page,click,key,move,segments,errors}=await drawingFixture(t)
   await key('q')

@@ -4,10 +4,35 @@
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
     <div v-if="editorStore.activeTool === 'ROAD_EDIT'" class="parallel-offset marking-brush"
       role="group" aria-label="道路编辑" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
-      <button type="button" :aria-pressed="!addingNode" @click="addingNode=false">移动与调弯</button>
-      <button type="button" :aria-pressed="addingNode" @click="addingNode=true">添加节点</button>
+      <button type="button" :aria-pressed="!editMode" @click="editMode=null">移动与调弯</button>
+      <button type="button" :aria-pressed="addingNode" @click="editMode='insert'">添加节点</button>
+      <template v-for="(label,id) in roadModes" :key="id">
+        <span v-if="id==='line' || id==='loop'" class="brush-separator"></span>
+        <button type="button" :aria-pressed="editMode===id" @click="editMode=id">{{ label }}</button>
+      </template>
       <span v-if="addingNode && splitHint">{{ splitHint }}</span>
+      <div v-if="roadTool" class="tool-actions">
+        <span>已选 {{ toolPicks.length }}</span>
+        <label v-if="toolParameter">{{ toolParameter }}
+          <input v-model.number="toolSize" type="number" placeholder="自动" min="0.1" step="0.1"
+            :aria-label="toolParameter+' (m)'" @keydown.enter.prevent.stop="applyTool(); blurHeight($event)"
+            @keydown.esc.stop="editMode=null"> m
+        </label>
+        <span v-if="toolDraft" class="tool-result" :class="{invalid:toolDraft.error}" role="status">
+          {{ toolDraft.error || toolDraft.plan?.detail }}
+        </span>
+        <button type="button" :disabled="!toolPicks.length" title="右键退回上一个选点" @click="toolPicks.pop()">退一步</button>
+        <button type="button" :disabled="!toolPicks.length" @click="roadTools.reset">清空</button>
+        <button type="button" class="tool-apply" title="Enter 应用预览" :disabled="!toolDraft?.plan || toolPending" @click="applyTool">应用</button>
+      </div>
     </div>
+    <svg v-if="roadTool && toolPicks.length" class="tool-preview" aria-hidden="true">
+      <polyline v-for="(points,i) in toolOverlay.lines" :key="i" :points="points" />
+      <g v-for="(p,i) in toolOverlay.dots" :key="i" :transform="'translate('+p.x+' '+p.y+')'">
+        <rect :x="roadTool==='slope'?-34:-11" y="-11" :width="roadTool==='slope'?68:22" height="22" rx="11" />
+        <text y="4" text-anchor="middle">{{ p.label }}</text>
+      </g>
+    </svg>
     <div v-if="editorStore.activeTool === 'ROAD_DRAW'" class="parallel-offset draw-heights"
       role="group" aria-label="画路高程" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
       <label>起点高程 <input type="number" step="0.1" aria-label="起点高程 (m)"
@@ -192,6 +217,8 @@ import { useCrossSectionEditorStore } from '@/stores/crossSectionEditorStore'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { historyStack, type HistorySessionId } from '@/commands/HistoryStack'
 import { InsertRoadNodeCommand } from '@/commands/InsertRoadNodeCommand'
+import { roadModes } from '@/commands/RoadToolCommand'
+import { useRoadTools } from '@/composables/useRoadTools'
 import {
   DrawRoadCommand,
   UpdateSegmentCommand,
@@ -379,7 +406,10 @@ async function executeHistoryCommand(
   await historyStack.execute(command, sessionId)
 }
 
-const addingNode = ref(false)
+const roadTools=useRoadTools(cameraRef,containerRef,genId)
+const {mode:editMode,tool:roadTool,picks:toolPicks,parameter:toolParameter,size:toolSize,
+  draft:toolDraft,overlay:toolOverlay,apply:applyTool,pending:toolPending}=roadTools
+const addingNode = computed(()=>editMode.value==='insert')
 const splitHint = ref('')
 const hint = computed(() => {
   switch (editorStore.activeTool) {
@@ -404,6 +434,7 @@ const hint = computed(() => {
     case 'PARALLEL_ROAD': return '输入偏移后点击路段，或从选中路段生成 · 负值换侧'
     case 'BULLDOZER': return '点击或框选路段中点、节点。删除节点会同时删除相接路段'
     case 'ROAD_EDIT':
+      if (roadTool.value) return roadTools.hint.value
       if (addingNode.value) return '点击路面添加节点 · 两侧各需 5 m · Esc 返回移动与调弯'
       return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : '选路段调弯 · 拖动节点调整位置'
     case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
@@ -927,7 +958,7 @@ let simTickInFlight = false
 const curveEnd = shallowRef<DrawSnapTarget | null>(null)
 const curveOverlay = shallowRef<SVGSVGElement | null>(null)
 const editableCurve = computed(() => {
-  if (addingNode.value) return null
+  if (editMode.value) return null
   if (!['SELECT','ROAD_EDIT'].includes(editorStore.activeTool) || roadStore.selectedSegmentIds.size !== 1) return null
   const segment = roadStore.getSegment([...roadStore.selectedSegmentIds][0])
   return segment && segment.centerLine.length>=2 ? segment : null
@@ -2468,7 +2499,6 @@ function clearInsertPreview() {
   clearSnapVisuals()
 }
 
-watch(() => editorStore.activeTool, () => { addingNode.value = false })
 watch(addingNode, clearInsertPreview)
 watch(() => roadStore.topologyVersion, () => { if (addingNode.value) clearInsertPreview() })
 
@@ -2486,6 +2516,10 @@ function pickInsertPosition(event: MouseEvent) {
 }
 
 async function handleRoadEdit(event: MouseEvent, session: HistorySessionId) {
+  if (roadTool.value) {
+    if (!event.shiftKey) roadTools.pick(pickSceneObject(event))
+    return
+  }
   if (addingNode.value) {
     if (event.shiftKey) return
     const hit = pickInsertPosition(event)
@@ -3169,6 +3203,7 @@ async function onMeshRebuildNeeded(): Promise<void> {
 
 function onContextMenu(event: MouseEvent): void {
   event.preventDefault()
+  if (roadTool.value) { toolPicks.value.pop(); return }
   if (editorStore.activeTool==='LANE_RESTRICTION') return cancelDivider()
   cancelNodeGesture()
   cancelCurveEdit()
@@ -3219,6 +3254,11 @@ function cancelOrExitDrawing(): void {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (isEditableTarget(event)) return
+  if (roadTool.value && event.key==='Enter') {
+    event.preventDefault()
+    void applyTool()
+    return
+  }
   if ((event.ctrlKey || event.metaKey) && ['z','y'].includes(event.key.toLowerCase())) cancelNodeGesture()
   if (event.key === 'Shift') {
     shiftHeld.value = true
@@ -3233,8 +3273,8 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Escape') {
-    if (addingNode.value) {
-      addingNode.value = false
+    if (editMode.value) {
+      editMode.value = null
       return
     }
     if (editorStore.activeTool==='LANE_RESTRICTION') {
@@ -3616,6 +3656,7 @@ onMounted(() => {
     neighborhood.update(cameraRef.value)
     if (trafficLabels.value && cameraRef.value) trafficLabels.value.update(cameraRef.value)
     positionCurveGuide()
+    roadTools.project()
     if (simStore.state === 'RUNNING') {
       if (!simTickInFlight) {
         simTickInFlight = true
@@ -3789,6 +3830,17 @@ onBeforeUnmount(() => {
 .brush-separator { height: 22px; border-left: 1px solid #516584; margin: 0 3px; }
 .marking-brush button { background: #222f42; }
 .marking-brush button[aria-pressed=true] { background: #185f9d; border-color: #66b9ff; }
+.tool-actions {
+  display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap;
+  width:100%; padding-top:7px; border-top:1px solid #38475e; font-size:12px;
+}
+.tool-result { white-space:normal; color:#71ebd9; }
+.tool-result.invalid { color:#ffbe85; }
+.tool-actions .tool-apply { background:#1665ae; border-color:#68bbff; }
+.tool-preview { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:4; }
+.tool-preview polyline { fill:none; stroke:#48ffe0; stroke-width:3; stroke-linejoin:round; }
+.tool-preview rect { fill:#0b4352; stroke:#76ffdf; stroke-width:2; }
+.tool-preview text { fill:white; font-size:12px; font-weight:600; }
 .draw-hud {
   position: absolute;
   bottom: 24px;

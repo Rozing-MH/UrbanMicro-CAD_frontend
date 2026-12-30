@@ -1,0 +1,157 @@
+import {createPinia,setActivePinia} from 'pinia'
+import {beforeEach,describe,expect,it} from 'vitest'
+import {HistoryStack, RoadToolCommand} from '@/commands'
+import {InsertRoadNodeCommand} from '@/commands/InsertRoadNodeCommand'
+import {useRoadNetworkStore} from '@/stores/roadNetworkStore'
+import {useTrafficRuleStore} from '@/stores/trafficRuleStore'
+import {useSimulationStore} from '@/stores/simulationStore'
+import {DEFAULT_PROFILE,rampProfile} from '@/utils/roadProfiles'
+import {createSegmentFromPoints} from '@/utils/roadGeometry'
+import {defaultRestriction} from '@/services/laneRestrictions'
+import {connectionPaths} from '@/services/roadConnections'
+import {distance,polylineLength} from '@/services/polylineGeometry'
+import type {Point2D} from '@/types/road-network'
+
+function fixture() {
+  const road=useRoadNetworkStore(),rules=useTrafficRuleStore()
+  function node(id:string,x:number,y:number,elevation=0) {
+    road.addNode({id,position:{x,y},elevation,controlMode:'NONE',connectedSegmentIds:[],polygonVertices:[]})
+  }
+  function segment(id:string,start:string,end:string,via:Point2D[]=[],profile=DEFAULT_PROFILE) {
+    const a=road.nodes.get(start)!,b=road.nodes.get(end)!
+    road.addSegment(createSegmentFromPoints({id,startNodeId:start,endNodeId:end,profile,
+      elevation:{startZ:a.elevation,endZ:b.elevation,mode:'GROUND'},centerLine:[a.position,...via,b.position]}))
+  }
+  const picks=(...ids:string[])=>ids.map(nodeId=>({nodeId}))
+  let i=0
+  const gen=()=>'new'+(++i)
+  return {road,rules,node,segment,picks,gen}
+}
+
+describe('道路编辑多工具',()=>{
+  beforeEach(()=>setActivePinia(createPinia()))
+
+  it('U49 加点再移除，重组分段线并迁移外端箭头、禁转及连接器',()=>{
+    const {road,rules,node,segment,picks,gen}=fixture()
+    node('a',0,0); node('b',100,0); node('c',100,80)
+    segment('ab','a','b'); segment('bc','b','c')
+    const laneId='ab:lane:0'
+    rules.setLaneRestriction({...defaultRestriction(road.lanes.get(laneId)!,DEFAULT_PROFILE),
+      markingRanges:[{start:.25,end:.75,type:'NONE'}]})
+    road.setLaneArrow({laneId,nodeId:'b',allowedDirections:['LEFT'],isManualOverride:true})
+    rules.addTurnRestriction({nodeId:'b',fromSegmentId:'ab',toSegmentId:'bc',restriction:'NO_RIGHT'})
+    rules.addLaneConnector({id:'link',fromLaneId:laneId,toLaneId:'bc:lane:0',fromAnchor:{x:50,y:0},toAnchor:{x:100,y:40}})
+    new InsertRoadNodeCommand('ab',{x:50,y:0},'mid',gen).execute()
+    const split=road.serialize(), prior=rules.captureSegmentRules()
+    const cmd=new RoadToolCommand('remove',picks('mid'),gen)
+    cmd.execute()
+    expect(road.nodes.has('mid')).toBe(false)
+    const merged=[...road.segments.values()].find(s=>s.startNodeId==='a')!
+    expect(merged.centerLine).toHaveLength(2)
+    const lane=merged.id+':lane:0'
+    expect(rules.laneRestrictions.get(lane)?.markingRanges).toEqual([{start:.25,end:.75,type:'NONE'}])
+    expect([...road.laneArrows.values()][0].laneId).toBe(lane)
+    expect([...rules.turnRestrictions.values()][0].fromSegmentId).toBe(merged.id)
+    expect(rules.laneConnectors.get('link')?.fromLaneId).toBe(lane)
+    expect(rules.laneConnectors.get('link')?.fromAnchor.x).toBeCloseTo(50)
+    cmd.undo()
+    expect(road.serialize().segments).toEqual(split.segments)
+    expect(rules.captureSegmentRules()).toEqual(prior)
+  })
+
+  it('U49 拒绝 OD、限速冲突和分支，不写入历史',async()=>{
+    const {road,rules,node,segment,picks,gen}=fixture()
+    node('a',0,0); node('b',50,0); node('c',100,0)
+    segment('ab','a','b'); segment('bc','b','c')
+    const history=new HistoryStack(),session=history.startSession()
+    const run=()=>history.execute(new RoadToolCommand('remove',picks('b'),gen),session)
+    useSimulationStore().setODMatrix({pairs:[{fromNodeId:'a',toNodeId:'b',volumePerHour:20}]})
+    await expect(run()).rejects.toThrow(/OD/)
+    useSimulationStore().setODMatrix({pairs:[]})
+    rules.setLaneRestriction({...defaultRestriction(road.lanes.get('ab:lane:0')!,DEFAULT_PROFILE),speedLimit:25})
+    const original=road.serialize()
+    await expect(run()).rejects.toThrow(/规则不同/)
+    expect(road.serialize()).toEqual(original)
+    node('d',50,40); segment('bd','b','d')
+    await expect(run()).rejects.toThrow(/两段/)
+    expect(history.canUndo()).toBe(false)
+  })
+
+  it('U49 对称双向道路可以反向绘制，单行不得反接',()=>{
+    const {road,node,segment,picks,gen}=fixture()
+    node('a',0,0); node('b',50,0); node('c',100,0)
+    segment('ab','a','b'); segment('cb','c','b')
+    const command=new RoadToolCommand('remove',picks('b'),gen)
+    expect(command.plan().preview[0].endNodeId).toBe('c')
+    road.updateSegment('cb',{profile:rampProfile(1)})
+    expect(()=>command.plan()).toThrow(/单行/)
+  })
+
+  it('U50 移动节点时保留支路和两端，拒绝压缩至不足 5 m',()=>{
+    const {road,node,segment,picks,gen}=fixture()
+    node('a',0,0); node('b',25,20); node('c',100,0); node('d',50,75)
+    segment('ab','a','b'); segment('bc','b','c'); segment('db','d','b')
+    const cmd=new RoadToolCommand('line',picks('a','b','c'),gen)
+    cmd.execute()
+    expect(road.segments.get('db')?.centerLine).toEqual([{x:50,y:75},{x:50,y:0}])
+    cmd.undo()
+    road.updateNode('c',{position:{x:8,y:0}})
+    expect(()=>cmd.plan()).toThrow(/5m/)
+  })
+
+  it('U51 半径容不下路幅时原路保留',()=>{
+    const {road,node,segment,picks,gen}=fixture()
+    node('a',0,0); node('b',50,0); node('c',50,50)
+    segment('ab','a','b'); segment('bc','b','c')
+    const before=road.serialize()
+    expect(()=>new RoadToolCommand('circle',picks('a','b','c'),gen,3).plan()).toThrow(/半径/)
+    expect(road.serialize()).toEqual(before)
+  })
+
+  it('U52 按折线里程调坡，不改平面，检查旁支坡度',()=>{
+    const {road,node,segment,picks,gen}=fixture()
+    node('a',0,0); node('b',60,0); node('c',160,0,4)
+    segment('ab','a','b',[{x:30,y:40}]); segment('bc','b','c')
+    const cmd=new RoadToolCommand('slope',picks('c','b','a'),gen)
+    const next=cmd.plan().network
+    expect(next.nodes.get('b')?.elevation).toBeCloseTo(2)
+    expect(next.segments.get('ab')?.centerLine).toEqual(road.segments.get('ab')?.centerLine)
+    node('d',60,-20); segment('bd','b','d')
+    expect(()=>cmd.plan()).toThrow(/坡度/)
+  })
+
+  it('U53 非平行切线按指定半径接圆弧，两端保留直线',()=>{
+    const [line]=connectionPaths('loop',{x:0,y:0},{x:1,y:0},{x:60,y:45},{x:0,y:1},4,15)
+    expect(line[1]).toEqual({x:45,y:0})
+    expect(line.at(-2)).toEqual({x:60,y:15})
+    for (const p of line.slice(1,-1)) expect(distance(p,{x:45,y:15})).toBeCloseTo(15)
+    expect(polylineLength(line)).toBeCloseTo(75+Math.PI*7.5,2)
+  })
+
+  it('U54 公切线两侧接顺，拒绝过小的半径',()=>{
+    const a={x:0,y:0},b={x:100,y:60},u={x:1,y:0}
+    const [line]=connectionPaths('connect',a,u,b,u,4,20)
+    const i=line.findIndex((p,i)=>i>0 && distance(p,line[i-1])>10)
+    expect(i).toBeGreaterThan(2)
+    const theta=(i:number)=>Math.atan2(line[i].y-line[i-1].y,line[i].x-line[i-1].x)
+    expect(Math.abs(theta(i-1)-theta(i))).toBeLessThan(.021)
+    expect(Math.abs(theta(i+1)-theta(i))).toBeLessThan(.021)
+    expect(()=>connectionPaths('connect',a,u,b,u,4,3)).toThrow(/半径/)
+  })
+
+  it('U55 曲线不反接单行，预览不写入，重做编号不漂移',()=>{
+    const {road,node,segment,gen}=fixture()
+    node('a',-50,0); node('b',0,0); node('c',80,30); node('d',130,30)
+    segment('ab','a','b',[],rampProfile(1)); segment('cd','c','d',[],rampProfile(1))
+    const ends=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
+    expect(()=>new RoadToolCommand('curve',[...ends].reverse(),gen).plan()).toThrow(/单行/)
+    const cmd=new RoadToolCommand('curve',ends,gen,30)
+    expect(cmd.plan().preview[0].centerLine).toHaveLength(65)
+    expect(road.segments.size).toBe(2)
+    cmd.execute()
+    const saved=road.serialize()
+    cmd.undo()
+    cmd.execute()
+    expect(road.serialize().segments).toEqual(saved.segments)
+  })
+})

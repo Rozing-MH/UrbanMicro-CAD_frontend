@@ -1,0 +1,126 @@
+import { computed, ref, shallowRef, watch, type Ref } from 'vue'
+import { Vector3, type PerspectiveCamera } from 'three'
+import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
+import { useEditorStateStore } from '@/stores/editorStateStore'
+import { historyStack } from '@/commands/HistoryStack'
+import { isConnection, RoadToolCommand, type RoadMode, type RoadPick } from '@/commands/RoadToolCommand'
+import { roadSections } from '@/services/roadElevation'
+import { outward } from '@/services/roadConnections'
+import { polylineLength, projectArcOnPolyline } from '@/services/polylineGeometry'
+import type { Point2D } from '@/types/road-network'
+
+const hints:Record<RoadMode,string>={
+  remove:'点选两段之间的节点 · 保留线位并合并路段',
+  line:'按顺序选至少 3 个节点 · 固定首尾，等距拉直',
+  circle:'沿环依次选至少 3 个节点 · 围绕选点中心均布，不补缺口',
+  slope:'沿路逐个选至少 3 个相邻节点 · 固定首尾高程',
+  loop:'依次点两段靠近路端处 · 直线 — 圆弧 — 直线',
+  connect:'依次点两段靠近路端处 · 圆弧 — 直线 — 圆弧',
+  curve:'依次点两段靠近路端处 · 曲线与两端相切',
+}
+
+type Hit={nodeId?:string;segmentId?:string;point:Point2D}
+type Overlay={lines:string[];dots:{x:number;y:number;label:string}[]}
+
+export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HTMLElement|null>,genId:()=>string) {
+  const road=useRoadNetworkStore(), editor=useEditorStateStore()
+  const mode=ref<RoadMode|'insert'|null>(null)
+  const tool=computed(()=>mode.value==='insert'?null:mode.value)
+  const picks=ref<RoadPick[]>([])
+  const size=ref<number|''>('')
+  const pending=ref(false)
+  const overlay=shallowRef<Overlay>({lines:[],dots:[]})
+  const hint=computed(()=>tool.value?hints[tool.value]+' · Esc 退出':'')
+  const parameter=computed(()=>{
+    if (tool.value==='curve') return '控制距'
+    if (tool.value==='loop' && picks.value.length===2) {
+      const [a,b]=picks.value.map(p=>road.segments.get(p.segmentId!))
+      if (a && b) {
+        const u=outward(a,picks.value[0].nodeId), v=outward(b,picks.value[1].nodeId)
+        if (Math.abs(u.x*v.y-u.y*v.x)<1e-7) return '延伸'
+      }
+    }
+    return ['circle','loop','connect'].includes(tool.value ?? '')?'半径':''
+  })
+  function reset() {
+    picks.value=[]
+    size.value=''
+  }
+  watch(mode,reset,{flush:'sync'})
+  watch(()=>editor.activeTool,()=>{mode.value=null})
+  watch(()=>road.topologyVersion,()=>{ if (tool.value) reset() })
+  function warn(message:string) {
+    editor.showNotification({type:'warning',message,durationMs:2800})
+  }
+  function pick(hit:Hit|null) {
+    const m=tool.value
+    if (!m || pending.value) return
+    let nodeId=hit?.nodeId, segmentId=hit?.segmentId
+    if (isConnection(m)) {
+      if (nodeId) {
+        const ids=road.nodes.get(nodeId)?.connectedSegmentIds
+        if (ids?.length!==1) return warn('请点路段靠近该节点的路面，指定接入方向')
+        segmentId=ids[0]
+      } else if (segmentId && hit) {
+        const s=road.segments.get(segmentId)!
+        const arc=projectArcOnPolyline(hit.point,s.centerLine)!
+        nodeId=arc<polylineLength(s.centerLine)/2?s.startNodeId:s.endNodeId
+      }
+    }
+    if (!nodeId) return warn(isConnection(m)?'请点选路段或独立路端':'请点选道路节点')
+    const i=picks.value.findIndex(p=>p.nodeId===nodeId)
+    if (i>=0) { picks.value.splice(i,1); return }
+    if (m==='remove') picks.value=[]
+    if (isConnection(m) && picks.value.length===2) picks.value.pop()
+    picks.value.push({nodeId,segmentId})
+  }
+  const draft=computed(()=>{
+    const m=tool.value
+    if (!m || picks.value.length<(m==='remove'?1:isConnection(m)?2:3)) return null
+    const command=new RoadToolCommand(m,[...picks.value],genId,size.value===''?undefined:size.value)
+    try { return {command,plan:command.plan()} }
+    catch (e) { return {error:e instanceof Error?e.message:'无法生成预览'} }
+  })
+  async function apply() {
+    const command=draft.value?.command, session=editor.historySessionId
+    if (!command || session===null || pending.value) return
+    pending.value=true
+    try {
+      await historyStack.execute(command,session)
+      reset()
+    } catch (e) { warn(e instanceof Error?e.message:'请重新选择') }
+    finally { pending.value=false }
+  }
+
+  // 投影结果仅在相机、选点或草稿变化时更新，预览不参与 Three 拾取。
+  const geometry=computed(()=>{
+    const plan=draft.value?.plan
+    const lines=plan?.preview.map(s=>roadSections(s.centerLine,s.elevation)) ?? []
+    const dots=picks.value.flatMap(({nodeId},i)=>{
+      const n=plan?.network.nodes.get(nodeId) ?? road.nodes.get(nodeId)
+      if (!n) return []
+      const label=tool.value==='slope'?n.elevation.toFixed(2)+' m':String(i+1)
+      return [{...n.position,z:n.elevation,label}]
+    })
+    return {lines,dots}
+  })
+  let last:typeof geometry.value|undefined, view=''
+  function project() {
+    if (!tool.value || !camera.value || !container.value) return
+    const cam=camera.value, w=container.value.clientWidth,h=container.value.clientHeight
+    const key=[w,h,...cam.matrixWorld.elements,...cam.projectionMatrix.elements].join()
+    const g=geometry.value
+    if (last===g && view===key) return
+    last=g
+    view=key
+    const point=(p:Point2D & {z:number})=>{
+      const v=new Vector3(p.x,p.z,p.y).project(cam)
+      return {x:(1+v.x)*w/2,y:(1-v.y)*h/2}
+    }
+    overlay.value={
+      lines:g.lines.map(line=>line.map(p=>{const {x,y}=point(p); return x+','+y}).join(' ')),
+      dots:g.dots.map(p=>({...point(p),label:p.label})),
+    }
+  }
+  return {mode,tool,hint,picks,parameter,size,pending,draft,overlay,reset,pick,apply,project}
+}

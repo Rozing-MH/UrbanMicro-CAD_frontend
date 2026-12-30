@@ -1,3 +1,4 @@
+export { RoadToolCommand } from './RoadToolCommand'
 export { InsertRoadNodeCommand } from './InsertRoadNodeCommand'
 export { ClearLegacyCrosswalkCommand } from './ClearLegacyCrosswalkCommand'
 export { JoinRampCommand } from './JoinRampCommand'

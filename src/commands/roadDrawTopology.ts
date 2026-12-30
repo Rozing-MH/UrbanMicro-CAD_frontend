@@ -113,7 +113,7 @@ export function planInsertNode(base: RoadNetwork, hostId: string, point: Point2D
   return { network, splitHosts }
 }
 
-function finishTopology(base: RoadNetwork, planned: RoadNetwork, affected: Set<string>,
+export function finishTopology(base: RoadNetwork, planned: RoadNetwork, affected: Set<string>,
   splitHosts: Map<string, RoadSegment[]>, mergedNodeIds: string[]) {
   for (const piece of planned.segments.values()) {
     if (base.segments.has(piece.id)) continue
@@ -294,14 +294,14 @@ function sameIds(current: string[], next: string[]): boolean {
   return current.length === next.length && current.every((id, index) => id === next[index])
 }
 
-function addSegment(network: RoadNetwork, segment: RoadSegment): void {
+export function addSegment(network: RoadNetwork, segment: RoadSegment): void {
   network.segments.set(segment.id, segment)
   for (const lane of createLanesForSegment(segment)) network.lanes.set(lane.id, lane)
   for (const halfEdge of buildHalfEdgesForSegment(segment)) network.halfEdges.set(halfEdge.id, halfEdge)
 }
 
 /** 删除路段及其车道、箭头、半边（节点连接在 finalizeConnectivity 统一重建） */
-function removeSegment(network: RoadNetwork, segmentId: string): void {
+export function removeSegment(network: RoadNetwork, segmentId: string): void {
   network.segments.delete(segmentId)
   for (const [laneId, lane] of Array.from(network.lanes)) {
     if (lane.segmentId !== segmentId) continue
