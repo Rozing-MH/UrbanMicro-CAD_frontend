@@ -13,19 +13,19 @@ const cross = (a:P,b:P) => a.x*b.y-a.y*b.x
 const dot = (a:P,b:P) => a.x*b.x+a.y*b.y
 const angle = (d:P) => Math.atan2(d.y,d.x)
 
-export function circleArc(center:P,radius:number,start:number,sweep:number):P[] {
-  const count = Math.max(2,Math.ceil(Math.abs(sweep)/.04))
+export function circleArc(center:P,radius:number,start:number,sweep:number,maxStep=.04):P[] {
+  const count = Math.max(2,Math.ceil(Math.abs(sweep)/maxStep))
   return Array.from({length:count+1},(_,i)=>{
     const theta = start+sweep*i/count
     return {x:center.x+radius*Math.cos(theta),y:center.y+radius*Math.sin(theta)}
   })
 }
 
-function arc(c:P,a:P,b:P,sign:number) {
+function arc(c:P,a:P,b:P,sign:number,maxStep=.04) {
   if (distance(a,b)<1e-6) return [a]
   const start=angle(sub(a,c)), end=angle(sub(b,c))
   const sweep=sign*((sign*(end-start)+tau)%tau)
-  return [a,...circleArc(c,distance(a,c),start,sweep).slice(1,-1),b]
+  return [a,...circleArc(c,distance(a,c),start,sweep,maxStep).slice(1,-1),b]
 }
 
 /** 沿线段向外的单位切向，跳过重复的端点采样。 */
@@ -38,8 +38,8 @@ export function outward(seg:RoadSegment,id:string) {
 }
 
 // u 为出发方向，v 为驶入下一段的方向。两条延长线在两个断头的后方相交时，
-// 按 u → -v → -u → v 绕外侧。直角断头对应三个同向的四分之一圆。
-export function outsideLoop(a:P,u:P,b:P,v:P,halfWidth:number,size?:number) {
+// 两个切点到交点等距。只在端头沿切线补足距离，中间始终是一段同心大圆弧。
+export function outsideLoop(a:P,u:P,b:P,v:P,halfWidth:number,size?:number,foldback=false) {
   const det=cross(u,v)
   if (Math.abs(det)<1e-7) return
   const delta=sub(b,a)
@@ -48,35 +48,32 @@ export function outsideLoop(a:P,u:P,b:P,v:P,halfWidth:number,size?:number) {
   const sign=-Math.sign(det)
   const turn=Math.atan2(Math.abs(det),dot(u,v))
   const factor=Math.tan(turn/2)
-  const min=halfWidth+.2
-  const radius=size ?? Math.max(min,Math.min(distance(a,b)*.4,Math.max(first,last)/factor))
-  // 半径较大时沿原路延伸，多出的长度移到外弧之前和之后，避免折回。
+  const min=Math.max(halfWidth+.2,Math.max(first,last)/factor)
+  const minInput=Math.ceil((min-1e-7)*10)/10
+  const radius=foldback ? min+(size ?? Math.max(5,distance(a,b)*.25))/factor : Math.max(min,size ?? min)
   const reach=radius*factor
-  const p=offset(a,u,Math.max(0,reach-first))
-  const q=offset(b,v,-Math.max(0,reach-last))
-  const c=offset(p,normal(u),sign*radius)
-  const d=offset(q,normal(v),sign*radius)
-  const center=offset(c,v,-Math.max(0,last-reach))
-  // 把手落在第一弯，沿出发方向的位移随半径单调增加，斜交时也能往返拖动。
-  const angle=Math.min(Math.PI/2,(Math.PI-turn)*2/3)
-  const forward=Math.sin(angle)
-  const handle=offset(offset(c,u,radius*forward),normal(u),-sign*radius*Math.cos(angle))
+  const p=reach-first>1e-7 ? offset(a,u,reach-first) : a
+  const q=reach-last>1e-7 ? offset(b,v,last-reach) : b
+  const center=offset(p,normal(u),sign*radius)
+  // 把手随大弧中点沿角平分线移动，反算时计入圆心的平移。
+  const origin=offset(a,u,-first)
+  const direction=sub(u,v)
+  const length=Math.hypot(direction.x,direction.y)
+  const handle=offset(center,direction,radius/length)
 
   function radiusAt(point:P) {
-    const projection=dot(sub(point,a),u)
-    const r=projection/forward
-    return r*factor<=first ? r : (projection+first)/(forward+factor)
+    return dot(sub(point,origin),direction)/(length*(1+Math.hypot(1,factor)))
   }
   function line() {
-    const s=sign*radius
-    const points=[a,
-      ...arc(c,p,offset(c,normal(v),s),sign),
-      ...arc(center,offset(center,normal(v),s),offset(center,normal(u),s),sign),
-      ...arc(d,offset(d,normal(u),s),q,sign),b]
-    // 共圆或直段收缩为零时只留一个切点。
-    return points.filter((point,i)=>!i || distance(point,points[i-1])>1e-7)
+    if (!foldback && size!==undefined && size<min-1e-7) {
+      throw new Error('两端相切需要半径至少 '+minInput.toFixed(1)+' m，可留空自动计算')
+    }
+    const points=arc(center,p,q,sign,.02)
+    if (p!==a) points.unshift(a)
+    if (q!==b) points.push(b)
+    return points
   }
-  return {radius,min,center:c,handle,radiusAt,line}
+  return {radius,min,minInput,center,handle,radiusAt,line}
 }
 
 // 其余接法用一条圆弧和两侧直线。圆心必须同时落在两条切线的等距偏移线上。
@@ -87,7 +84,10 @@ function loops(a:P,u:P,b:P,v:P,r:number,extension:number) {
     const lateral=cross(u,delta), along=dot(u,delta)
     const p=offset(a,u,extension+Math.max(0,along))
     const q=offset(b,v,-extension+Math.min(0,along))
-    return [[a,...arc(offset(p,normal(u),lateral/2),p,q,Math.sign(lateral)),b]]
+    const points=arc(offset(p,normal(u),lateral/2),p,q,Math.sign(lateral),.02)
+    if (distance(a,p)>1e-7) points.unshift(a)
+    if (distance(q,b)>1e-7) points.push(b)
+    return [points]
   }
   const paths:P[][]=[]
   for (const sign of [-1,1]) {
@@ -115,24 +115,24 @@ function connections(a:P,u:P,b:P,v:P,r:number) {
   return paths
 }
 
-export function connectionPaths(mode:ConnectionMode,a:P,u:P,b:P,v:P,halfWidth:number,size?:number) {
+export function connectionPaths(mode:ConnectionMode,a:P,u:P,b:P,v:P,halfWidth:number,size?:number,foldback?:boolean) {
   const gap=distance(a,b)
   if (gap<1e-5) throw new Error('请选择两个不同位置的路端')
   const parallel=mode==='loop' && Math.abs(cross(u,v))<1e-7
   if (parallel && dot(u,v)>0) throw new Error('回路需要相向折返或相交的切线，可改用创建连接')
-  const outside=mode==='loop' && outsideLoop(a,u,b,v,halfWidth,size)
+  const outside=mode==='loop' && outsideLoop(a,u,b,v,halfWidth,size,foldback)
   const radius=parallel ? Math.abs(cross(u,sub(b,a)))/2 : outside ? outside.radius : size ?? Math.max(halfWidth+1,gap*.25)
   if (mode!=='curve' && radius<=halfWidth+.1) throw new Error('半径小于路幅所需空间，请加大半径或路端间距')
   const handle=size ?? gap*.4
   const paths=mode==='curve'
     ? [buildCubicCenterLine(a,offset(a,u,handle),offset(b,v,-handle),b,64)]
     : outside ? [outside.line()]
-    : mode==='loop' ? loops(a,u,b,v,radius,size ?? Math.max(5,gap*.25))
+    : mode==='loop' ? loops(a,u,b,v,radius,foldback===false ? 0 : size ?? Math.max(5,gap*.25))
     : connections(a,u,b,v,radius)
   return paths.filter(line=>fitsRoadWidth(line,halfWidth)).sort((a,b)=>polylineLength(a)-polylineLength(b))
 }
 
-export function fitsRoadWidth(line:P[],halfWidth:number) {
+function fitsRoadWidth(line:P[],halfWidth:number) {
   return !polylineSelfIntersects(line) && line.every((p,i)=>{
     if (!i || i===line.length-1) return true
     const prev=line[i-1], next=line[i+1]

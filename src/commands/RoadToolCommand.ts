@@ -10,7 +10,6 @@ import { polylineLength } from '@/services/polylineGeometry'
 import { rampElevationMode, slopePercent, slopeWarning } from '@/services/drawingInteractionService'
 import { arrangeRoadNodes, type ArrangeMode } from './arrangeRoadNodes'
 import { removeRoadNode } from './removeRoadNode'
-import { createRoadRing } from './createRoadRing'
 import { captureRoadNetwork, planDrawRoadTopology } from './roadDrawTopology'
 import { migrateSplitRules } from './splitRoadRules'
 
@@ -28,7 +27,7 @@ export function isConnection(mode:RoadMode):mode is ConnectionMode {
 }
 
 function connect({network:base,rules}:Snapshot,mode:ConnectionMode,nodes:RoadNode[],picks:RoadPick[],
-  genId:()=>string,size?:number,roundabout=false):Plan {
+  genId:()=>string,size?:number,foldback?:boolean):Plan {
   const [a,b]=nodes
   const [from,to]=picks.map(({nodeId,segmentId})=>{
     const s=base.segments.get(segmentId ?? '')
@@ -47,10 +46,7 @@ function connect({network:base,rules}:Snapshot,mode:ConnectionMode,nodes:RoadNod
   const forward=permits(from,a.id===from.endNodeId) && permits(to,b.id===to.startNodeId) && permits(from,true)
   const backward=permits(from,a.id===from.startNodeId) && permits(to,b.id===to.endNodeId) && permits(from,false)
   if (!forward && !backward) throw new Error('单行方向不通，请交换选取顺序或换一个路端')
-  if (mode==='loop' && roundabout) {
-    return {...createRoadRing(base,a,b,from,to,genId,size),rules}
-  }
-  const paths=connectionPaths(mode,a.position,u,b.position,v,profile.totalWidth/2,size)
+  const paths=connectionPaths(mode,a.position,u,b.position,v,profile.totalWidth/2,size,foldback)
   let reason='两端方向或间距不适合此线形，请调整参数或切换连接方式'
   for (const centerLine of paths) {
     const length=polylineLength(centerLine)
@@ -94,7 +90,7 @@ export class RoadToolCommand implements ICommand {
   private after?:Snapshot
 
   constructor(private mode:RoadMode,private picks:RoadPick[],private genId:()=>string,private size?:number,
-    private roundabout=false) {}
+    private foldback?:boolean) {}
 
   plan(state=snapshot()):Plan {
     const {mode,picks,size}=this
@@ -107,7 +103,7 @@ export class RoadToolCommand implements ICommand {
     if (new Set(nodes).size!==nodes.length) throw new Error('请勿重复选择同一节点')
     if (isConnection(mode)) {
       if (nodes.length!==2) throw new Error('请依次选择两个路端')
-      return connect(state,mode,nodes,picks,this.genId,size,this.roundabout)
+      return connect(state,mode,nodes,picks,this.genId,size,this.foldback)
     }
     if (mode==='remove') {
       if (nodes.length!==1) throw new Error('请选择一个中间节点')

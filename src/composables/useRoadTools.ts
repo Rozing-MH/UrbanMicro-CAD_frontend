@@ -3,11 +3,10 @@ import { Vector3, type PerspectiveCamera } from 'three'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useEditorStateStore } from '@/stores/editorStateStore'
 import { historyStack } from '@/commands/HistoryStack'
-import { ringFrame } from '@/commands/createRoadRing'
 import { isConnection, RoadToolCommand, type RoadMode, type RoadPick } from '@/commands/RoadToolCommand'
 import { roadSections } from '@/services/roadElevation'
 import { roadCycles, roadNodePath } from '@/services/roadNodePath'
-import { outsideLoop } from '@/services/roadConnections'
+import { outsideLoop, outward } from '@/services/roadConnections'
 import { polylineLength, projectArcOnPolyline } from '@/services/polylineGeometry'
 import type { Point2D } from '@/types/road-network'
 
@@ -31,7 +30,7 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
   const tool=computed(()=>mode.value==='insert'?null:mode.value)
   const picks=ref<RoadPick[]>([])
   const manual=ref(false)
-  const roundabout=ref(false)
+  const loopChoice=ref<boolean>()
   const size=ref<number|''>('')
   const frame=computed(()=>{
     if (tool.value!=='loop' || picks.value.length!==2) return
@@ -40,25 +39,23 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
     const from=road.segments.get(p.segmentId!), to=road.segments.get(q.segmentId!)
     if (!a || !b || !from || !to) return
     try {
-      const f=ringFrame(a,b,from,to)
-      const {u,v}=f
+      const u=outward(from,a.id), v=outward(to,b.id)
       const parallel=Math.abs(u.x*v.y-u.y*v.x)<1e-7 && u.x*v.x+u.y*v.y>0
       const outside=outsideLoop(a.position,u,b.position,{x:-v.x,y:-v.y},from.profile.totalWidth/2,size.value || undefined)
-      return {...f,z:(a.elevation+b.elevation)/2,parallel,outside}
+      return {z:(a.elevation+b.elevation)/2,parallel,outside}
     }
     catch { return undefined } // 由命令显示具体错误
   })
-  const loopLabel=computed(()=>frame.value?.parallel?'U 型 / 折返':frame.value?.outside?'外绕回路':'连续回路')
-  const sizeHint=computed(()=>!roundabout.value && frame.value?.outside ? frame.value.outside.radius.toFixed(1) : '自动')
+  const foldback=computed({
+    get:()=>loopChoice.value ?? frame.value?.parallel ?? false,
+    set:(value:boolean)=>{loopChoice.value=value},
+  })
   const guide=computed(()=>{
     const f=frame.value
-    if (!f) return
-    if (!roundabout.value) return f.outside && {...f.outside,max:Infinity,z:f.z}
-    if (f.max<f.min) return
-    const r=size.value || f.radius
-    return {...f,handle:{x:f.center.x+f.normal.x*r,y:f.center.y+f.normal.y*r},
-      radiusAt:(point:Point2D)=>Math.hypot(point.x-f.center.x,point.y-f.center.y)}
+    if (!f?.outside || foldback.value) return
+    return {...f.outside,z:f.z}
   })
+  const sizeHint=computed(()=>guide.value?.minInput.toFixed(1) ?? '自动')
   const auto=computed(()=>!manual.value && (tool.value==='line' || tool.value==='slope'))
   const autoRing=computed(()=>!manual.value && tool.value==='circle')
   const ringIndex=ref(0)
@@ -91,8 +88,9 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
   const overlay=shallowRef<Overlay>({lines:[],dots:[]})
   const hint=computed(()=>{
     if (!tool.value) return ''
-    if (tool.value==='loop' && roundabout.value) return '独立环岛 · 两侧引路接入 · 拖橙点调整半径'
-    if (tool.value==='loop' && frame.value?.outside) return '沿两端外侧绕行 · 拖橙点调整弯道半径 · Esc 退出'
+    if (tool.value==='loop' && foldback.value) return 'U 型折返 · 直线 — 圆弧 — 直线 · Esc 退出'
+    if (guide.value) return '单圆弧 · 拖橙点调半径 · 最小 '+sizeHint.value+' m'
+    if (frame.value?.parallel) return '半圆直连 · 半径为两路横向间距的一半'
     if (autoRing.value) return '点击环上任一节点或路段 · 自动选中整圈 · Esc 退出'
     if (!auto.value) return hints[tool.value]+' · Esc 退出'
     const action=['点选起点','点选终点','再点可更换终点'][picks.value.length]
@@ -100,17 +98,18 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
   })
   const parameter=computed(()=>{
     if (tool.value==='curve') return '控制距'
-    if (tool.value==='loop' && !roundabout.value && frame.value?.parallel) return '延伸'
+    if (frame.value?.parallel) return foldback.value?'延伸':''
+    if (frame.value?.outside && foldback.value) return '延伸'
     return ['circle','loop','connect'].includes(tool.value ?? '')?'半径':''
   })
   function reset() {
     picks.value=[]
-    roundabout.value=false
+    loopChoice.value=undefined
     ringIndex.value=0
     size.value=''
   }
   watch(mode,()=>{manual.value=false; reset()},{flush:'sync'})
-  watch([roundabout,parameter],()=>{size.value=''},{flush:'sync'})
+  watch([foldback,parameter],()=>{size.value=''},{flush:'sync'})
   watch(manual,reset,{flush:'sync'})
   watch(()=>editor.activeTool,()=>{mode.value=null})
   watch(()=>road.topologyVersion,()=>{ if (tool.value) reset() })
@@ -159,32 +158,30 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
     if (autoRing.value && !selection.value.length) return {error:'此处不在闭合环路上，可切换逐点选择'}
     if (!selection.value.length) return {error:'起终点之间没有相连的道路，请更换终点'}
     if (auto.value && selection.value.length===2) return {error:'两点间没有中间节点，请换远一点的终点'}
-    const command=new RoadToolCommand(m,[...selection.value],genId,size.value===''?undefined:size.value,roundabout.value)
+    const command=new RoadToolCommand(m,[...selection.value],genId,size.value===''?undefined:size.value,foldback.value)
     try { return {command,plan:command.plan()} }
     catch (e) { return {error:e instanceof Error?e.message:'无法生成预览'} }
   })
   async function apply() {
     const command=draft.value?.command, session=editor.historySessionId
     if (!command || session===null || pending.value) return
-    const newRing=tool.value==='loop' && roundabout.value
     pending.value=true
     try {
       await historyStack.execute(command,session)
       reset()
-      if (newRing && mode.value==='loop' && historyStack.isSessionActive(session)) mode.value='circle'
     } catch (e) { warn(e instanceof Error?e.message:'请重新选择') }
     finally { pending.value=false }
   }
 
   function dragRadius(event:PointerEvent) {
     const f=guide.value,cam=camera.value,rect=container.value?.getBoundingClientRect()
-    if (!f || !cam || !rect || f.max<f.min || !(event.buttons&1)) return
+    if (!f || !cam || !rect || !(event.buttons&1)) return
     const p=new Vector3((event.clientX-rect.left)*2/rect.width-1,1-(event.clientY-rect.top)*2/rect.height,.5)
       .unproject(cam).sub(cam.position)
     if (Math.abs(p.y)<1e-8) return
     p.multiplyScalar((f.z-cam.position.y)/p.y).add(cam.position)
     const r=f.radiusAt({x:p.x,y:p.z})
-    size.value=Math.min(f.max,Math.max(f.min,Math.round(r*10)/10))
+    size.value=Math.max(f.minInput,Math.round(r*10)/10)
   }
 
   // 投影结果仅在相机、选点或草稿变化时更新，预览不参与 Three 拾取。
@@ -232,5 +229,5 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
     }
   }
   return {mode,tool,hint,picks,manual,selected,parameter,size,pending,draft,overlay,reset,pick,apply,project,
-    rings,ringIndex,roundabout,loopLabel,sizeHint,dragRadius}
+    rings,ringIndex,foldback,sizeHint,dragRadius}
 }

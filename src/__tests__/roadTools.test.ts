@@ -46,56 +46,31 @@ describe('道路编辑多工具',()=>{
     expect(roadCycles(road,'a')).toEqual([])
   })
 
-  it('U58 两侧相切接入异高单行路，闭环可遍历，原道路和限速保留',()=>{
-    const {road,rules,node,segment,gen}=fixture()
-    node('a',-120,-12); node('b',-60,0); node('c',60,0,4); node('d',120,-12,4)
-    segment('ab','a','b',[],rampProfile(1))
-    segment('cd','c','d',[],rampProfile(1))
-    rules.setLaneRestriction({...defaultRestriction(road.lanes.get('ab:lane:0')!,rampProfile(1)),speedLimit:30})
-    const before=road.serialize()
-    const picks=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
-    const cmd=new RoadToolCommand('loop',picks,gen,25,true)
-    const {preview}=cmd.plan()
-    expect(preview).toHaveLength(6)
-    const [entry,exit]=preview.slice(4)
-    for (const [s,sign,i] of [[entry,1,1],[exit,-1,exit.centerLine.length-1]] as const) {
-      const p=s.centerLine[i-1],q=s.centerLine[i]
-      expect(Math.abs((q.y-p.y)/(q.x-p.x)-sign*.2)).toBeLessThan(.025)
+  it('U61 平行错位路端可延伸后半圆折返，也可直接相切',()=>{
+    const a={x:0,y:-30},b={x:10,y:30},u={x:1,y:0},v={x:-1,y:0}
+    for (const extension of [0,20]) {
+      const [path]=connectionPaths('loop',a,u,b,v,4,extension,extension>0)
+      const center={x:10+extension,y:0}
+      for (const p of path.slice(1,extension?-1:undefined)) expect(distance(p,center)).toBeCloseTo(30,6)
+      expect(polylineLength(path)).toBeCloseTo(10+2*extension+Math.PI*30,2)
     }
-    expect(road.serialize()).toEqual(before)
-    cmd.execute()
-    const original=new Set(['a','b','c','d'])
-    const arcs=[...road.segments.values()].filter(s=>!original.has(s.startNodeId) && !original.has(s.endNodeId))
-    expect(arcs).toHaveLength(4)
-    for (const s of arcs) {
-      const ids=roadCycles(road,s.startNodeId,s.id)[0]
-      expect(ids).toHaveLength(4)
-      expect(arcs.some(next=>next.startNodeId===s.endNodeId)).toBe(true)
-      expect(s.elevation.endZ).toBe(road.nodes.get(s.endNodeId)?.elevation)
-    }
-    expect(rules.laneRestrictions.get('ab:lane:0')?.speedLimit).toBe(30)
-    const saved=road.serialize()
-    cmd.undo()
-    expect(road.serialize().segments).toEqual(before.segments)
-    cmd.execute()
-    expect(road.serialize().segments).toEqual(saved.segments)
   })
 
-  it('U58 半径、坡度与同高穿插失败均不写入半圈',()=>{
+  it('U61 外绕切换折返时延伸两端，弯道仍共用一个圆心',()=>{
+    const [path]=connectionPaths('loop',{x:100,y:0},{x:1,y:0},{x:0,y:76},{x:0,y:-1},4,20,true)
+    expect(path[1].x).toBeCloseTo(120)
+    expect(path.at(-2)!.y).toBeCloseTo(120)
+    for (const p of path.slice(1,-1)) expect(distance(p,{x:120,y:120})).toBeCloseTo(120,6)
+  })
+
+  it('U61 折返沿两端延伸，单行方向与坡度不合法时保持原路',()=>{
     const {road,node,segment,gen}=fixture()
-    node('a',-90,0); node('b',-50,0); node('c',50,0); node('d',90,0)
-    segment('ab','a','b'); segment('cd','c','d')
+    node('a',-80,-30); node('b',0,-30); node('c',0,30,40); node('d',-80,30,40)
+    segment('ab','a','b',[],rampProfile(1)); segment('cd','c','d',[],rampProfile(1))
     const ends=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
-    const apply=(r:number)=>new RoadToolCommand('loop',ends,gen,r,true).execute()
-    expect(()=>apply(3)).toThrow(/半径/)
-    expect(()=>apply(49)).toThrow(/半径/)
-    road.updateNode('c',{elevation:30})
-    expect(()=>apply(25)).toThrow(/坡度/)
-    road.updateNode('c',{elevation:0})
-    node('e',-10,-50); node('f',-10,50)
-    segment('ef','e','f')
     const before=road.serialize()
-    expect(()=>apply(25)).toThrow(/交叉/)
+    expect(()=>new RoadToolCommand('loop',ends,gen,10,true).execute()).toThrow(/坡度/)
+    expect(()=>new RoadToolCommand('loop',ends.reverse(),gen,10,true).execute()).toThrow(/单行/)
     expect(road.serialize()).toEqual(before)
   })
 
@@ -216,30 +191,36 @@ describe('道路编辑多工具',()=>{
     expect(()=>cmd.plan()).toThrow(/坡度/)
   })
 
-  it('U59 直角外绕沿两端切向转 270°，镜像和反选保持线位',()=>{
+  it('U60 直角外绕为同心 270° 圆弧，镜像与反选保持线位',()=>{
     for (const sign of [1,-1]) {
       const a={x:100,y:0}, b={x:0,y:sign*76}
       const u={x:1,y:0}, v={x:0,y:-sign}
-      const [path]=connectionPaths('loop',a,u,b,v,4,50)
+      const [path]=connectionPaths('loop',a,u,b,v,4)
       expect(path[0]).toEqual(a)
       expect(path.at(-1)).toEqual(b)
       expect(path[1].x).toBeGreaterThan(a.x)
       expect(sign*path.at(-2)!.y).toBeGreaterThan(76)
-      expect(polylineLength(path)).toBeCloseTo(76+75*Math.PI,1)
-      const [reverse]=connectionPaths('loop',b,{x:0,y:sign},a,{x:-1,y:0},4,50)
+      const center={x:100,y:100*sign}
+      expect(path.at(-2)!.y).toBeCloseTo(center.y)
+      for (const p of path.slice(0,-1)) expect(distance(p,center)).toBeCloseTo(100,7)
+      expect(polylineLength(path)).toBeCloseTo(24+150*Math.PI,1)
+      const [reverse]=connectionPaths('loop',b,{x:0,y:sign},a,{x:-1,y:0},4)
       expect(reverse).toHaveLength(path.length)
       reverse.reverse().forEach((p,i)=>expect(distance(p,path[i])).toBeLessThan(1e-6))
     }
   })
 
-  it('U59 斜向断头从三弧过渡到同圆，拖动半径可反算且切点无重叠',()=>{
+  it('U60 斜向外绕只允许两端切线，拖动半径可反算且弧中无直线',()=>{
     const a={x:100,y:0},u={x:1,y:0},v={x:.5,y:-Math.sqrt(3)/2}
     const b={x:-70*v.x,y:-70*v.y}
     const initial=outsideLoop(a,u,b,v,4)!
-    for (const r of [35,70*Math.sqrt(3),150,100*Math.sqrt(3),190]) {
-      const {handle}=outsideLoop(a,u,b,v,4,r)!
+    expect(initial.min).toBeCloseTo(100*Math.sqrt(3),6)
+    expect(()=>connectionPaths('loop',a,u,b,v,4,150)).toThrow(/半径/)
+    for (const r of [initial.min,190,250]) {
+      const {handle,center}=outsideLoop(a,u,b,v,4,r)!
       expect(initial.radiusAt(handle)).toBeCloseTo(r,6)
       const [path]=connectionPaths('loop',a,u,b,v,4,r)
+      for (const p of path.slice(1,-1)) expect(distance(p,center)).toBeCloseTo(r,7)
       for (let i=1;i<path.length;i++) expect(distance(path[i],path[i-1])).toBeGreaterThan(1e-7)
       for (let i=1;i<path.length-1;i++) {
         const p=path[i-1],q=path[i],s=path[i+1]
@@ -256,7 +237,7 @@ describe('道路编辑多工具',()=>{
     segment('cd','c','d',[],rampProfile(1))
     rules.setLaneRestriction({...defaultRestriction(road.lanes.get('ab:lane:0')!,rampProfile(1)),speedLimit:30})
     const picks=[{nodeId:'b',segmentId:'ab'},{nodeId:'c',segmentId:'cd'}]
-    const cmd=new RoadToolCommand('loop',picks,gen,50)
+    const cmd=new RoadToolCommand('loop',picks,gen,105)
     const before=road.serialize()
     const {preview}=cmd.plan()
     expect(preview).toHaveLength(1)

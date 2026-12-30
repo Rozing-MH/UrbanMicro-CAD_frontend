@@ -13,8 +13,8 @@
       <span v-if="addingNode && splitHint">{{ splitHint }}</span>
       <div v-if="roadTool" class="tool-actions">
         <template v-if="roadTool==='loop'">
-          <button type="button" :aria-pressed="!toolRoundabout" @click="toolRoundabout=false">{{ roadTools.loopLabel.value }}</button>
-          <button type="button" :aria-pressed="toolRoundabout" @click="toolRoundabout=true">独立环岛</button>
+          <button type="button" :aria-pressed="!toolFoldback" @click="toolFoldback=false">圆弧回路</button>
+          <button type="button" :aria-pressed="toolFoldback" @click="toolFoldback=true">U 型 / 折返</button>
         </template>
         <template v-if="roadTool==='line' || roadTool==='slope' || roadTool==='circle'">
           <button type="button" :aria-pressed="!toolManual" @click="toolManual=false">{{ roadTool==='circle'?'一键选环':'两点选路' }}</button>
@@ -431,7 +431,7 @@ function captureRadius(event:PointerEvent) {
 }
 const {mode:editMode,tool:roadTool,picks:toolPicks,selected:toolSelected,manual:toolManual,parameter:toolParameter,size:toolSize,
   draft:toolDraft,overlay:toolOverlay,apply:applyTool,pending:toolPending,rings:toolRings,ringIndex:toolRingIndex,
-  roundabout:toolRoundabout}=roadTools
+  foldback:toolFoldback}=roadTools
 const addingNode = computed(()=>editMode.value==='insert')
 const splitHint = ref('')
 const hint = computed(() => {
