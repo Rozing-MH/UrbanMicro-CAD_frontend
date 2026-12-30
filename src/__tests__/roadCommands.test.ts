@@ -602,6 +602,39 @@ describe('road commands', () => {
   })
 
   describe('MoveNodeCommand', () => {
+    it('U48 按里程带动切分点两侧不等距采样，远端、车道交规和历史保持一致', async () => {
+      const {road,rules} = seedNetwork(rampProfile(1))
+      const line = [0,10,39.99,41,70,100].map(x=>({x,y:0}))
+      road.updateSegment('s1',{centerLine:line})
+      rules.setLaneRestriction(makeRestriction('s1:lane:0',35))
+      const stack = new HistoryStack(), session = stack.startSession()
+      let id = 0
+      await stack.execute(new InsertRoadNodeCommand('s1',{x:40,y:0},'mid',()=>String(++id)),session)
+      const split = road.serialize(), restrictions = rules.captureSegmentRules()
+      const move = new MoveNodeCommand('mid',{x:40,y:0,z:0},{x:40,y:12,z:1})
+      const preview = move.plan()
+      expect(road.serialize()).toEqual(split)
+      await stack.execute(move,session)
+      const left = road.getSegment('1')!, right = road.getSegment('2')!
+      expect(left.centerLine).toEqual(preview.segments.get('1')!.centerLine)
+      expect(right.centerLine).toEqual(preview.segments.get('2')!.centerLine)
+      expect(left.centerLine[0]).toEqual(line[0])
+      expect(right.centerLine.at(-1)).toEqual(line.at(-1))
+      expect(left.centerLine[1].y).toBeCloseTo(1.875)
+      expect(left.centerLine.at(-2)!.y).toBeCloseTo(12,5)
+      expect(right.centerLine[1].y).toBeGreaterThan(11.98)
+      expect(right.centerLine[2].y).toBeCloseTo(6)
+      expect(left.elevation.endZ).toBe(1)
+      expect(right.elevation.startZ).toBe(1)
+      expect(rules.captureSegmentRules()).toEqual(restrictions)
+      const after = road.serialize()
+      await stack.undo(session)
+      expect(road.serialize()).toEqual({...split, version:road.topologyVersion})
+      await stack.redo(session)
+      expect(road.serialize()).toEqual({...after, version:road.topologyVersion})
+      expect(rules.captureSegmentRules()).toEqual(restrictions)
+    })
+
     it('G03 moves the entire junction, replays the far boundary and preserves lane identities', async () => {
       const { road, rules } = seedNetwork()
       road.addNode(makeNode('n3', 100, 100))

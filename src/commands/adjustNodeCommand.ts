@@ -6,7 +6,7 @@ import type { Point2D, Point3D, RoadNode, RoadSegment } from '@/types/road-netwo
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { checkRampFit, junctionHandles, junctionLayout, junctionSurface, matchesLayout, rebaseJunction } from '@/services/junctionGeometry'
 import { recalculateBoundary, reshapeWarning } from '@/services/topologyHealingService'
-import { polylineLength } from '@/services/polylineGeometry'
+import { distance, polylineLength } from '@/services/polylineGeometry'
 import { rebuildCurvedCenterLine } from '@/utils/roadGeometry'
 
 export interface NodeChanges {
@@ -22,10 +22,29 @@ type Adjustment =
   | { kind: 'radius'; radius: number }
   | { kind: 'reset' }
 
-export function reshapeSegment(seg: RoadSegment, a: RoadNode, b: RoadNode): RoadSegment {
+// 曲线拆段后只有折线采样。沿原里程平滑分配接点位移，两端权重的导数为零。
+function moveSamples(line: Point2D[], start: Point2D, end: Point2D, followJoint: boolean): Point2D[] {
+  if (!followJoint || line.length <= 2) return [start, ...line.slice(1, -1), end]
+  const length = polylineLength(line)
+  const first = line[0], last = line.at(-1)!
+  let arc = 0
+  return line.map((p, i) => {
+    if (i === 0) return start
+    if (i === line.length - 1) return end
+    arc += distance(line[i - 1], p)
+    const t = arc / (length || 1)
+    const w = t * t * (3 - 2 * t)
+    return {
+      x: p.x + (start.x - first.x) * (1 - w) + (end.x - last.x) * w,
+      y: p.y + (start.y - first.y) * (1 - w) + (end.y - last.y) * w,
+    }
+  })
+}
+
+export function reshapeSegment(seg: RoadSegment, a: RoadNode, b: RoadNode, followJoint = false): RoadSegment {
   const centerLine = seg.isCurved && seg.controlPoint
     ? rebuildCurvedCenterLine(seg, a.position, b.position)
-    : [a.position, ...seg.centerLine.slice(1,-1), b.position]
+    : moveSamples(seg.centerLine, a.position, b.position, followJoint)
   return { ...seg, startNodeId: a.id, endNodeId: b.id, centerLine, length: polylineLength(centerLine),
     meshData: undefined, elevation: { ...seg.elevation, startZ: a.elevation, endZ: b.elevation } }
 }
@@ -62,7 +81,7 @@ function planMove(node: RoadNode, from: Point3D, to: Point3D): NodeChanges {
     if (!seg || (seg.startNodeId !== node.id && seg.endNodeId !== node.id)) throw new Error('节点连接不完整')
     const a = nodes.get(seg.startNodeId), b = nodes.get(seg.endNodeId)
     if (!a || !b) throw new Error('路段缺少端点')
-    const next = reshapeSegment(seg, a, b)
+    const next = reshapeSegment(seg, a, b, node.connectedSegmentIds.length > 1)
     segments.set(id, next)
     changes.segments.set(id, next)
     affected.add(a.id)
