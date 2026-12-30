@@ -108,12 +108,6 @@ function bayi() {
   const builder=networkBuilder()
   const {node,road,topology}=builder
   const bridge=deck(4,'八一大桥 · 阳明路')
-  const throat=mainRoadProfile(2)
-  throat.name='阳明路 · 桥头双向两车道'
-  throat.id='bayi-throat'
-  throat.median=bridge.median
-  throat.sidewalk=bridge.sidewalk
-  throat.totalWidth=sectionWidth(throat)
   const bank=mainRoadProfile(4)
   bank.name='沿江大道 · 桥下段'
   bank.id='bayi-bank'
@@ -122,9 +116,7 @@ function bayi() {
   const eastFork=node('yangming-in',[207,0],7)
   const exit=node('yangming-out',[354,0],7)
   road('bayi',west,head,curve([-466,-231],[-236,-81],[-164,0],[-50,0]).slice(0,-1),bridge)
-  const widen=node('yangming-widen',[35,0],7)
-  road('yangming',head,widen,[],throat)
-  road('yangming-main',widen,eastFork,[],bridge)
+  road('yangming',head,eastFork,[],bridge)
   road('yangming-east',eastFork,exit,[],bridge)
   const footEast=node('east-foot',[495,0],0)
   road('east-approach',exit,footEast,[],bridge)
@@ -161,11 +153,18 @@ function bayi() {
   shared.median={type:'BARRIER',width:.55}
   shared.sidewalk={leftWidth:.5,rightWidth:.5,hasCurb:true}
   shared.totalWidth=sectionWidth(shared)
+  const loopDeck=mainRoadProfile(2)
+  loopDeck.id='bayi-collector-loop'
+  loopDeck.name='八一桥集散道 · 双向两车道'
+  loopDeck.median=shared.median
+  loopDeck.sidewalk=shared.sidewalk
+  loopDeck.totalWidth=sectionWidth(loopDeck)
   const station=(id:string,x:number,z=7)=>node(id,[x,123-.55*x],z)
   const cross=node('river-crossing',local(60,0),7)
   const bend=station('return-fork',-153)
-  const merge=station('collector-in',-60)
-  const split=station('collector-out',18)
+  const weave=station('collector-weave',-105)
+  const fork=station('collector-fork',-60)
+  const foot=station('collector-foot',18)
   // 外环从斜桥切线进入圆弧，在北端水平切出。内环从阳明路向西入弯，绕半圆接回共板。
   const radius=84, cx=168, cy=123-.55*cx-radius*norm
   const angle=Math.atan2(1,.55)
@@ -173,10 +172,12 @@ function bayi() {
   const rise=node('loop-rise',outer[0],14)
   const crown=node('loop-fork',[cx-18,cy-radius],14)
   road('collector-south',cross,bend,[],shared)
-  road('collector',bend,merge,[],shared)
-  road('collector-east',merge,split,[],shared)
-  road('collector-rise',split,rise,[],shared)
-  road('collector-over',rise,crown,outer.slice(1),shared)
+  road('collector-west',bend,weave,[],shared)
+  road('collector',weave,fork,[],shared)
+  // 两支单道在同一断面进出，内侧两道沿斜桥继续往返回环。
+  road('collector-east',fork,foot,[],loopDeck)
+  road('collector-rise',foot,rise,[],loopDeck)
+  road('collector-over',rise,crown,outer.slice(1),loopDeck)
 
   // 沿江北来先从集散桥下穿过，在西侧回转爬升，回到桥上再与南来匝道并排。
   const branchOffset=rampProfile(1).totalWidth/2+.3
@@ -215,23 +216,27 @@ function bayi() {
   road('river-northbound',returnEnd,n,[bankAt(-200,-shoulder),bankAt(-364,-shoulder)])
   // 下桥匝道的圆心同时距主桥分口、斜桥汇入线一个半径。切点之后留直线渐收间距。
   const startX=head.position.x+bridge.totalWidth*.4
-  const startY=head.position.y+throat.totalWidth/2+branchOffset
-  const exitLine=merge.position.y+.55*merge.position.x-(side+.5)*norm
+  const startY=head.position.y+bridge.totalWidth/2+branchOffset
+  const rampOffset=loopDeck.totalWidth/2+branchOffset
+  const exitLine=fork.position.y+.55*fork.position.x-(rampOffset+.5)*norm
   const southR=(exitLine-startY-.55*startX)/(1+norm)
   const southArc=arcPoints([startX,startY+southR],southR,-Math.PI/2,Math.PI-Math.atan(.55))
   const elbow=node('bridge-bend',southArc.at(-1)!,7)
   // 节点内从主路中心起笔，切口外保留圆弧。出口前两处采样共同固定切向。
   const first=southArc.findIndex(([x])=>x>=startX+bridge.totalWidth*.4)
   road('bridge-south',head,elbow,southArc.slice(first,-1))
-  road('bridge-merge',elbow,merge,[16,32].map(d=>[elbow.position.x-d,elbow.position.y+.55*d]))
+  road('bridge-merge',elbow,fork,[16,32].map(d=>[elbow.position.x-d,elbow.position.y+.55*d]))
   const approach=node('yangming-bend',[181,43],7)
-  road('to-yangming',split,approach,curve([18,113.1],[78,91],[116,64],[181,43]).slice(0,-1))
+  // 出口先与两道段平行，沿斜桥切线离开导流鼻，再转向阳明路。
+  const depart:XY=[fork.position.x+25,fork.position.y-.55*25+rampOffset*norm]
+  road('to-yangming',fork,approach,[depart,
+    ...curve(depart,[depart[0]+70,depart[1]-.55*70],[116,64],[181,43]).slice(0,-1)])
   road('yangming-merge',approach,exit,curve([181,43],[243,23],[276,12],[320,12]))
   const top=cy-radius
   const twin=rampProfile(2)
   const westBend=node('bridge-return',[16,-85],11.5)
   road('to-bridge',crown,westBend,curve([cx-18,top],[86,top-11],[44,-152],[16,-85]).slice(0,-1),twin)
-  road('bridge-entry',westBend,head,curve([16,-85],[-4,-38],[-8,-startY],[-32,-startY]))
+  road('bridge-entry',westBend,head,curve([16,-85],[-4,-40],[-8,-13],[-32,-13]),twin)
   const upperY=top+(twin.totalWidth+.3)/2
   const lowerY=-(bridge.totalWidth+twin.totalWidth)/2-.3
   const innerR=(lowerY-upperY)/2
@@ -377,27 +382,30 @@ export function createBridgeScene(id:string,serializer:SceneSerializer) {
     const segment=segments.get(lane.segmentId)!
     const restriction=defaultRestriction(lane,segment.profile)
     if (isBayi && lane.type==='CAR') restriction.allowedVehicleTypes=['CAR','BUS','TRUCK']
-    const ramp=isRampProfile(segment.profile) || segment.profile.id==='bayi-collector'
+    const ramp=isRampProfile(segment.profile) || segment.profile.id.startsWith('bayi-collector')
     const street=segment.profile.id.startsWith('street-')
     const next=segment.profile.lanes[lane.index+1]
     if (street && next && lane.type!==next.type) Object.assign(restriction,markingRule('SOLID_WHITE'))
     restriction.speedLimit=lane.type==='BIKE'?20:street?30:ramp?40:60
     rules(segment.startNodeId).laneRestrictions.push({laneId:lane.id,restriction})
   }
-  // 南北两个入口均能选上桥道或阳明路出口。环顶双车道按物理顺序自动衔接。
+  // 南北两个入口均能选上桥道或阳明路出口。斜桥分口和环顶按物理顺序自动衔接。
   if (isBayi) {
     const {junctions}=buildLaneMovements(scene.network,new Map(),new Map())
     const shared=(id:string)=>segments.get(id)!.profile.id==='bayi-collector'
     for (const [id,j] of junctions) {
       const arms=nodes.get(id)!.connectedSegmentIds
       const river=id==='river-crossing'
-      if (!river && !arms.some(key=>segments.get(key)!.profile.id.startsWith('street-'))) continue
+      const weave=id==='collector-weave'
+      if (!river && !weave && !arms.some(key=>segments.get(key)!.profile.id.startsWith('street-'))) continue
       // 地面交叉口按车型接续。沿江及阳明路直行保持原车道，辅路从外侧进出。
       for (const {lane:a} of j.incoming.values()) for (const b of j.outgoing.values()) {
         if (a.segmentId===b.segmentId || a.type!==b.type) continue
         if (river && shared(a.segmentId)===shared(b.segmentId)) continue
         const x=segments.get(a.segmentId)!,y=segments.get(b.segmentId)!
-        if (!river) {
+        // 从回环回来的内道车辆可在四道段换到外道，再分往沿江北行。
+        if (weave && !(a.segmentId==='collector' && a.index===2 && b.segmentId==='collector-west')) continue
+        if (!river && !weave) {
           // 沿江中央分隔带连续，下正街仅接北行侧。辅路在引桥落地处接阳明路东段。
           if (id==='quay' && ((x.id==='river-north' && y.id==='xiazheng-bank') ||
             (x.id==='xiazheng-bank' && y.id==='river-quay'))) continue

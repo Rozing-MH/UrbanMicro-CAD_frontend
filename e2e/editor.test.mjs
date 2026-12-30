@@ -662,15 +662,26 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
         defects.push('bike access '+a)
     }
     if(road.segments.has('bayi')){
-      // U66 逐道核对内道直行、外道分合流，杜绝单靠断面宽度通过。
-      const head=rules.movements.junctions.get('bridgehead')
-      const links=[...head.incoming.values()].flatMap(({lane:a,exits})=>exits.map(key=>{
-        const b=head.outgoing.get(key)
+      // U67 四道分叉在斜桥，主桥到阳明路保持四道贯通。
+      const fork=rules.movements.junctions.get('collector-fork')
+      const links=[...fork.incoming.values()].flatMap(({lane:a,exits})=>exits.map(key=>{
+        const b=fork.outgoing.get(key)
         return [a.segmentId,a.index,b.segmentId,b.index].join('/')
       })).sort()
-      if(links.join()!==['bayi/0/bridge-south/0','bayi/1/yangming/0','bridge-entry/0/bayi/3','yangming/1/bayi/2'].join())
-        defects.push(['bridgehead',links])
-      for(const [key,count] of [['bayi',4],['yangming',2],['bridge-south',1],['bridge-entry',1],['yangming-main',4],
+      if(links.join()!==['bridge-merge/0/collector/3','collector-east/1/collector/2',
+        'collector/0/to-yangming/0','collector/1/collector-east/0'].join())
+        defects.push(['collector-fork',links])
+      const upper=road.getSegment('yangming')
+      if(upper.startNodeId!=='bridgehead'||upper.endNodeId!=='yangming-in')defects.push('upper mainline')
+      // 从回环下来的车辆能沿斜桥分别到沿江南北，不能靠地面街巷绕行通过。
+      const returning=[...graph.lanes.values()].find(l=>l.reverse && topology.lanes[l.bufferIndex].segmentId==='collector-east')
+      for(const [to,exit] of [['north','river-return'],['south','collector-south']]){
+        const route=graph.fromLane(returning.id,to,'CAR')
+        const used=route?.map(w=>topology.lanes[graph.lanes.get(w.laneId).bufferIndex].segmentId)
+        if(!used?.includes(exit))defects.push(['return',to,used])
+      }
+      for(const [key,count] of [['bayi',4],['yangming',4],['bridge-south',1],['bridge-entry',2],
+        ['bridge-merge',1],['to-yangming',1],
         ['river-avenue',6],['river-north',4]]){
         if(road.getSegment(key).profile.lanes.length!==count)defects.push(['lanes',key])
       }
@@ -684,10 +695,11 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
         const outer=key==='xiazheng'?Math.min(...centers):Math.max(...centers)
         if(centers[bike]!==outer)defects.push(['cycle curb',key])
       }
-      const deck=['collector-south','collector','collector-east','collector-rise','collector-over']
+      const deck=['collector-south','collector-west','collector','collector-east','collector-rise','collector-over']
       for(const id of deck) {
         const lanes=road.getSegment(id).profile.lanes
-        if(['FORWARD','BACKWARD'].some(d=>lanes.filter(l=>l.direction===d).length!==2))defects.push('width '+id)
+        const count=['collector-south','collector-west','collector'].includes(id)?2:1
+        if(['FORWARD','BACKWARD'].some(d=>lanes.filter(l=>l.direction===d).length!==count))defects.push('width '+id)
       }
       for(const to of ['east','west']){
         const route=graph.plan('north',to,'CAR',()=>true,()=>0)
@@ -743,9 +755,12 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
     await page.getByText('显示网格',{exact:true}).click()
     await inspectScene(page,'bayi-south',[-45,202,76.01],[-45,7,76])
     for (const [name,x,y,h] of [['river',-371,382,320],['loop',93,-43,306],['deck',-47,148,242],
-      ['fork',-22,0,110],['streets',95,52,535],['cycles',-62,-8,204],['landing',-51,117,155]]) {
+      ['fork',-22,0,110],['streets',95,52,535],['cycles',-62,-8,204],['landing',-51,117,155],
+      ['collector',-41,150,145]]) {
       await inspectScene(page,'bayi-'+name,[x,h,y+.01],[x,0,y])
     }
+    await inspectScene(page,'bayi-overview',[16,351,56],[15,0,52])
+    await inspectScene(page,'bayi-split',[-32,165,150],[-33,7,146])
   }
   await page.evaluate(n=>{
     if(n==='bayi'){viewCamera.position.set(5,460,175);viewCamera.lookAt(-25,0,68)}
@@ -867,7 +882,7 @@ test('U44: Bayi cycleway and collector keep permissions and demand through undo 
   await page.evaluate(async()=>{
     const {DeleteSegmentCommand}=await import('/src/commands/deleteRoadCommand.ts')
     const {historyStack}=await import('/src/commands/HistoryStack.ts')
-    for(const id of ['bike-xiazheng','collector-over']){
+    for(const id of ['bike-xiazheng','collector-east']){
       historyStack.execute(new DeleteSegmentCommand(id),editor.historySessionId)
     }
   })
