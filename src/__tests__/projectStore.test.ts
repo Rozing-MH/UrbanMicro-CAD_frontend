@@ -37,6 +37,17 @@ function exported(): ProjectExportData {
 }
 
 describe('P03 样例加载', () => {
+  it('P04-A 系统断面请求失败或缺少引用时保留正在编辑的工程', async () => {
+    const store = useProjectStore()
+    const before = exported()
+    const load = vi.spyOn(templateApi, 'listSystemSections')
+    load.mockRejectedValueOnce(new Error('连接失败')).mockResolvedValueOnce([DEFAULT_PROFILE])
+    await expect(store.loadFromTemplate('builtin:bayi')).rejects.toThrow('连接失败')
+    await expect(store.loadFromTemplate('builtin:bayi')).rejects.toThrow('ramp-1lane')
+    expect(exported().topologyData).toEqual(before.topologyData)
+    expect(exported().ruleData).toEqual(before.ruleData)
+  })
+
   function mockTemplate(snapshotData: unknown) {
     return vi.spyOn(templateApi, 'getTemplate').mockResolvedValue({
       id: 't', name: '样例', category: 'CUSTOM', snapshotData,

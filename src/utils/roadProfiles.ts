@@ -46,57 +46,28 @@ export function rampProfile(count: 1 | 2): CrossSectionProfile {
   return profile
 }
 
-// 进口从中央分隔带向路缘排列。路段从路口向外画时，进口位于反向车道。
-const approaches = new Map<string,{profile:CrossSectionProfile; atStart:boolean; turns:TurnDirection[][]}>()
-function approach(out: number, label: string, turns: TurnDirection[][]) {
-  for (const atStart of [false,true]) {
-    const count = turns.length + out
-    const forward = atStart ? out : turns.length
-    const profile: CrossSectionProfile = {
-      id:'approach-'+turns.length+'-'+out+(atStart?'-start':'-end'),
-      name:'偏心 · '+turns.length+'进'+out+'出 · '+label,
-      lanes:Array.from({length:count},(_,i)=>({
-        id:'l'+(i+1),type:'CAR',width:3.5,direction:i<forward?'FORWARD':'BACKWARD',
-      })),
-      median:{width:2,type:'CONCRETE'},
-      sidewalk:{leftWidth:2,rightWidth:2,hasCurb:true},totalWidth:0,
-    }
-    profile.totalWidth = sectionWidth(profile)
-    approaches.set(profile.id,{profile,atStart,turns})
-  }
+// 旧工程只存了进口 ID。按当时的进口编号恢复分道，避免套用后来调整的模板。
+function legacyApproach(id:string) {
+  const match = /^approach-(\d+)-(\d+)-(start|end)$/.exec(id)
+  if (!match) return
+  const count = Number(match[1]), out = Number(match[2])
+  if (!['2-1','3-2','4-2','4-3','5-3','6-3'].includes(count+'-'+out)) return
+  const turns:TurnDirection[][] = Array.from({length:count},(_,i) =>
+    i < (count >= 5 ? 2 : 1) ? ['LEFT'] :
+    i < count-1 ? ['STRAIGHT'] :
+    (count===4 && out===2) || count===6 ? ['RIGHT'] : ['STRAIGHT','RIGHT'])
+  return {atStart:match[3]==='start',turns}
 }
-approach(1,'左转',[['LEFT'],['STRAIGHT','RIGHT']])
-approach(2,'左转',[['LEFT'],['STRAIGHT'],['STRAIGHT','RIGHT']])
-approach(2,'左右专用',[['LEFT'],['STRAIGHT'],['STRAIGHT'],['RIGHT']])
-approach(3,'左转',[['LEFT'],['STRAIGHT'],['STRAIGHT'],['STRAIGHT','RIGHT']])
-approach(3,'双左转',[['LEFT'],['LEFT'],['STRAIGHT'],['STRAIGHT'],['STRAIGHT','RIGHT']])
-approach(3,'双左单右',[['LEFT'],['LEFT'],['STRAIGHT'],['STRAIGHT'],['STRAIGHT'],['RIGHT']])
 
 export function approachPlan(profile: CrossSectionProfile) {
-  const plan = approaches.get(profile.id)
-  if (plan && profile.lanes.length===plan.profile.lanes.length &&
-    profile.lanes.every((lane,i)=>lane.direction===plan.profile.lanes[i].direction && lane.type==='CAR')) return plan
+  const plan = profile.approach ?? legacyApproach(profile.id)
+  if (!plan) return
+  const forward = plan.atStart ? profile.lanes.length-plan.turns.length : plan.turns.length
+  if (forward>0 && forward<profile.lanes.length && profile.lanes.every((lane,i)=>
+    lane.direction===(i<forward?'FORWARD':'BACKWARD') && lane.type==='CAR')) {
+    return {...plan,profile}
+  }
 }
-
-export const BUILT_IN_PROFILES: CrossSectionProfile[] = [
-  DEFAULT_PROFILE,
-  {
-    id: 'arterial-4lane-bus',
-    name: '四车道公交干道',
-    lanes: [
-      { id: 'l1', width: 3.5, type: 'BUS', direction: 'FORWARD' },
-      { id: 'l2', width: 3.5, type: 'CAR', direction: 'FORWARD' },
-      { id: 'l3', width: 3.5, type: 'CAR', direction: 'BACKWARD' },
-      { id: 'l4', width: 3.5, type: 'BUS', direction: 'BACKWARD' },
-    ],
-    median: { width: 1.5, type: 'GRASS' },
-    sidewalk: { leftWidth: 2, rightWidth: 2, hasCurb: true },
-    totalWidth: 19.5,
-  },
-  mainRoadProfile(4), mainRoadProfile(6),
-  rampProfile(1), rampProfile(2),
-  ...Array.from(approaches.values(),a=>a.profile),
-]
 
 export function sectionWidth({ lanes, median, sidewalk }: CrossSectionProfile): number {
   const width = lanes.reduce((sum, l) => sum + l.width, 0)
@@ -137,9 +108,12 @@ export function laneAnchors({ centerLine, profile }: RoadSegment) {
   }))
 }
 
-const profileRegistry = new Map<string, CrossSectionProfile>(
-  BUILT_IN_PROFILES.map((profile) => [profile.id, profile]),
-)
+const profileRegistry = new Map<string, CrossSectionProfile>()
+
+export function replaceCrossSectionProfiles(profiles: CrossSectionProfile[]): void {
+  profileRegistry.clear()
+  registerCrossSectionProfiles(profiles)
+}
 
 export function registerCrossSectionProfiles(profiles: CrossSectionProfile[]): void {
   for (const profile of profiles) {
@@ -148,7 +122,6 @@ export function registerCrossSectionProfiles(profiles: CrossSectionProfile[]): v
 }
 
 export function getProfileById(id: string | null | undefined): CrossSectionProfile {
-  if (!id) return DEFAULT_PROFILE
-  return profileRegistry.get(id) ?? DEFAULT_PROFILE
+  return profileRegistry.get(id || DEFAULT_PROFILE.id) ?? profileRegistry.get(DEFAULT_PROFILE.id) ?? DEFAULT_PROFILE
 }
 

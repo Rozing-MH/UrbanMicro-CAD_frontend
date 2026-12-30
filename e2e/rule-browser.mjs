@@ -31,6 +31,6 @@ export function runRuleTest(name, exercise) {
     await page.getByPlaceholder('例：东城区改造方案').fill(name)
     await page.getByRole('button', {name: '创建', exact: true}).click()
     await checks.ready(0)
-    await exercise(page,checks,errors)
+    await exercise(page,checks,errors,sql)
   })
 }

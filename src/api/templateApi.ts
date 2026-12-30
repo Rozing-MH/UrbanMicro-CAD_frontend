@@ -1,6 +1,7 @@
 import apiClient, { getApiError, isApiSuccess, type ApiResponse } from './client'
 import { isAxiosError } from 'axios'
 import type { CrossSectionProfile } from '@/types/road-network'
+import { sectionWidth } from '@/utils/roadProfiles'
 import { sectionFromTemplate } from '@/domain/scene-serializer/template-scene'
 
 export interface UserTemplatePayload {
@@ -24,30 +25,40 @@ function extractCrossSection(template: TemplateDTO): CrossSectionProfile | null 
   return snapshot?.profile ?? sectionFromTemplate(snapshot, template.id, template.name)
 }
 
+function validSection(p:CrossSectionProfile): boolean {
+  return !!p?.id && Array.isArray(p.lanes) && p.lanes.length > 0 &&
+    p.lanes.every(l => l?.id && Number.isFinite(l.width) && l.width>0 &&
+      ['CAR','BUS','BIKE','TRAM'].includes(l.type) && ['FORWARD','BACKWARD','BOTH'].includes(l.direction)) &&
+    new Set(p.lanes.map(l=>l.id)).size===p.lanes.length &&
+    !!p.median && ['NONE','PAINTED','CONCRETE','GRASS','BARRIER'].includes(p.median.type) &&
+    !!p.sidewalk && [p.median.width,p.sidewalk.leftWidth,p.sidewalk.rightWidth].every(w=>Number.isFinite(w) && w>=0) &&
+    Number.isFinite(p.totalWidth) && Math.abs(sectionWidth(p)-p.totalWidth)<1e-5 &&
+    (!p.approach || (typeof p.approach.atStart==='boolean' && Array.isArray(p.approach.turns) &&
+      p.approach.turns.every(row=>Array.isArray(row) && row.length>0 && row.every(t=>['LEFT','RIGHT','STRAIGHT','U_TURN'].includes(t)))))
+}
+
 async function fetchSections(category: 'ROAD_SECTION' | 'CUSTOM'): Promise<CrossSectionProfile[]> {
-  try {
-    const res = await apiClient.get<ApiResponse<TemplateDTO[]>>('/templates?category=' + category)
-    return (res.data.data ?? []).flatMap(template => {
-      let profile
-      try { profile = extractCrossSection(template) } catch { return [] }
-      if (!profile?.id || !Array.isArray(profile.lanes) || !profile.lanes.length ||
-        !profile.lanes.every(l => Number.isFinite(l?.width) && l.width > 0) ||
-        !profile.median || !profile.sidewalk || !Number.isFinite(profile.totalWidth)) return []
-      return [{ ...profile, name: template.name || profile.name }]
-    })
-  } catch {
-    if (category === 'CUSTOM') return []
-    const res = await apiClient.get<ApiResponse<CrossSectionProfile[]>>('/templates/cross-sections')
-    return res.data.data ?? []
-  }
+  const res = await apiClient.get<ApiResponse<TemplateDTO[]>>('/templates?category=' + category)
+  if (!isApiSuccess(res.data) || !Array.isArray(res.data.data)) throw new Error('横断面加载失败')
+  return res.data.data.flatMap(template => {
+    let profile
+    try { profile = extractCrossSection(template) } catch { return [] }
+    if (!profile || !validSection(profile)) return []
+    return [{ ...profile, name: template.name || profile.name }]
+  })
 }
 
 export const templateApi = {
-  async listCrossSections(): Promise<CrossSectionProfile[]> {
-    const [builtIn, custom] = await Promise.all([
-      fetchSections('ROAD_SECTION').catch(() => []), fetchSections('CUSTOM'),
-    ])
-    return [...builtIn, ...custom]
+  async listSystemSections(): Promise<CrossSectionProfile[]> {
+    const sections = await fetchSections('ROAD_SECTION').catch(() => {
+      throw new Error('系统横断面加载失败，请检查连接并刷新')
+    })
+    if (!sections.length) throw new Error('系统横断面为空，请检查数据库迁移并刷新')
+    return sections
+  },
+
+  async listCustomSections(): Promise<CrossSectionProfile[]> {
+    return fetchSections('CUSTOM')
   },
 
   async getCrossSection(id: string): Promise<CrossSectionProfile | null> {

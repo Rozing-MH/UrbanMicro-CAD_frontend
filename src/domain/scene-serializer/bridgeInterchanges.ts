@@ -33,14 +33,14 @@ function deck(count:4|6,name:string) {
   return p
 }
 
-function networkBuilder() {
+function networkBuilder(defaultRamp:CrossSectionProfile) {
   const topology:TopologyData={version:1,nodes:[],segments:[],lanes:[],halfEdges:[],laneArrows:[]}
   function node(id:string,[x,y]:XY,elevation:number) {
     const n:RoadNode={id,position:{x,y},elevation,controlMode:'NONE',connectedSegmentIds:[],polygonVertices:[]}
     topology.nodes.push(n)
     return n
   }
-  function road(id:string,a:RoadNode,b:RoadNode,via:XY[]=[],profile:CrossSectionProfile=rampProfile(1)) {
+  function road(id:string,a:RoadNode,b:RoadNode,via:XY[]=[],profile:CrossSectionProfile=defaultRamp) {
     const centerLine:Point2D[]=[a.position,...via.map(point),b.position]
     a.connectedSegmentIds.push(id)
     b.connectedSegmentIds.push(id)
@@ -54,7 +54,7 @@ function networkBuilder() {
 // 据新世纪立交导行图，图左为新世纪大桥，上为杨梅渡方向，下为沙石方向。
 // 高程为相对值。半定向匝道的爬坡段、跨线段、下坡段分别可编辑。
 function century() {
-  const {node,road,topology}=networkBuilder()
+  const {node,road,topology}=networkBuilder(rampProfile(1))
   const east=deck(6,'赣南高架 · 新世纪大桥'), north=deck(6,'东江源高架')
   const arms=['west','north','east','south']
   function rotate([x,y]:XY,i:number):XY {
@@ -105,13 +105,18 @@ function century() {
 }
 
 // 南引桥机动车层。阳明路上桥与沿江来车共用一对回旋匝道，斜向集散道在桥下沿江路上方。
-function bayi() {
-  const builder=networkBuilder()
+function bayi(profiles:CrossSectionProfile[]) {
+  const sections=new Map(profiles.map(p=>[p.id,p]))
+  function section(id:string) {
+    const profile=sections.get(id)
+    if (!profile) throw new Error('八一大桥缺少系统横断面 '+id+'，请检查数据库迁移并刷新')
+    return profile
+  }
+  const single=section('ramp-1lane')
+  const builder=networkBuilder(single)
   const {node,road,topology}=builder
-  const bridge=deck(4,'八一大桥 · 阳明路')
-  const bank=mainRoadProfile(4)
-  bank.name='沿江大道 · 桥下段'
-  bank.id='bayi-bank'
+  const bridge=section('bridge-4')
+  const bank=section('main-4lane')
   const west=node('west',[-466,-231],7)
   const head=node('bridgehead',[-50,0],7)
   const eastFork=node('yangming-in',[207,0],7)
@@ -137,9 +142,7 @@ function bayi() {
   const s=node('yanjiang-exit',bankAt(126),0)
   const join=node('yanjiang-merge',bankAt(310),0)
   const quay=node('quay',[-81,-138],0)
-  const avenue=mainRoadProfile(6)
-  avenue.name='沿江北大道 · 北段'
-  avenue.id='bayi-north'
+  const avenue=section('main-6lane')
   road('river-avenue',north,narrow,[],avenue)
   road('river-north',narrow,quay,[],bank)
   road('river-quay',quay,n,[],bank)
@@ -148,18 +151,8 @@ function bayi() {
   road('river-merge',s,join,[],bank)
   road('river-south',join,node('south',bankAt(390),0),[],bank)
 
-  const shared=mainRoadProfile(4)
-  shared.id='bayi-collector'
-  shared.name='八一桥集散道 · 双向四车道'
-  shared.median={type:'BARRIER',width:.55}
-  shared.sidewalk={leftWidth:.5,rightWidth:.5,hasCurb:true}
-  shared.totalWidth=sectionWidth(shared)
-  const loopDeck=mainRoadProfile(2)
-  loopDeck.id='bayi-collector-loop'
-  loopDeck.name='八一桥集散道 · 双向两车道'
-  loopDeck.median=shared.median
-  loopDeck.sidewalk=shared.sidewalk
-  loopDeck.totalWidth=sectionWidth(loopDeck)
+  const shared=section('bayi-collector')
+  const loopDeck=section('bayi-collector-loop')
   const station=(id:string,x:number,z=7)=>node(id,[x,123-.55*x],z)
   const cross=node('river-crossing',local(60,0),7)
   const bend=station('return-fork',-153)
@@ -181,7 +174,7 @@ function bayi() {
   road('collector-over',rise,crown,outer.slice(1),loopDeck)
 
   // 沿江北来先从集散桥下穿过，在西侧回转爬升，回到桥上再与南来匝道并排。
-  const branchOffset=rampProfile(1).totalWidth/2+.3
+  const branchOffset=single.totalWidth/2+.3
   const shoulder=bank.totalWidth/2+branchOffset
   const heading=Math.atan2(2-.55,-1-2*.55)
   const r=26, u=-(shoulder+r*(1-Math.cos(heading)))/Math.sin(heading)
@@ -235,7 +228,6 @@ function bayi() {
   road('yangming-merge',approach,exit,curve([181,43],[243,23],[276,12],[320,12]))
   const top=cy-radius
   // 环顶双向两道分到两支单行匝道。外支回主桥，内支从阳明路接入。
-  const single=rampProfile(1)
   const westBend=node('bridge-return',[16,-85],11.5)
   const upperY=top+(single.totalWidth+.3)/2
   const lowerY=-(bridge.totalWidth+single.totalWidth)/2-.3
@@ -249,71 +241,50 @@ function bayi() {
   road('yangming-loop',start,end,inner.slice(1,-1),single)
   road('loop-entry',end,crown,[[135,upperY]],single)
 
-  bayiStreets(builder,quay,footEast)
+  bayiStreets(builder,quay,footEast,section)
   return topology
 }
 
-function bayiStreets({node,road}:ReturnType<typeof networkBuilder>,quay:RoadNode,footEast:RoadNode) {
-  // 两处坡脚经真实车道连接器接进辅路。仅骑行途经的一侧增设自行车道。
-  function street(id:string,name:string,single=false,bike=false) {
-    const profile=mainRoadProfile(2)
-    profile.id='street-'+id
-    profile.name=name
-    profile.median={type:'NONE',width:0}
-    profile.sidewalk={leftWidth:1,rightWidth:1,hasCurb:true}
-    if (single) profile.lanes.pop()
-    // 混合断面按从左到右排列，两侧骑行道分别靠各自行进方向的右侧路缘。
-    if (bike) {
-      if (single) profile.lanes.push({id:'cycle',type:'BIKE',direction:'FORWARD',width:2.5})
-      else {
-        profile.lanes.reverse()
-        profile.lanes.unshift({id:'cycle',type:'BIKE',direction:'BACKWARD',width:2.5})
-      }
-    }
-    profile.totalWidth=sectionWidth(profile)
-    return profile
-  }
-  const xia=street('xiazheng','下正街')
-  const westbound=street('west','阳明路辅路 · 西行',true)
-  const eastbound=street('east','阳明路辅路 · 东行',true)
+function bayiStreets({node,road}:ReturnType<typeof networkBuilder>,quay:RoadNode,footEast:RoadNode,
+  section:(id:string)=>CrossSectionProfile) {
+  const street=section('street-2lane')
+  const service=section('street-1lane')
   const xw=node('xia-west',[44,-100],0)
   const xe=node('xia-east',[135,-72],0)
   const xn=node('xia-north',[280,-34],0)
   const xs=node('service-east',[280,38],0)
-  road('xiazheng-bank',quay,xw,curve([-81,-138],[-44,-119],[0,-113],[44,-100]).slice(0,-1),xia)
-  road('xiazheng',xw,xe,[],street('xia-bike','下正街 · 含自行车道',false,true))
-  road('xiazheng-east',xe,xn,curve([135,-72],[202,-52],[228,-34],[280,-34]).slice(0,-1),xia)
-  road('xiazheng-north',node('xia-north-end',[327,-205],0),xn,[[308,-133]],xia)
-  road('xiazheng-under',xn,xs,[],xia)
-  road('service-north',footEast,xn,[[456,-23],...curve([456,-23],[434,-36],[414,-34],[280,-34]).slice(0,-1)],westbound)
-  road('service-south',xs,footEast,curve([280,38],[414,38],[434,39],[456,25]),eastbound)
+  road('xiazheng-bank',quay,xw,curve([-81,-138],[-44,-119],[0,-113],[44,-100]).slice(0,-1),street)
+  road('xiazheng',xw,xe,[],section('street-2lane-bike'))
+  road('xiazheng-east',xe,xn,curve([135,-72],[202,-52],[228,-34],[280,-34]).slice(0,-1),street)
+  road('xiazheng-north',node('xia-north-end',[327,-205],0),xn,[[308,-133]],street)
+  road('xiazheng-under',xn,xs,[],street)
+  road('service-north',footEast,xn,[[456,-23],...curve([456,-23],[434,-36],[414,-34],[280,-34]).slice(0,-1)],service)
+  road('service-south',xs,footEast,curve([280,38],[414,38],[434,39],[456,25]),service)
 
   // 斜桥两侧分向辅路在桥下折返，南侧街巷经两处路口接入辅路。
   const access=node('service-cycle',[-20,113],0)
   const turn=node('service-turn',[-132,174.6],0)
   const cross=node('service-west',[-111,208.05],0)
   const junction=node('service-lane',[183,46.35],0)
-  road('service-down',xs,access,curve([280,38],[160,0],[112,40.4],[-20,113]).slice(0,-1),westbound)
-  road('service-westbound',access,turn,[],street('west-bike','阳明路辅路 · 西行含自行车道',true,true))
-  road('service-under',turn,cross,[],westbound)
-  road('service-up',cross,junction,[],eastbound)
-  road('service-entry',junction,xs,curve([183,46.35],[222,25],[244,60],[280,38]).slice(0,-1),eastbound)
-  const alley=street('wanyi','西万宜巷')
+  road('service-down',xs,access,curve([280,38],[160,0],[112,40.4],[-20,113]).slice(0,-1),service)
+  road('service-westbound',access,turn,[],section('street-1lane-bike'))
+  road('service-under',turn,cross,[],service)
+  road('service-up',cross,junction,[],service)
+  road('service-entry',junction,xs,curve([183,46.35],[222,25],[244,60],[280,38]).slice(0,-1),service)
   const sw=node('wanyi-west-junction',[-83,260],0)
   const se=node('wanyi-east-junction',[209,108],0)
-  road('wanyi-access',cross,sw,[],alley)
-  road('wanyi-west',node('wanyi-end',[-155,327],0),sw,[[-121,287]],alley)
-  road('wanyi',sw,se,curve([-83,260],[35,170],[142,108],[209,108]).slice(0,-1),alley)
-  road('wanyi-east',se,node('wanyi-out',[380,103],0),[],street('east-wanyi','东万宜巷'))
-  road('wanyi-link',se,junction,[],alley)
+  road('wanyi-access',cross,sw,[],street)
+  road('wanyi-west',node('wanyi-end',[-155,327],0),sw,[[-121,287]],street)
+  road('wanyi',sw,se,curve([-83,260],[35,170],[142,108],[209,108]).slice(0,-1),street)
+  road('wanyi-east',se,node('wanyi-out',[380,103],0),[],street)
+  road('wanyi-link',se,junction,[],street)
   const southEast=node('jiqingli-junction',[229,213],0)
-  road('jiqingli',sw,southEast,curve([-83,260],[45,266],[133,218],[229,213]).slice(0,-1),street('jiqingli','吉庆里路'))
-  road('jiqingli-east',southEast,node('jiqingli-end',[395,205],0),[],street('jiqingli','吉庆里路'))
-  road('jiqingli-link',southEast,se,[],street('jiqingli-link','吉庆里路 · 连接段'))
+  road('jiqingli',sw,southEast,curve([-83,260],[45,266],[133,218],[229,213]).slice(0,-1),street)
+  road('jiqingli-east',southEast,node('jiqingli-end',[395,205],0),[],street)
+  road('jiqingli-link',southEast,se,[],street)
 
   // 回旋引道跟随桥墩、停车场和牡丹亭地块边界，直边与不等半径的圆角相接。
-  const cycle:CrossSectionProfile={...rampProfile(1),id:'bayi-bike',name:'八一大桥 · 非机动车引道'}
-  cycle.lanes[0].type='BIKE'
+  const cycle=section('bayi-bike')
   const south=node('bike-west-out',[-474,-219],7)
   const lower=node('bike-down',[-98,8],7)
   road('bike-deck-out',south,lower,curve([-474,-219],[-254,-74],[-185,-8],[-98,8]).slice(0,-1),cycle)
@@ -341,18 +312,18 @@ function bayiStreets({node,road}:ReturnType<typeof networkBuilder>,quay:RoadNode
 }
 
 // 缩略图和可编辑样例使用同一批线位，按道路类型区分颜色。
-export function bridgePreview(id:string) {
+export function bridgePreview(id:string,profiles:CrossSectionProfile[]) {
   const isBayi=id==='builtin:bayi'
-  const {segments}=isBayi?bayi():century()
+  const {segments}=isBayi?bayi(profiles):century()
   return {box:isBayi?'-500 -290 1130 950':'-640 -640 1280 1280',
     river:isBayi?riverOutline():undefined,
     lines:segments.map(s=>({id:s.id,main:s.profile.lanes.length>1,bike:s.profile.lanes.every(l=>l.type==='BIKE'),
       points:s.centerLine.map(p=>Math.round(p.x)+','+Math.round(p.y)).join(' ')}))}
 }
 
-export function createBridgeScene(id:string,serializer:SceneSerializer) {
+export function createBridgeScene(id:string,serializer:SceneSerializer,profiles:CrossSectionProfile[]) {
   const isBayi=id==='builtin:bayi'
-  const topologyData=isBayi?bayi():century()
+  const topologyData=isBayi?bayi(profiles):century()
   // 四个主方向逐对发车，八一立交另配地面街巷和两条过桥骑行路线。
   const ends=['west','north','east','south']
   const pairs=ends.flatMap((fromNodeId,i)=>ends.flatMap((toNodeId,j)=>

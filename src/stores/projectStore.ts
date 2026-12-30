@@ -331,7 +331,9 @@ export const useProjectStore = defineStore('project', () => {
     if (templateId===viaductAsset.id) {
       result = createViaductScene(serializer,count)
     } else if (bridgeAssets.some(a=>a.id===templateId)) {
-      result = createBridgeScene(templateId,serializer)
+      const sections = templateId==='builtin:bayi' ? await templateApi.listSystemSections() : []
+      if (gen !== restoreGeneration) return false
+      result = createBridgeScene(templateId,serializer,sections)
     } else {
       const template = await templateApi.getTemplate(templateId)
       if (gen !== restoreGeneration) return false

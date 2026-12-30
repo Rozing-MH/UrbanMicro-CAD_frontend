@@ -104,6 +104,7 @@ export interface SidewalkConfig {
 export type SidewalkDef = SidewalkConfig
 
 export interface CrossSectionProfile {
+  approach?: { atStart: boolean; turns: TurnDirection[][] }
   id: string
   name: string
   lanes: LaneConfig[]

@@ -61,6 +61,8 @@ window.editor=useEditorStateStore()
 window.projectStore=useProjectStore()
 `
 
+const sectionSeed = JSON.parse((await readFile(new URL('../docs/开发设计文档/数据库设计文档.md',import.meta.url),'utf8')).split('$sections$')[1])
+  .map(({id,profile})=>({id,profile,name:profile.name,category:'ROAD_SECTION'}))
 let server, browser
 before(async () => {
   server = await createServer({
@@ -104,6 +106,7 @@ async function openEditor(t, isolated = true, empty = false, templates = []) {
         return route.fulfill({json: {code: 200, data: {...template, profile}}})
       }
       const category = url.searchParams.get('category')
+      if (category==='ROAD_SECTION') return route.fulfill({json:{code:200,data:sectionSeed}})
       return route.fulfill({json: {code: 200, data: templates.filter(t => !category || t.category === category)}})
     }
     if (req.method() === 'PUT') {
@@ -3082,7 +3085,7 @@ test('R05b: brush preserves speed on the forward car lane', async t => {
   await speed.fill('30')
   await speed.blur()
   await page.waitForFunction(() => rules.laneRestrictions.size === 1)
-  await page.getByText('四车道公交干道').click()
+  await page.getByText('城市主干路（含公交车道）').click()
   await page.keyboard.press('u')
   await click(.4, .5)
   await page.waitForFunction(() => road.lanes.size === 4)
@@ -3151,7 +3154,7 @@ test('R05b: connect a bus lane, reject downgrade through all three controls, rep
   await segments(2)
   await key('v')
   const original = await sectionState(page)
-  await page.getByText('四车道公交干道').click()
+  await page.getByText('城市主干路（含公交车道）').click()
   await key('u')
   await click(-50, 0)
   await page.waitForFunction(() => road.lanes.size === 6)
@@ -5778,7 +5781,7 @@ test('T02 D44: invalid speed rolls back, vehicle filter, bus preset, marking and
   assert.equal(await page.evaluate(()=>world.children.filter(o=>o.userData.isRoadMarking).length),2)
   await key('Control+z')
   assert.deepEqual(await read(),states.at(-1))
-  await page.getByText('四车道公交干道').click()
+  await page.getByText('城市主干路（含公交车道）').click()
   await key('u')
   await click(.4,.5)
   await page.waitForFunction(()=>road.lanes.size===4)
@@ -5819,7 +5822,7 @@ test('T02 D44: invalid speed rolls back, vehicle filter, bus preset, marking and
 
 test('T02 D44: dedicated lanes have matching defaults in the panel and simulation', async t => {
   const {page,click,errors} = await openEditor(t)
-  await page.getByText('四车道公交干道').click()
+  await page.getByText('城市主干路（含公交车道）').click()
   await page.keyboard.press('u')
   await click(.4,.5)
   await page.waitForFunction(()=>road.lanes.size===4)

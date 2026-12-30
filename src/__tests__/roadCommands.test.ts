@@ -5,7 +5,8 @@ import { InsertRoadNodeCommand } from '@/commands/InsertRoadNodeCommand'
 import { approachPlan, laneLayout, mainRoadProfile, rampProfile, sectionWidth } from '@/utils/roadProfiles'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { roadSections } from '@/services/roadElevation'
-import { BUILT_IN_PROFILES, DEFAULT_PROFILE } from '@/utils/roadProfiles'
+import { BUILT_IN_PROFILES } from './systemSections'
+import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import {
   BatchDeleteCommand,
   DeleteSegmentCommand,
@@ -160,6 +161,9 @@ describe('road commands', () => {
 
   it.each(BUILT_IN_PROFILES.filter(p=>approachPlan(p)))('U42 $id 偏心方向、进口分道和禁转',profile=>{
     const plan=approachPlan(profile)!
+    const old = approachPlan({...profile,approach:undefined})
+    expect(old?.turns).toEqual(plan.turns)
+    expect(old?.atStart).toBe(plan.atStart)
     const {road,rules}=seedNetwork(profile)
     const hub=plan.atStart?'n1':'n2'
     const x=plan.atStart?0:100, sign=plan.atStart?-1:1

@@ -144,6 +144,9 @@ async function sections(page) {
   for (const [name,width,n] of [
     ['城市主干路（含公交车道）',19.5,4], ['完整街道（慢行友好）',15.1,4], ['默认双车道',10,2],
     ['单车道匝道',3.5,1], ['双车道匝道',7,2],
+    ['桥面主路 · 双向四车道',18,4], ['集散道 · 双向四车道',15.55,4], ['集散道 · 双向两车道',8.55,2],
+    ['街巷 · 双向两车道',9,2], ['街巷 · 双向两车道含单侧自行车道',11.5,3],
+    ['辅路 · 单向单车道',5.5,1], ['辅路 · 单向单车道含自行车道',8,2], ['独立非机动车道 · 单向',3.5,1],
     ['2+4潮汐断面',26,6], ['3+1公交专用断面',21.5,5], ['个人三车道',13.5,3],
   ]) {
     await profile(name).click()
@@ -165,12 +168,12 @@ async function sections(page) {
   await page.locator('.category-select').selectOption('CUSTOM')
   assert.equal(await page.locator('.asset-card').count(),4)
   assert.equal(await page.locator('.asset-card').filter({hasText:'个人三车道'}).count(),0)
-  console.log('Eight section brushes, saved custom section and reopened copy OK')
+  console.log('Sixteen section brushes, saved custom section and reopened copy OK')
 }
 
 await runProjectTest(async (page,base,sql) => {
   sql(seed)
-  assert.equal(sql('SELECT count(*) FROM prj_template'),'9')
+  assert.equal(sql('SELECT count(*) FROM prj_template'),'36')
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   page.setDefaultTimeout(9000)

@@ -139,15 +139,15 @@ await withCluster(async ({sql, backup, restore, serve}) => {
   await old('postgres', prepare)
 
   // Synthesize the documented V2.6 shape only inside this cluster, before any private templates exist.
-  assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '9')
-  assert.equal(sql('SELECT count(*) FROM prj_template'), '9')
+  assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '36')
+  assert.equal(sql('SELECT count(*) FROM prj_template'), '36')
   sql(`ALTER TABLE prj_template DROP COLUMN user_id;
        UPDATE prj_snapshot SET snapshot_data=jsonb_build_object(
          'topology', snapshot_data->'topologyData', 'rules', snapshot_data->'ruleData');`, 'postgres', true)
   const legacy = rows('postgres')
   backup('postgres', 'before.dump')
   sql(upgrade, 'postgres', true)
-  assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '9')
+  assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '36')
   await serve('postgres', url => client(url, current, (page,get,login) => reopen(page,get,login,true)))
   privateId = sql(`INSERT INTO prj_template (name,category,snapshot_data,user_id)
     SELECT '个人十字','CUSTOM',snapshot_data,(SELECT id FROM sys_user WHERE username='q02_owner')
