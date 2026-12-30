@@ -24,6 +24,8 @@ interface Mouth {
 export interface DrawnRamp {
   trunk: Arm
   opposite?: Arm
+  /** 主路到此为止，前方切口全是匝道。spine 从主路指向匝道。 */
+  forward?: boolean
   branches: Arm[]
   ring: PavedPoint[]
   corners: number[]
@@ -31,7 +33,7 @@ export interface DrawnRamp {
   laneEdges?: {left:number,right:number}[]
   spine?: RoadSection[]
   frontCount: number
-  connections: Map<string,{branch:Arm,host:Arm,grade:number,neighbor:Neighbor,rows:RoadSection[]}>
+  connections: Map<string,{branch:Arm,host:Arm,grade:number,neighbor?:Neighbor,rows:RoadSection[]}>
 }
 
 const ease = (t:number)=>t*t*(3-2*t)
@@ -123,6 +125,40 @@ function rampEnd(origin:Point2D,host:JunctionPath,probes:Probe[],reach:number,ga
 
 type RampEnd=NonNullable<ReturnType<typeof rampEnd>>
 
+// 主路端头向前分叉。所有匝道共用一条切线，按前探点的方位排序，反画只改变车流方向。
+function forwardEnd(host:JunctionPath,ramps:JunctionPath[],gap:number,connections:DrawnRamp['connections']) {
+  const back=rampEnd(sample(host,0),host,[],Math.min(host.width*1.8,host.length*.4),gap,connections)!
+  const base=sample(host,0), sign=host.start?-1:1
+  const nx=sign*base.nx,ny=sign*base.ny
+  const heading=Math.atan2(-nx,ny)
+  const reach=Math.min(1.4*host.width,...ramps.map(p=>p.length*.3))
+  const at=(x:number,y:number)=>({x:base.x+(reach+x)*ny+y*nx,y:base.y-(reach+x)*nx+y*ny,z:base.z})
+  const direction=(path:JunctionPath)=>{
+    const q=sample(path,Math.min(40,path.length*.7))
+    return Math.atan2((q.x-base.x)*nx+(q.y-base.y)*ny,along(base,q,heading))
+  }
+  const high=ramps.reduce((sum,p)=>sum+p.width,0)+(ramps.length-1)*gap/2
+  let edge=-high
+  const mouths:Mouth[]=[]
+  for (const path of ramps.slice().sort((a,b)=>direction(a)-direction(b))) {
+    const offset=edge+path.width
+    edge+=2*path.width+gap
+    const branch=arm(path,reach)
+    branch.heading=heading
+    branch.section={...branch.section,...at(0,offset),nx:path.start?nx:-nx,ny:path.start?ny:-ny}
+    const prev=mouths.at(-1)
+    const neighbor=prev && {rows:prev.rows,spacing:prev.arm.width+path.width,halfWidth:path.width,gap}
+    const a=path.start?branch.section:path.sections[0], b=path.start?path.sections.at(-1)!:branch.section
+    const rows=alignRamp(path.sections,a,b,path.start?base:undefined,path.start?undefined:base,neighbor,true)
+      .filter(s=>s.arc>=a.arc && s.arc<=b.arc)
+    connections.set(path.id,{branch,host:back.trunk,grade:0,neighbor,rows})
+    mouths.push({arm:branch,offset,rows})
+  }
+  const head={...at(0,0),nx,ny,arc:reach+back.reach}
+  const spine=mainSpine(oriented(back.trunk,false,0),head,back.reach,reach,base.z)
+  return {back,front:{mouths,at,low:-high,high,reach},spine}
+}
+
 /** 单臂端头或贯通主路。按前探点在两条主路切向的投影分组，反向绘制不改变去向。 */
 export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, paths:JunctionPath[],
   version:'current'|'u46'|'previous'|'fixed'='current'): JunctionLayout | undefined {
@@ -132,11 +168,15 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
   const ramps=paths.filter(p=>isRampProfile(roads.get(p.id)!.profile))
   const main=paths.filter(p=>!ramps.includes(p))
   if (!ramps.length || !main.length || main.length>2) return
-  // 共板端头向前分成两支时采用普通 Y 口，不能把切面折回主路两侧。
-  if (main.length===1 && ramps.length===2 &&
-      ramps.every(p=>Math.cos(p.heading-main[0].heading)<-.65)) return
   if (main.some(p=>(roads.get(p.id)!.profile?.lanes?.length ?? 0)<2)) return
   if (main.length===2 && Math.cos(main[0].heading-main[1].heading)>-.65) return
+  const connections:DrawnRamp['connections']=new Map()
+  const forward=main.length===1 && ramps.length>=2 && ramps.every(p=>Math.cos(p.heading-main[0].heading)<-.65)
+  if (forward && version==='current') {
+    const {front,back,spine}=forwardEnd(main[0],ramps,gap,connections)
+    return assemble(roads,connections,front,back.trunk,back,spine,true)
+  }
+  if (forward && ramps.length===2) return
   const origin=node.position
   const groups=main.map(host=>({host,probes:[] as Probe[]}))
   for (const path of ramps) {
@@ -152,7 +192,6 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
   // 贯通直路只向没有分口的一侧延长渐变，不挤占匝道回弯空间。
   const extend=(version==='current' || version==='u46') && main.length===2 && !both &&
     main.every(p=>p.sections.length===2) && Math.cos(main[0].heading-main[1].heading)<-.9999
-  const connections:DrawnRamp['connections']=new Map()
   function build({host,probes}:typeof groups[number]) {
     // 两端都有导流鼻时，给中间变宽段留出距离，同时保留各匝道接回原线的空间。
     const short=(p:JunctionPath)=>!fixed && p.length<width*3
@@ -179,13 +218,20 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
   }
   const front=build(groups[0]), back=groups[1] && build(groups[1])
   if (!front || (groups[1] && !back)) return
-  const trunk=front.trunk, opposite=back?.trunk
+  const trunk=front.trunk
   const spine=back && mainSpine(oriented(back.trunk,false,0),oriented(trunk,true,front.reach+back.reach),
     back.reach,front.reach,node.elevation)
+  return assemble(roads,connections,front,trunk,back,spine,false)
+}
+
+type MouthGroup=Pick<RampEnd,'mouths'|'at'|'high'|'low'>
+function assemble(roads:Map<string,RoadSegment>,connections:DrawnRamp['connections'],front:MouthGroup,
+  trunk:Arm,back:RampEnd|undefined,spine:RoadSection[]|undefined,forward:boolean):JunctionLayout {
+  const opposite=forward ? undefined : back?.trunk
   const vertices:Point2D[]=[], ring:PavedPoint[]=[], corners:number[]=[]
   const push=(...points:PavedPoint[])=>vertices.push(...points.map(({x,y})=>({x,y})))
   let frontCount=0
-  function appendEnd({mouths,at,low,high}:RampEnd,side?:{mid:PavedPoint,points:PavedPoint[]}) {
+  function appendEnd({mouths,at,low,high}:MouthGroup,side?:{mid:PavedPoint,points:PavedPoint[]}) {
     for (const [i,{arm,offset}] of mouths.entries()) {
       const a=at(0,offset-arm.width), b=at(0,offset+arm.width)
       const next=mouths[i+1]
@@ -224,14 +270,14 @@ export function drawnRampLayout(node:RoadNode, roads:Map<string,RoadSegment>, pa
     const {start,end}=laneLayout(roads.get(a.id)!.profile)
     return a.start===forward ? [start,end] : [-end,-start]
   }
-  const [lo,hi]=limits(trunk,true)
-  const [fromLo,fromHi]=opposite ? limits(opposite,false) : [lo,hi]
+  const [lo,hi]=forward ? [front.low,front.high] : limits(trunk,true)
+  const [fromLo,fromHi]=forward ? limits(trunk,false) : opposite ? limits(opposite,false) : [lo,hi]
   const laneEdges=spine?.map(s=>{
     const t=ease(s.arc/spine.at(-1)!.arc)
     return {left:fromHi+(hi-fromHi)*t,right:fromLo+(lo-fromLo)*t}
   })
   return {arms:mouths.map(m=>m.arm),vertices,
-    drawnRamp:{trunk,opposite,branches,ring,corners,mouths,spine,laneEdges,frontCount,connections}}
+    drawnRamp:{trunk,opposite,forward,branches,ring,corners,mouths,spine,laneEdges,frontCount,connections}}
 }
 
 // 在原有圆鼻、端盖和渐变边上叠加拐点位移与切线。权重及一阶导数在切口处都为零。
@@ -375,11 +421,18 @@ function bendRatio(rows:RoadSection[],width:number) {
 
 /** 切口沿主路切向起步，三次曲线接回原匝道。保留原里程和另一端位置、方向。 */
 export function alignRamp(rows:RoadSection[], from:RoadSection, to:RoadSection, start?:RoadSection, end?:RoadSection,
-  neighbor?:Neighbor) {
+  neighbor?:Neighbor,forward=false) {
   const length = to.arc-from.arc
   let a = from, b = to
   let limit = Infinity
-  if (!start || !end) {
+  if (forward && (!start || !end)) {
+    // 只替换切口附近的线位，弯匝道的远端仍沿用户绘制的采样点行驶。
+    const span=30
+    if (rows.length>2 && length>span+5) {
+      if (start) b=cutAt(rows,from.arc+span)
+      else a=cutAt(rows,to.arc-span)
+    }
+  } else if (!start || !end) {
     const trunk = (start ?? end)!
     const port = start ? from : to
     const side = Math.sign((port.x-trunk.x)*port.nx+(port.y-trunk.y)*port.ny)

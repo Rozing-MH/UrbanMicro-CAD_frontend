@@ -4490,6 +4490,64 @@ test('U31: curved graded trunk and two same-side ramps share all four cut faces 
   assert.deepEqual(errors,[])
 })
 
+for (const paired of [false,true]) test('U62: shallow ramps, divided road, opposing traffic '+paired,async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  await key('q')
+  await page.evaluate(()=>editor.setActiveProfile('main-4lane'))
+  await click(-85,0)
+  await click(0,0)
+  await segments(1)
+  const laneId=await page.evaluate(()=>{
+    const laneId=[...road.lanes.keys()][0]
+    rules.setLaneRestriction({laneId,speedLimit:35,markingType:'DASHED_WHITE',
+      allowedVehicleTypes:['CAR'],allowLeftChange:true,allowRightChange:true,isBusOnly:false})
+    return laneId
+  })
+  await page.getByText('单车道匝道',{exact:true}).click()
+  for (const [i,y] of [-18,-6,5,17].entries()) {
+    if (paired && y<0) {
+      await click(85,y)
+      await click(0,0)
+    } else {
+      await click(0,0)
+      await click(85,y)
+    }
+    assert.equal(await page.evaluate(()=>road.segments.size),i+2,await page.locator('body').innerText().then(s=>s.slice(-140)))
+    await segments(i+2)
+  }
+  await key('v')
+  const check=async()=>page.evaluate(async laneId=>{
+    const hub=[...road.nodes.values()].find(n=>n.connectedSegmentIds.length===5)
+    const mesh=world.children.find(o=>o.userData.isIntersection && o.userData.nodeId===hub.id)
+    if (rules.laneRestrictions.get(laneId)?.speedLimit!==35) throw Error('lost speed limit')
+    const links=rules.movements.inferred.get(hub.id)
+    if (links?.length!==4) throw Error('expected four directed links')
+    const {buildRoutes}=await import('/src/services/simulationRoutes.ts')
+    const {topology,rules:input}=rules.simulationInput(sim.odMatrix,sim.vehicleMix)
+    const graph=buildRoutes(topology,input)
+    const main=[...road.segments.values()].find(s=>s.profile.id==='main-4lane')
+    for (const ramp of road.segments.values()) {
+      if (ramp.id===main.id) continue
+      const [src,dst]=ramp.startNodeId===hub.id ? [main.startNodeId,ramp.endNodeId] : [ramp.startNodeId,main.startNodeId]
+      if (!Array.isArray(graph.plan(src,dst,'CAR',()=>true,()=>0))) throw Error('unreachable ramp')
+    }
+    return ['lane-divider','lane-divider-yellow','corner-edge'].map(name=>
+      Array.from(mesh.getObjectByName(name).geometry.attributes.position.array))
+  },laneId)
+  await page.getByText('街区背景',{exact:true}).click()
+  await inspectScene(page,paired?'paired-ramps':'forward-ramps',[0,68,0.01],[0,0,0])
+  const drawn=await check()
+  assert.ok(drawn.every(p=>p.length>36 && p.every(Number.isFinite)))
+  for (const [i,n] of [4,3,4,5].entries()) {
+    await key(i<2?'Control+z':'Control+y')
+    await segments(n)
+  }
+  assert.deepEqual(await check(),drawn)
+  await reopenRoads(page,5)
+  assert.deepEqual(await check(),drawn)
+  assert.deepEqual(errors,[])
+})
+
 test('U30: hand-drawn curved ramps meet a six-lane road without crossing its curbs', async t=>{
   const {page,click,key,segments,errors}=await drawingFixture(t)
   await key('q')

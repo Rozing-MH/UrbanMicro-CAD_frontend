@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { BufferAttribute, BufferGeometry } from 'three'
+import { junctionDividers, junctionHeight } from '@/utils/junctionMarkings'
 import { mainRoadProfile, rampProfile } from '@/utils/roadProfiles'
 import { checkRampFit, clippedSections, junctionHandles, junctionLayout, junctionSurface, rebaseJunction, travelSections } from '@/services/junctionGeometry'
 import { cutAt, roadSections } from '@/services/roadElevation'
@@ -29,6 +31,90 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   const ramp = add('ramp',rampProfile(through?2:1),[origin,point(120,30*side)],0)
   return {node,roads,ramp,main,lateral,add,point,origin}
 }
+
+describe('U62 端头向前分合流',()=>{
+  for (const reverse of [false,true]) for (const count of [2,4,6] as const) {
+    it(count+' 车道斜坡，单、双道混接，反画 '+reverse,()=>{
+      const {node,roads,add,point,origin,main}=fixture(count,false,1,reverse)
+      roads.clear()
+      node.connectedSegmentIds=[]
+      add(main.id,main.profile,[origin,point(-100,0)],10)
+      const offsets=count===2 ? [13,-13] : count===4 ? [18,-18,6,-6] : [24,-12,12,0,-24]
+      const lanes=offsets.map(y=>add(String(y),rampProfile(y===0?2:1),[origin,point(95,y)],2))
+      const layout=junctionLayout(node,roads)!
+      expect(layout.drawnRamp?.forward).toBe(true)
+      expect(layout.drawnRamp!.branches.map(b=>Number(b.id))).toEqual(offsets.slice().sort((a,b)=>a-b))
+      node.polygonVertices=layout.vertices
+      checkRampFit(node,roads,layout)
+      const mesh=junctionSurface(node,layout)!
+      const cuts=new Map([[node.id,layout]])
+      for (const road of lanes) {
+        const rows=clippedSections(road,cuts)!
+        const s=rows.at(reverse?-1:0)!
+        const port=layout.arms.find(a=>a.id===road.id)!
+        expect(s.z).toBe(6)
+        expect(distance(s,port.section)).toBeLessThan(1e-6)
+        expect(distance(rows.at(reverse?0:-1)!,road.centerLine.at(reverse?0:-1)!)).toBeLessThan(1e-6)
+        for (const side of [-1,1]) {
+          const p={x:s.x+side*s.nx*port.width,y:s.y+side*s.ny*port.width}
+          expect(layout.vertices.some(v=>distance(p,v)<1e-5)).toBe(true)
+        }
+      }
+      const surface=new BufferGeometry()
+      surface.setAttribute('position',new BufferAttribute(mesh.positions,3))
+      surface.setIndex(new BufferAttribute(mesh.indices,1))
+      const height=junctionHeight(surface)
+      const {white,yellow}=junctionDividers(layout,surface,roads,()=>undefined)
+      for (const paint of [white!,yellow!]) {
+        const points=paint.getAttribute('position')
+        expect(points.count).toBeGreaterThan(36)
+        let error=0
+        for (let i=0;i<points.count;i++) {
+          const z=height(points.getX(i),points.getZ(i))!
+          error=Math.max(error,Math.abs(points.getY(i)-z-.035))
+        }
+        expect(error).toBeLessThan(1e-4)
+        paint.dispose()
+      }
+      surface.dispose()
+    })
+  }
+
+  it('从旧工程的普通 Y 口继续接第三、第四支，保留原快照与外侧手调',()=>{
+    const {node,roads,add,point,origin}=fixture(4,false,1,false)
+    node.connectedSegmentIds=['main']
+    const one=add('one',rampProfile(1),[origin,point(-90,18)],6)
+    const two=add('two',rampProfile(1),[origin,point(-90,6)],6)
+    const oldRoads=new Map(roads)
+    for (const r of [one,two]) oldRoads.set(r.id,{...r,profile:{...r.profile,id:'legacy'}})
+    const old=junctionLayout(node,oldRoads)!
+    node.polygonVertices=structuredClone(old.vertices)
+    node.polygonVertices[2].y+=.15
+    const saved=structuredClone(node)
+    let before=saved
+    for (const y of [-6,-18]) {
+      const previous=new Map(roads)
+      node.connectedSegmentIds=before.connectedSegmentIds.slice()
+      add(String(y),rampProfile(1),[origin,point(-90,y)],6)
+      const next=rebaseJunction(before,node,previous,roads)
+      const layout=junctionLayout(next,roads)!
+      checkRampFit(next,roads,layout)
+      const k=layout.arms.findIndex(a=>a.id==='main')*3+2
+      expect(next.polygonVertices[k].y-layout.vertices[k].y).toBeCloseTo(.15)
+      before=next
+    }
+    expect(saved.polygonVertices[2].y-old.vertices[2].y).toBeCloseTo(.15)
+    expect(saved.connectedSegmentIds).toHaveLength(3)
+  })
+
+  it('端点重叠时仍拒绝新匝道',()=>{
+    const {node,roads,add,point,origin}=fixture(4,false,1,false)
+    node.connectedSegmentIds=['main']
+    add('a',rampProfile(1),[origin,point(-90,6)],6)
+    add('b',rampProfile(1),[origin,point(-90,8)],6)
+    expect(()=>checkRampFit(node,roads)).toThrow(/间距不足|切口重叠|转弯过急/)
+  })
+})
 
 describe('U47 收窄分口',()=>{
   for (const reverse of [true,false]) it('旧 1.8 m 分口重开贴近路缘且保留手调，反画 '+reverse,()=>{

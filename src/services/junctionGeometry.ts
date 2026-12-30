@@ -112,7 +112,7 @@ export function checkRampFit(node:RoadNode, roads:Map<string,RoadSegment>, layou
       if (prev && distance(prev,s)<=arm.width*Math.hypot(prev.nx-s.nx,prev.ny-s.ny)) {
         throw new Error('匝道转弯过急，请延长匝道或减小弯度')
       }
-      if (links.some(({neighbor})=>distance(s,projectOnPolyline(s,neighbor.rows)!)<neighbor.spacing-1e-5)) {
+      if (links.some(({neighbor})=>neighbor && distance(s,projectOnPolyline(s,neighbor.rows)!)<neighbor.spacing-1e-5)) {
         throw new Error('匝道间距不足，请将端点向外移或增大分叉角度')
       }
     }
@@ -258,8 +258,20 @@ export function travelSections(seg: RoadSegment, cuts: Layouts): RoadSection[] {
       ...link.rows.map(s=>({...s,z:cutAt(graded,s.arc).z})),
       ...graded.filter(s=>s.arc>to.arc+1e-6)]
   }
+  const frontStart=drawnStart && a?.drawnRamp?.forward
+  const frontEnd=drawnEnd && b?.drawnRamp?.forward
+  // 长弯道两端均有切口时，保留远端已排好的渐变，再从分叉端接回原曲线。
+  if ((frontStart || frontEnd) && drawnStart && drawnEnd && to.arc-from.arc>65) {
+    const remote=frontStart ? drawnEnd : drawnStart
+    const rows=remote.rows.map(s=>({...s,z:cutAt(graded,s.arc).z}))
+    const joined=alignRamp(rows,from,to,frontStart?drawnStart.host.section:undefined,
+      frontStart?undefined:drawnEnd.host.section,frontStart?drawnStart.neighbor:drawnEnd.neighbor,true)
+    return [...graded.filter(s=>s.arc<from.arc-1e-6),...joined.filter(s=>s.arc>=from.arc && s.arc<=to.arc),
+      ...graded.filter(s=>s.arc>to.arc+1e-6)]
+  }
   return drawnStart || drawnEnd ? alignRamp(graded,from,to,
-    drawnStart?.host.section,drawnEnd?.host.section,drawnStart?.neighbor ?? drawnEnd?.neighbor) : graded
+    drawnStart?.host.section,drawnEnd?.host.section,drawnStart?.neighbor ?? drawnEnd?.neighbor,
+    !!(frontStart || frontEnd)) : graded
 }
 
 export function clippedSections(seg: RoadSegment, cuts: Layouts): RoadSection[] | undefined {

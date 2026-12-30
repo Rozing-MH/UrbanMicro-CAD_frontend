@@ -2,6 +2,14 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U62 / D91 主路端头四匝道与导流标线
+
+在 Frontend 执行 `node --test --test-name-pattern "U62:|U30:|U43:" e2e/editor.test.mjs`，几何回归执行 `npm.cmd test -- --no-cache src/__tests__/drawnRamp.test.ts`。
+
+1. 关闭连续绘制，双向四车道从 (−85, 0) 画到 (0, 0)。选单车道匝道，从同一终点向 (85, −18)、(85, −6)、(85, 5)、(85, 17) 依次画出。旧版第三条报翻面。现在应有五段，见[四条全出](../docs/第二轮开发/U62/forward-ramps.png)。
+2. 新建复测，前两条从远端画向主路，后两条从主路画出。核对[两进两出](../docs/第二轮开发/U62/paired-ramps.png)的中央黄线与两侧白色导流纹。按 L 查看方向。两种画法都验证四支路径、限速、两次撤销和重做、模拟保存重开后标线顶点一致。
+3. 贯通六车道主路侧接双车道匝道，核对[路肩导流三角](../docs/第二轮开发/U62/hand-merge.png)。另测旧 Y 口外侧手调、两至六车道主路、斜坡、反画、混合单双匝道和端点重叠保护。
+
 ## U59–U61 / D89–D90 圆弧回路与 U 型折返
 
 在 Frontend 执行 `node --test --test-name-pattern "U6[01]:|U5[1-9]:|U49 |U48:|U45:" e2e/editor.test.mjs`。

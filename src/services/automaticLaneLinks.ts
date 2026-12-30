@@ -85,6 +85,28 @@ export function automaticLaneLinks(node: RoadNode, segments: Map<string,RoadSegm
     if (ramps.length!==2 && turn(node.id,a,b)!=='STRAIGHT') return links
     pair(a,b,ramps.length===1)
     pair(b,a,ramps.length===1)
+  } else if (main.length===1) {
+    const ramp=junctionLayout(node,segments)?.drawnRamp
+    if (!ramp?.forward) return links
+    // 切口由左向右。逆向车道按行驶方向反排，保证从中央向外依次对应。
+    // 若进出口交错，无法无交叉地自动衔接，保留手工连接。
+    const branches=ramp.branches
+    if (branches.some((b,i)=>i && !b.start && branches[i-1].start)) return links
+    for (const outward of [true,false]) {
+      const trunk=ordered(main[0],outward)
+      const group=branches.filter(b=>b.start===outward)
+      if (!outward) group.reverse()
+      const lanes=group.flatMap(b=>ordered(segments.get(b.id)!,!outward))
+      if (!lanes.length || !trunk.length) continue
+      const count=Math.max(lanes.length,trunk.length)
+      for (let i=0;i<count;i++) {
+        // 例如两道分成四道时，每道分别接相邻的两道。
+        const a=trunk[Math.floor(i*trunk.length/count)],b=lanes[Math.floor(i*lanes.length/count)]
+        const branch=segments.get(b.segmentId)!
+        if (outward) connect(main[0],branch,a,b)
+        else connect(branch,main[0],b,a)
+      }
+    }
   } else if (main.length===2) {
     const layout = junctionLayout(node,segments)
     if (!layout?.drawnRamp && !layout?.transition) return links

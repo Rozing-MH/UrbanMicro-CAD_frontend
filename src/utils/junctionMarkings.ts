@@ -5,6 +5,7 @@ import type { DividerRule } from '@/services/dividerRanges'
 import { buildMarkingSpecs, DASH_GAP, DASH_LENGTH, MARKING_WIDTH } from './roadMarkings'
 import { approachPlan, laneLayout } from './roadProfiles'
 import type { JunctionLayout } from '@/services/junctionGeometry'
+import type { DrawnRamp } from '@/services/drawnRamp'
 import { lanePort, tangentArc } from '@/services/connectorGuide'
 import { cutAt, type RoadSection } from '@/services/roadElevation'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
@@ -188,7 +189,146 @@ export function junctionHeight(surface:THREE.BufferGeometry) {
   }
 }
 
-/** 分合流只连接主线。普通路口留短虚线引导，双臂顺接还原分向线和路缘线。 */
+// 以切口为终点画导流区。纵向坐标沿主路，横向坐标沿切面，标线贴合实际铺面。
+function rampGuides(ramp:DrawnRamp,roads:Map<string,RoadSegment>,overrides:MarkingOverrides,
+  height:ReturnType<typeof junctionHeight>,white:number[],yellow:number[]) {
+  const spine=ramp.spine
+  if (!spine) return
+  const length=spine.at(-1)!.arc, half=MARKING_WIDTH/2
+  const ease=(t:number)=>t*t*(3-2*t)
+  const mix=(a:number,b:number,t:number)=>a+(b-a)*ease(t)
+  const point=(s:number,d:number)=>{
+    const row=cutAt(spine,s)
+    // 与最终顶点缓冲使用同一精度，斜切口处舍入后也要留在铺面上。
+    const x=Math.fround(row.x+row.nx*d),y=Math.fround(row.y+row.ny*d),z=height(x,y)
+    return z===undefined ? undefined : [x,z+.035,y]
+  }
+  function quad(out:number[],s:number,d:number,t:number,e:number,w:number,across=false) {
+    const ds=across?w:0, dd=across?0:w
+    const a=point(s-ds,d-dd),b=point(s+ds,d+dd),c=point(t-ds,e-dd),f=point(t+ds,e+dd)
+    if (a && b && c && f) out.push(...a,...b,...c,...c,...b,...f)
+  }
+  function stripe(from:number,to:number,at:(s:number)=>number,style:LaneMarkingType) {
+    if (style==='NONE') return
+    const out=style.includes('YELLOW') ? yellow : white
+    const dash=style.startsWith('DASHED')
+    for (let s=from;s<to;s+=dash?4:length) {
+      const end=dash?Math.min(to,s+2):to
+      for (let k=s;k<end-1e-6;k+=.4) {
+        const next=Math.min(end,k+.4)
+        for (const delta of style.includes('DOUBLE')?[-.16,.16]:[0]) {
+          quad(out,k,at(k)+delta,next,at(next)+delta,half)
+        }
+      }
+    }
+  }
+  // 同向分流的 V 形尖端朝向来车，对向分隔区用黄色斜纹。
+  function island(from:number,to:number,left:(s:number)=>number,right:(s:number)=>number,
+    opposing:boolean,outward:boolean) {
+    const style=opposing?'SOLID_YELLOW':'SOLID_WHITE'
+    stripe(from,to,left,style)
+    stripe(from,to,right,style)
+    for (let s=from+.85;s<to-.65;s+=1.45) {
+      const lo=left(s)+half,hi=right(s)-half
+      if (hi-lo<.32) continue
+      if (opposing) quad(yellow,s,lo,s+.5,right(s+.5)-half,.105,true)
+      else {
+        const tip=s+(outward?-.48:.48)
+        const mid=(left(tip)+right(tip))/2
+        quad(white,s,lo,tip,mid,.105,true)
+        quad(white,s,hi,tip,mid,.105,true)
+      }
+    }
+  }
+  const {trunk,mouths}=ramp
+  if (!ramp.forward) {
+    // 贯通主线已有外缘实线，利用路肩在主线与第一条匝道间收出导流三角。
+    for (const host of [trunk,ramp.opposite]) {
+      if (!host) continue
+      const index=mouths.findIndex(m=>m.arm===host)
+      const front=host===trunk
+      for (const side of [-1,1]) {
+        const m=mouths[index+side]
+        if (!m || ramp.connections.get(m.arm.id)?.host!==host) continue
+        const dir=front?side:-side
+        const edge=(s:number)=>{
+          const bounds=ramp.laneEdges!
+          const key=dir>0?'left':'right'
+          return mix(bounds[0][key],bounds.at(-1)![key],s/length)-dir*half
+        }
+        const distance=Math.min(12,length*.3)
+        const end=front?length:0
+        const width=Math.abs(m.offset)-m.arm.width+half-dir*edge(end)
+        if (width<.8 || distance<3) continue
+        const outer=(s:number)=>edge(s)+dir*width*ease(1-Math.abs(s-end)/distance)
+        island(front?length-distance:0,front?length:distance,dir>0?edge:outer,dir>0?outer:edge,false,m.arm.start===front)
+      }
+    }
+    return
+  }
+
+  const lines=boundaries(trunk,true,roads.get(trunk.id)!,overrides).sort((a,b)=>a.offset-b.offset)
+  const median=lines.filter(l=>l.kind==='YELLOW_SOLID')
+  const middle=median.length ? (median[0].offset+median.at(-1)!.offset)/2 : 0
+  const branches=mouths.filter(m=>m.arm!==trunk)
+  const split=branches.findIndex(m=>m.arm.start)
+  const ordered=split>0 && branches.slice(split).every(m=>m.arm.start)
+  const gap=(i:number)=>{
+    const a=branches[i-1],b=branches[i]
+    const left=a.offset+a.arm.width,right=b.offset-b.arm.width
+    return {offset:(left+right)/2,halfGap:(right-left)/2}
+  }
+  // 只有来去两组相邻时，黄线才延续到对应分口。全进或全出时在上游收尖。
+  if (median.length===2) {
+    const end=ordered?length:length*.42
+    const target=ordered ? gap(split) : {offset:middle,halfGap:0}
+    const boundary=(side:number)=>(s:number)=>mix(median[side<0?0:1].offset,
+      target.offset+side*(target.halfGap+half),s/end)
+    island(0,end,boundary(-1),boundary(1),true,true)
+  }
+  // 同一方向从中央向路缘匹配，车道数不等时只延长已有的线，避免跨过分隔带。
+  for (const side of [-1,1]) {
+    const incoming=lines.filter(l=>l.kind==='WHITE_DASHED' && (l.offset-middle)*side>0)
+    const targets:{offset:number,style:LaneMarkingType,halfGap:number,outward:boolean}[]=[]
+    for (const [i,{arm,offset}] of branches.entries()) {
+      const add=(d:number,style:LaneMarkingType,halfGap=0)=>{
+        const group=ordered ? (arm.start?1:-1) : (d<middle-1e-6?-1:1)
+        if (group===side) targets.push({offset:d,style,halfGap,outward:arm.start})
+      }
+      if (i && !(ordered && i===split)) {
+        const nose=gap(i)
+        add(nose.offset,'DASHED_WHITE',nose.halfGap)
+      }
+      for (const line of boundaries(arm,false,roads.get(arm.id)!,overrides)) {
+        if (line.kind==='WHITE_DASHED') add(offset+line.offset,line.style)
+      }
+    }
+    // 没有成组的对向切口时从外缘配对，中央新增的鼻尖从黄线收束之后起画。
+    const order=ordered ? side : -side
+    incoming.sort((a,b)=>order*(a.offset-b.offset))
+    targets.sort((a,b)=>order*(a.offset-b.offset))
+    for (const [i,target] of targets.entries()) {
+      const line=incoming[i]
+      const at=(s:number)=>mix(line?.offset ?? target.offset,target.offset,s/length)
+      const start=line?0:length*.48
+      const tip=length-Math.min(13,length*.44)
+      if (target.halfGap>0) {
+        stripe(start,tip,at,line?.style ?? target.style)
+        const margin=(s:number)=>{
+          const t=(s-tip)/(length-tip)
+          return half+target.halfGap*ease(t)+.52*Math.sin(Math.PI*t)**2
+        }
+        island(tip,length,s=>at(s)-margin(s),s=>at(s)+margin(s),false,target.outward)
+      } else {
+        stripe(start,length/2,at,line?.style ?? target.style)
+        stripe(length/2,length,at,target.style)
+      }
+    }
+    for (const line of incoming.slice(targets.length)) stripe(0,length*.38,()=>line.offset,line.style)
+  }
+}
+
+/** 普通路口留短虚线引导，双臂顺接还原分向线和路缘线。 */
 export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeometry,
   roads:Map<string,RoadSegment>, overrides:MarkingOverrides) {
   const fork = layout.transition
@@ -198,6 +338,7 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
   const taper = medianShift(layout,roads)
   const height = fork ? () => fork.entry.section.z : junctionHeight(surface)
   const white:number[] = [], yellow:number[] = []
+  if (drawn) rampGuides(drawn,roads,overrides,height,white,yellow)
   for (const [i,a] of arms.entries()) for (const b of arms.slice(i+1)) {
     const bend = !crossing && a.ramp && b.ramp && a.start!==b.start
       ? tangentArc(lanePort(a.section,0,a.start),lanePort(b.section,0,b.start)) : undefined
