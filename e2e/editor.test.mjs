@@ -662,6 +662,33 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
     }
     if(road.segments.has('bayi')){
       const deck=['collector-south','collector','collector-east','collector-rise','collector-over']
+      for(const id of deck) {
+        const lanes=road.getSegment(id).profile.lanes
+        if(['FORWARD','BACKWARD'].some(d=>lanes.filter(l=>l.direction===d).length!==2))defects.push('width '+id)
+      }
+      for(const to of ['east','west']){
+        const route=graph.plan('north',to,'CAR',()=>true,()=>0)
+        const used=Array.isArray(route) && route.map(w=>topology.lanes[graph.lanes.get(w.laneId).bufferIndex].segmentId)
+        if(!used || !used.join('/').includes('north-off/north-rise/north-loop/north-up/collector-south'))
+          defects.push(['north',to,used])
+      }
+      // Check the actual trimmed mesh path as well as the saved centerline.
+      for(const [id,rows] of paths){
+        if(!road.getSegment(id).profile.id.startsWith('ramp-'))continue
+        const turns=rows.slice(1).map((p,i)=>Math.acos(Math.min(1,(p.nx*rows[i].nx+p.ny*rows[i].ny)/
+          (Math.hypot(p.nx,p.ny)*Math.hypot(rows[i].nx,rows[i].ny))))*180/Math.PI)
+        if(!turns.every(t=>t<=6))defects.push([id,'bend',Math.max(...turns)])
+      }
+      for(const id of ['north-loop','river-arc','yangming-loop']){
+        const line=road.getSegment(id).centerLine
+        const a=line[0],b=line[Math.floor(line.length/2)],c=line.at(-1)
+        const u=b.x-a.x,v=b.y-a.y,w=c.x-a.x,z=c.y-a.y,det=2*(u*z-v*w)
+        const x=a.x+((u*u+v*v)*z-(w*w+z*z)*v)/det
+        const y=a.y+((w*w+z*z)*u-(u*u+v*v)*w)/det
+        const radius=p=>Math.hypot(p.x-x,p.y-y)
+        const rows=paths.find(([key])=>key===id)[1]
+        if(![...line,...rows].every(p=>Math.abs(radius(p)-radius(a))<.01))defects.push(['arc',id])
+      }
       for(const [from,to,reverse] of [['south','west',false],['east','south',true]]){
         const route=graph.plan(from,to,'CAR',()=>true,()=>0)
         const used=route.map(w=>graph.lanes.get(w.laneId)).filter(l=>l.reverse===reverse)
@@ -678,6 +705,12 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
   await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u43-'+id+'-links.png'})
   await page.keyboard.press('v')
   await page.getByText('街区背景',{exact:true}).click()
+  if (id==='bayi') {
+    await page.getByText('显示网格',{exact:true}).click()
+    for (const [name,x,y,h] of [['river',-371,382,320],['loop',93,-43,306],['deck',-47,148,242]]) {
+      await inspectScene(page,'bayi-'+name,[x,h,y+.01],[x,0,y])
+    }
+  }
   await page.evaluate(n=>{
     if(n==='bayi'){viewCamera.position.set(5,460,175);viewCamera.lookAt(-25,0,68)}
     else{viewCamera.position.set(0,573,360);viewCamera.lookAt(0,0,0)}
@@ -685,7 +718,7 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
   await page.locator('.three-viewport').screenshot({path:'e2e/.cache/u43-'+id+'-detail.png'})
   assert.deepEqual(result.defects,[])
   assert.deepEqual(result.issues,[])
-  assert.equal(result.trips.length,id==='century'?12:10)
+  assert.equal(result.trips.length,12)
   await reopenRoads(page,result.size)
   assert.deepEqual(await check(),result)
   const run=await page.evaluate(async()=>{
@@ -771,7 +804,8 @@ test('U44: Bayi cycleway and collector keep permissions and demand through undo 
   await page.getByTitle('项目资源').click()
   page.once('dialog',d=>d.accept())
   await page.locator('.asset-load-btn').filter({hasText:'南昌八一大桥'}).click()
-  await segments(28)
+  const count=43
+  await segments(count)
   await page.getByText('街区背景',{exact:true}).click()
   await page.getByText('显示网格',{exact:true}).click()
   await page.evaluate(()=>{
@@ -793,15 +827,15 @@ test('U44: Bayi cycleway and collector keep permissions and demand through undo 
       historyStack.execute(new DeleteSegmentCommand(id),editor.historySessionId)
     }
   })
-  await segments(26)
+  await segments(count-2)
   const after=await snapshot()
   for(let i=0;i<2;i++){
-    await key('Control+z'); await segments(27)
-    await key('Control+z'); await segments(28)
+    await key('Control+z'); await segments(count-1)
+    await key('Control+z'); await segments(count)
     assert.deepEqual(await snapshot(),before)
     if(i===1)break
-    await key('Control+y'); await segments(27)
-    await key('Control+y'); await segments(26)
+    await key('Control+y'); await segments(count-1)
+    await key('Control+y'); await segments(count-2)
     assert.deepEqual(await snapshot(),after)
   }
   assert.deepEqual(errors,[])
