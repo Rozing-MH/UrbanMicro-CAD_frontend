@@ -2,6 +2,13 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U68–U69 / D96–D97 分合流标线与回旋单道
+
+在 Frontend 运行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U68:|U43: bayi|U44:|U62:" e2e/editor.test.mjs`。按 P01 准备环境后在工作区根运行 `node Frontend/e2e/u66.mjs`。
+
+1. 画四车道主路。从空处起笔把双向两车道接到其端点，在同一点两侧各接单道匝道，一进一出。[手绘口](../docs/第二轮开发/U68/hand-guides.png)和[样例斜桥](../docs/第二轮开发/U68/bayi-guides.png)均应沿车道分界进入导流区。核对重开前后的白线顶点。单测另含六道、并排匝道和反向绘制。
+2. 空工程加载八一立交。沿[内支](../docs/第二轮开发/U68/bayi-ring.png)从阳明路到环顶，再沿外支回到主桥。逐段检查单道和行车方向，确认主桥四道、下方斜桥分叉及骑行可达。实库保存重开后再比对断面与完整场景。原 U67 上桥匝道宽度以本节为准。
+
 ## U67 / D95、U66 / D94 八一立交斜桥分叉与地面接驳
 
 在 Frontend 执行 `npm.cmd test -- --no-cache drawnRamp` 和 `node --test --test-name-pattern "U43:|U44:|U41:|U62:" e2e/editor.test.mjs`。按 P01 说明准备 PG_BIN 和隔离构建的 P01_JAR，在工作区根运行 `node Frontend/e2e/u66.mjs` 验证 PostgreSQL 保存重开。使用独立临时库。

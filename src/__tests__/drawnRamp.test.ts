@@ -18,11 +18,11 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   const origin = point(0,0)
   const node:RoadNode={id:'n',position:origin,connectedSegmentIds:[],controlMode:'NONE',elevation:6,polygonVertices:[]}
   const roads = new Map<string,RoadSegment>()
-  function add(id:string,profile:RoadSegment['profile'],line:Point2D[],endZ:number) {
-    const centerLine = reverse ? line.reverse() : line
-    const road:RoadSegment={id,profile,startNodeId:reverse?id:'n',endNodeId:reverse?'n':id,
+  function add(id:string,profile:RoadSegment['profile'],line:Point2D[],endZ:number,backwards=reverse) {
+    const centerLine = backwards ? line.reverse() : line
+    const road:RoadSegment={id,profile,startNodeId:backwards?id:'n',endNodeId:backwards?'n':id,
       isCurved:line.length>2,length:polylineLength(line),centerLine,
-      elevation:{startZ:reverse?endZ:6,endZ:reverse?6:endZ,mode:'BRIDGE'}}
+      elevation:{startZ:backwards?endZ:6,endZ:backwards?6:endZ,mode:'BRIDGE'}}
     roads.set(id,road)
     node.connectedSegmentIds.push(id)
     return road
@@ -33,6 +33,44 @@ function fixture(count:2|4|6, through:boolean, side:number, reverse:boolean) {
   const ramp = add('ramp',rampProfile(through?2:1),[origin,point(120,30*side)],0)
   return {node,roads,ramp,main,lateral,add,point,origin}
 }
+
+describe('U68 分道线接到导流鼻',()=>{
+  for (const [wide,narrow,lanes,parallel] of [[4,2,1,false],[6,4,1,false],[6,2,2,false],[6,2,1,true]] as const) {
+    for (const reverse of [false,true]) it(`${wide} 接 ${narrow}，匝道 ${lanes} 道，并排 ${parallel}，反画 ${reverse}`,()=>{
+      const sign=reverse?-1:1
+      const {node,roads,ramp,point,origin,add,lateral}=fixture(narrow,true,sign,reverse)
+      roads.get('back')!.profile=mainRoadProfile(wide)
+      ramp.profile=rampProfile(lanes)
+      add('merge',rampProfile(lanes),[origin,point(120,-30*sign)],0,!reverse)
+      if (parallel) {
+        add('outer-out',rampProfile(1),[origin,point(120,55*sign)],0)
+        add('outer-in',rampProfile(1),[origin,point(120,-55*sign)],0,!reverse)
+      }
+      const layout=junctionLayout(node,roads)!
+      node.polygonVertices=layout.vertices
+      const mesh=junctionSurface(node,layout)!
+      const surface=new BufferGeometry()
+      surface.setAttribute('position',new BufferAttribute(mesh.positions,3))
+      surface.setIndex(new BufferAttribute(mesh.indices,1))
+      const {white,yellow}=junctionDividers(layout,surface,roads,()=>undefined)
+      const attr=white!.getAttribute('position')
+      const offsets=Array.from({length:attr.count},(_,i)=>lateral({x:attr.getX(i),y:attr.getZ(i)}))
+      const edge=narrow*3.5/2+1
+      for (const side of [1,-1]) {
+        const marks=offsets.map(d=>d*side)
+        // 白线只能出现在分道线和导流区。原外缘向内收时会切过匝道正中。
+        expect(marks.some(d=>Math.abs(d-edge)<.16)).toBe(true)
+        expect(marks.some(d=>Math.abs(d-edge-2.3)<.16)).toBe(true)
+        expect(marks.some(d=>d>edge+2.5 && d<edge+3.3)).toBe(false)
+        if (lanes===2) expect(marks.some(d=>d>edge+3.4)).toBe(true)
+        if (parallel) expect(marks.some(d=>d>edge+6)).toBe(true)
+      }
+      white!.dispose()
+      yellow!.dispose()
+      surface.dispose()
+    })
+  }
+})
 
 describe('U66 外道在变宽处分合流',()=>{
   for(const reverse of [false,true]) for(const adjacent of [false,true]){

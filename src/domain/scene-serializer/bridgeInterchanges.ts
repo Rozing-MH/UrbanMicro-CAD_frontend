@@ -233,19 +233,20 @@ function bayi() {
     ...curve(depart,[depart[0]+70,depart[1]-.55*70],[116,64],[181,43]).slice(0,-1)])
   road('yangming-merge',approach,exit,curve([181,43],[243,23],[276,12],[320,12]))
   const top=cy-radius
-  const twin=rampProfile(2)
+  // 环顶双向两道分到两支单行匝道。外支回主桥，内支从阳明路接入。
+  const single=rampProfile(1)
   const westBend=node('bridge-return',[16,-85],11.5)
-  road('to-bridge',crown,westBend,curve([cx-18,top],[86,top-11],[44,-152],[16,-85]).slice(0,-1),twin)
-  road('bridge-entry',westBend,head,curve([16,-85],[-4,-40],[-8,-13],[-32,-13]),twin)
-  const upperY=top+(twin.totalWidth+.3)/2
-  const lowerY=-(bridge.totalWidth+twin.totalWidth)/2-.3
+  const upperY=top+(single.totalWidth+.3)/2
+  const lowerY=-(bridge.totalWidth+single.totalWidth)/2-.3
+  road('to-bridge',crown,westBend,curve([cx-18,top],[86,top-11],[44,-152],[16,-85]).slice(0,-1),single)
+  road('bridge-entry',westBend,head,curve([16,-85],[-4,-40],[-8,lowerY],[-32,lowerY]),single)
   const innerR=(lowerY-upperY)/2
   const inner=arcPoints([cx-53,lowerY-innerR],innerR,Math.PI/2,Math.PI)
   const start=node('yangming-turn',inner[0],7)
   const end=node('yangming-crest',inner.at(-1)!,14)
-  road('from-yangming',eastFork,start,[[165,lowerY],[137,lowerY]],twin)
-  road('yangming-loop',start,end,inner.slice(1,-1),twin)
-  road('loop-entry',end,crown,[[135,upperY]],twin)
+  road('from-yangming',eastFork,start,[[165,lowerY],[137,lowerY]],single)
+  road('yangming-loop',start,end,inner.slice(1,-1),single)
+  road('loop-entry',end,crown,[[135,upperY]],single)
 
   bayiStreets(builder,quay,footEast)
   return topology

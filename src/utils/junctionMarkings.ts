@@ -146,23 +146,30 @@ function approachPairs(a:Arm,b:Arm,from:Boundary[],to:Boundary[],roads:Map<strin
   return pairs
 }
 
-// 变宽段以分向线为基准，从内向外配对。单侧增减的车道在窄端外缘渐入或收束。
-function taperPairs(from:Boundary[],to:Boundary[]) {
+// 偏心断面按分向线划分两侧，沿行驶方向从内向外编号。
+function sideLines(lines:Boundary[]) {
+  const yellow=lines.filter(l=>l.kind==='YELLOW_SOLID')
+  const center=yellow.length ? yellow.reduce((sum,l)=>sum+l.offset,0)/yellow.length : 0
+  return (side:number,kind:Boundary['kind'])=>lines.filter(l=>l.kind===kind && (l.offset-center)*side>0)
+    .sort((l,r)=>side*(l.offset-r.offset))
+}
+
+// 变宽段以分向线为基准，从内向外配对。实际分出匝道的外道由导流线接续。
+function taperPairs(from:Boundary[],to:Boundary[],diverted?:ReadonlySet<number>) {
   const pairs=new Map<Boundary,Boundary>()
-  function split(lines:Boundary[]) {
-    const yellow=lines.filter(l=>l.kind==='YELLOW_SOLID')
-    const center=yellow.length ? yellow.reduce((sum,l)=>sum+l.offset,0)/yellow.length : 0
-    return (side:number,kind:Boundary['kind'])=>lines.filter(l=>l.kind===kind && (l.offset-center)*side>0)
-      .sort((l,r)=>side*(l.offset-r.offset))
-  }
-  const start=split(from),end=split(to)
+  const start=sideLines(from),end=sideLines(to)
   for (const side of [-1,1]) {
     const yellowA=start(side,'YELLOW_SOLID')[0],yellowB=end(side,'YELLOW_SOLID')[0]
     if (yellowA && yellowB) pairs.set(yellowA,yellowB)
     const a=start(side,'WHITE_SOLID')[0],b=end(side,'WHITE_SOLID')[0]
     if (!a || !b) continue
-    pairs.set(a,b)
     const first=start(side,'WHITE_DASHED'),last=end(side,'WHITE_DASHED')
+    if (diverted?.has(side)) {
+      // 匝道外缘由 junctionWalks 沿真实轮廓铺设，不能把宽端外缘斜拉到窄端。
+      for (let k=0;k<Math.min(first.length,last.length);k++) pairs.set(first[k],last[k])
+      continue
+    }
+    pairs.set(a,b)
     for (let k=0;k<Math.max(first.length,last.length);k++) {
       pairs.set(first[k] ?? {...last[k],offset:a.offset},last[k] ?? {...first[k],offset:b.offset})
     }
@@ -242,14 +249,18 @@ function rampGuides(ramp:DrawnRamp,roads:Map<string,RoadSegment>,overrides:Marki
   }
   const {trunk,mouths}=ramp
   if (!ramp.forward) {
-    // 贯通主线已有外缘实线，利用路肩在主线与第一条匝道间收出导流三角。
+    if (!ramp.opposite) return
+    const diverted=new Set<number>()
+    const from=sideLines(boundaries(ramp.opposite,true,roads.get(ramp.opposite.id)!,overrides))
+    const to=sideLines(boundaries(trunk,false,roads.get(trunk.id)!,overrides))
     for (const host of [trunk,ramp.opposite]) {
-      if (!host) continue
       const index=mouths.findIndex(m=>m.arm===host)
       const front=host===trunk
       for (const side of [-1,1]) {
-        const m=mouths[index+side]
-        if (!m || ramp.connections.get(m.arm.id)?.host!==host) continue
+        const group:typeof mouths=[]
+        for (let i=index+side;mouths[i] && ramp.connections.get(mouths[i].arm.id)?.host===host;i+=side) group.push(mouths[i])
+        if (!group.length) continue
+        const m=group[0]
         const dir=front?side:-side
         const edge=(s:number)=>{
           const bounds=ramp.laneEdges!
@@ -259,12 +270,45 @@ function rampGuides(ramp:DrawnRamp,roads:Map<string,RoadSegment>,overrides:Marki
         const distance=Math.min(12,length*.3)
         const end=front?length:0
         const width=Math.abs(m.offset)-m.arm.width+half-dir*edge(end)
+        // 车道数恰好守恒时，宽端分道线直达导流鼻，再分成主路和匝道的两条边线。
+        // 两个切口的横向坐标相反，统一沿 spine 处理，汇流与分流共用同一组几何。
+        const wide=(front?from:to)(dir,'WHITE_DASHED')
+        const narrow=(front?to:from)(dir,'WHITE_DASHED')
+        const extra=wide.slice(narrow.length)
+        const lanes=group.reduce((n,{arm})=>n+roads.get(arm.id)!.profile.lanes.length,0)
+        if (extra.length===lanes && lanes>0 && width>0) {
+          diverted.add(dir)
+          const tip=front?length-distance:distance
+          const blend=(a:number,b:number)=>(s:number)=>mix(a,b,front?s/length:1-s/length)
+          let inner=edge(end), k=0
+          for (const {arm,offset} of group) {
+            const center=(front?1:-1)*offset
+            const source=extra[k++]
+            const at=blend(source.offset,inner)
+            const gap=center-dir*(arm.width-half)-inner
+            const outer=(s:number)=>at(s)+gap*ease(1-Math.abs(s-end)/distance)
+            stripe(front?0:tip,front?tip:length,at,source.style)
+            island(front?tip:0,front?length:tip,dir>0?at:outer,dir>0?outer:at,false,arm.start===front)
+            // 每支匝道先接导流鼻，再接内部车道分界。下一支从这支的外缘起算。
+            const branch=roads.get(arm.id)!
+            for (const line of boundaries(arm,!front,branch,overrides)) {
+              if (line.kind!=='WHITE_DASHED') continue
+              const start=extra[k++]
+              const guide=blend(start.offset,center+line.offset)
+              stripe(0,length/2,guide,front?start.style:line.style)
+              stripe(length/2,length,guide,front?line.style:start.style)
+            }
+            inner=center+dir*(arm.width-half)
+          }
+          continue
+        }
+        // 等宽主路的匝道从路肩渐入，保留主线外缘的虚实线转换。
         if (width<.8 || distance<3) continue
         const outer=(s:number)=>edge(s)+dir*width*ease(1-Math.abs(s-end)/distance)
         island(front?length-distance:0,front?length:distance,dir>0?edge:outer,dir>0?outer:edge,false,m.arm.start===front)
       }
     }
-    return
+    return diverted
   }
 
   const lines=boundaries(trunk,true,roads.get(trunk.id)!,overrides).sort((a,b)=>a.offset-b.offset)
@@ -338,7 +382,7 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
   const taper = medianShift(layout,roads)
   const height = fork ? () => fork.entry.section.z : junctionHeight(surface)
   const white:number[] = [], yellow:number[] = []
-  if (drawn) rampGuides(drawn,roads,overrides,height,white,yellow)
+  const diverted=drawn && rampGuides(drawn,roads,overrides,height,white,yellow)
   for (const [i,a] of arms.entries()) for (const b of arms.slice(i+1)) {
     const bend = !crossing && a.ramp && b.ramp && a.start!==b.start
       ? tangentArc(lanePort(a.section,0,a.start),lanePort(b.section,0,b.start)) : undefined
@@ -356,7 +400,7 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
     if (length<.3) continue
     const sa=a.start ? -1 : 1, sb=b.start ? 1 : -1
     const offsetCrossing=crossing && [a,b].some(arm=>approachPlan(roads.get(arm.id)!.profile))
-    const pairs=offsetCrossing ? approachPairs(a,b,from,to,roads) : drawn && taperPairs(from,to)
+    const pairs=offsetCrossing ? approachPairs(a,b,from,to,roads) : drawn && taperPairs(from,to,diverted)
     for (const line of pairs?.keys() ?? from) {
       // 渐变区已有黄线、外缘与分岔线，横向路口保留原有中心导向线。
       if ((fork || crossing) && line.kind!=='WHITE_DASHED') continue

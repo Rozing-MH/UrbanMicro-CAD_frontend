@@ -680,10 +680,23 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
         const used=route?.map(w=>topology.lanes[graph.lanes.get(w.laneId).bufferIndex].segmentId)
         if(!used?.includes(exit))defects.push(['return',to,used])
       }
-      for(const [key,count] of [['bayi',4],['yangming',4],['bridge-south',1],['bridge-entry',2],
+      for(const [key,count] of [['bayi',4],['yangming',4],['bridge-south',1],
         ['bridge-merge',1],['to-yangming',1],
         ['river-avenue',6],['river-north',4]]){
         if(road.getSegment(key).profile.lanes.length!==count)defects.push(['lanes',key])
+      }
+      for(const [start,end,ids] of [
+        ['yangming-in','loop-fork',['from-yangming','yangming-loop','loop-entry']],
+        ['loop-fork','bridgehead',['to-bridge','bridge-entry']],
+      ]){
+        let node=start
+        for(const id of ids){
+          const seg=road.getSegment(id)
+          if(seg.startNodeId!==node || seg.profile.lanes.length!==1 || seg.profile.lanes[0].direction!=='FORWARD')
+            defects.push(['single ramp',id])
+          node=seg.endNodeId
+        }
+        if(node!==end)defects.push(['ramp end',end])
       }
       const {laneLayout}=await import('/src/utils/roadProfiles.ts')
       for(const key of ['xiazheng','service-westbound']){
@@ -761,6 +774,8 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
     }
     await inspectScene(page,'bayi-overview',[16,351,56],[15,0,52])
     await inspectScene(page,'bayi-split',[-32,165,150],[-33,7,146])
+    await inspectScene(page,'bayi-guides',[-58.5,80,158],[-60,7,155])
+    await inspectScene(page,'bayi-ring',[78,306,-55],[78,0,-55.01])
   }
   await page.evaluate(n=>{
     if(n==='bayi'){viewCamera.position.set(5,460,175);viewCamera.lookAt(-25,0,68)}
@@ -4620,6 +4635,45 @@ test('U31: curved graded trunk and two same-side ramps share all four cut faces 
   assert.deepEqual(await check(),after)
   await inspectScene(page,'graded-ramps',[14,85,14],[14,0,13])
   await inspectScene(page,'graded-angle',[64,23,51],[7,0,12])
+  assert.deepEqual(errors,[])
+})
+
+test('U68: through road drops the outside lanes into two single ramps',async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  await key('q')
+  await page.evaluate(()=>editor.setActiveProfile('main-4lane'))
+  await click(-85,0)
+  await click(0,0)
+  await segments(1)
+  // 在空处起笔，避免从四道端点续画时继承原断面。
+  await page.evaluate(()=>editor.setActiveProfile('default-2lane'))
+  await click(85,0)
+  await click(0,0)
+  await segments(2)
+  assert.deepEqual(await page.evaluate(()=>[...road.segments.values()].map(s=>s.profile.lanes.length)),[4,2])
+  await page.getByText('单车道匝道',{exact:true}).click()
+  await click(85,-20)
+  await click(0,0)
+  await segments(3)
+  await click(0,0)
+  await click(85,20)
+  await segments(4)
+  await key('v')
+  await page.getByText('街区背景',{exact:true}).click()
+  await page.getByText('显示网格',{exact:true}).click()
+  await inspectScene(page,'hand-guides',[-8,72,.01],[-8,0,0])
+  const inspect=()=>page.evaluate(()=>{
+    const hub=[...road.nodes.values()].find(n=>n.connectedSegmentIds.length===4)
+    const mesh=world.children.find(o=>o.userData.isIntersection && o.userData.nodeId===hub.id)
+    const attr=mesh.getObjectByName('lane-divider').geometry.attributes.position
+    return Array.from({length:attr.count},(_,i)=>attr.getZ(i))
+  })
+  const offsets=await inspect()
+  // 两道段每侧 3.5 m，路肩 1.5 m，分口留缝 0.3 m。白线不应伸进匝道。
+  assert.ok(offsets.every(d=>Math.abs(d)>=3.34 && Math.abs(d)<=5.46))
+  for(const side of [-1,1])assert.ok(offsets.some(d=>side*d>5.29))
+  await reopenRoads(page,4)
+  assert.deepEqual(await inspect(),offsets)
   assert.deepEqual(errors,[])
 })
 
