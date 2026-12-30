@@ -21,7 +21,14 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'http://localhost:8080',
-        changeOrigin: true,
+        // 手测启动器会覆盖代理目标。转发到本机时保留浏览器的 Host 和 Origin，
+        // 让 Spring 按实际页面端口识别同源请求，异源请求仍由后端校验。
+        configure(_proxy, options) {
+          if (typeof options.target === 'string' &&
+              ['localhost', '127.0.0.1', '[::1]'].includes(new URL(options.target).hostname)) {
+            options.changeOrigin = false
+          }
+        },
       },
     },
   },

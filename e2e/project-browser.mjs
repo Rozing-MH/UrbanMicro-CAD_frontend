@@ -29,11 +29,11 @@ Object.assign(window, {road:useRoadNetworkStore(), sim:useSimulationStore(), rul
   }})
 `
 
-export function runProjectTest(exercise) {
+export function runProjectTest(exercise, port = 5177) {
   return withP01Backend(async (target,sql) => {
     const server = await createServer({
       root:fileURLToPath(new URL('../',import.meta.url)),cacheDir:'e2e/.cache/p01',
-      server:{host:'127.0.0.1',port:5177,strictPort:true,hmr:false,watch:null,proxy:{'/api':{target,changeOrigin:true}}},
+      server:{host:'127.0.0.1',port,strictPort:true,hmr:false,watch:null,proxy:{'/api':{target,changeOrigin:true}}},
       plugins:[{name:'p01-observe',transform(code,id) {
         if (id.endsWith('/src/main.ts')) return code + '\n' + observe
       }}],

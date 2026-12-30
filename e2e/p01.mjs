@@ -4,6 +4,13 @@ import { runProjectTest } from './project-browser.mjs'
 import { projectChecks, scene } from './project-checks.mjs'
 
 async function exercise(page, base, sql) {
+  // D98：用未预先放行的页面端口覆盖同源注册，同时确保代理没有放开异源请求。
+  assert.ok(!['5173','5177'].includes(new URL(base).port))
+  const foreign = await page.request.post(base+'api/auth/register', {
+    headers: {Origin:'https://external.invalid'}, data:{},
+  })
+  assert.equal(foreign.status(),403)
+  assert.match(await foreign.text(),/Invalid CORS request/)
   page.setDefaultTimeout(12000)
   const errors = []
   const failures = []
@@ -182,4 +189,4 @@ async function exercise(page, base, sql) {
   console.log('Rollback and repeat save OK, project versions / snapshot counts:',counts)
 }
 
-await runProjectTest(exercise)
+await runProjectTest(exercise, 5178)
