@@ -5,6 +5,7 @@ import { useEditorStateStore } from '@/stores/editorStateStore'
 import { historyStack } from '@/commands/HistoryStack'
 import { isConnection, RoadToolCommand, type RoadMode, type RoadPick } from '@/commands/RoadToolCommand'
 import { roadSections } from '@/services/roadElevation'
+import { roadNodePath } from '@/services/roadNodePath'
 import { outward } from '@/services/roadConnections'
 import { polylineLength, projectArcOnPolyline } from '@/services/polylineGeometry'
 import type { Point2D } from '@/types/road-network'
@@ -20,17 +21,31 @@ const hints:Record<RoadMode,string>={
 }
 
 type Hit={nodeId?:string;segmentId?:string;point:Point2D}
-type Overlay={lines:string[];dots:{x:number;y:number;label:string}[]}
+type Overlay={lines:{points:string;branch:boolean}[];dots:{x:number;y:number;label:string}[]}
 
 export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HTMLElement|null>,genId:()=>string) {
   const road=useRoadNetworkStore(), editor=useEditorStateStore()
   const mode=ref<RoadMode|'insert'|null>(null)
   const tool=computed(()=>mode.value==='insert'?null:mode.value)
   const picks=ref<RoadPick[]>([])
+  const manual=ref(false)
+  const auto=computed(()=>!manual.value && (tool.value==='line' || tool.value==='slope'))
+  // 保留用户点下的端点，退一步只撤回终点，不让自动选中的节点变成新的输入。
+  const selection=computed<RoadPick[]>(()=>{
+    if (!auto.value || picks.value.length!==2) return picks.value
+    const [from,to]=picks.value
+    return roadNodePath(road,from.nodeId,to.nodeId).map(nodeId=>({nodeId}))
+  })
+  const selected=computed(()=>selection.value.length ? selection.value : picks.value)
   const size=ref<number|''>('')
   const pending=ref(false)
   const overlay=shallowRef<Overlay>({lines:[],dots:[]})
-  const hint=computed(()=>tool.value?hints[tool.value]+' · Esc 退出':'')
+  const hint=computed(()=>{
+    if (!tool.value) return ''
+    if (!auto.value) return hints[tool.value]+' · Esc 退出'
+    const action=['点选起点','点选终点','再点可更换终点'][picks.value.length]
+    return action+' · 沿最短道路自动选点 · Esc 退出'
+  })
   const parameter=computed(()=>{
     if (tool.value==='curve') return '控制距'
     if (tool.value==='loop' && picks.value.length===2) {
@@ -46,7 +61,8 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
     picks.value=[]
     size.value=''
   }
-  watch(mode,reset,{flush:'sync'})
+  watch(mode,()=>{manual.value=false; reset()},{flush:'sync'})
+  watch(manual,reset,{flush:'sync'})
   watch(()=>editor.activeTool,()=>{mode.value=null})
   watch(()=>road.topologyVersion,()=>{ if (tool.value) reset() })
   function warn(message:string) {
@@ -69,6 +85,12 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
     }
     if (!nodeId) return warn(isConnection(m)?'请点选路段或独立路端':'请点选道路节点')
     const i=picks.value.findIndex(p=>p.nodeId===nodeId)
+    if (auto.value) {
+      if (i>=0) picks.value.splice(i)
+      else if (picks.value.length===2) picks.value[1]={nodeId}
+      else picks.value.push({nodeId})
+      return
+    }
     if (i>=0) { picks.value.splice(i,1); return }
     if (m==='remove') picks.value=[]
     if (isConnection(m) && picks.value.length===2) picks.value.pop()
@@ -76,8 +98,12 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
   }
   const draft=computed(()=>{
     const m=tool.value
-    if (!m || picks.value.length<(m==='remove'?1:isConnection(m)?2:3)) return null
-    const command=new RoadToolCommand(m,[...picks.value],genId,size.value===''?undefined:size.value)
+    if (!m) return null
+    const required=m==='remove'?1:(isConnection(m) || auto.value)?2:3
+    if (picks.value.length<required) return null
+    if (!selection.value.length) return {error:'起终点之间没有相连的道路，请更换终点'}
+    if (auto.value && selection.value.length===2) return {error:'两点间没有中间节点，请换远一点的终点'}
+    const command=new RoadToolCommand(m,[...selection.value],genId,size.value===''?undefined:size.value)
     try { return {command,plan:command.plan()} }
     catch (e) { return {error:e instanceof Error?e.message:'无法生成预览'} }
   })
@@ -95,8 +121,13 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
   // 投影结果仅在相机、选点或草稿变化时更新，预览不参与 Three 拾取。
   const geometry=computed(()=>{
     const plan=draft.value?.plan
-    const lines=plan?.preview.map(s=>roadSections(s.centerLine,s.elevation)) ?? []
-    const dots=picks.value.flatMap(({nodeId},i)=>{
+    const order=new Map(selected.value.map((p,i)=>[p.nodeId,i]))
+    const lines=plan?.preview.map(s=>{
+      const a=order.get(s.startNodeId), b=order.get(s.endNodeId)
+      const branch=auto.value && (a===undefined || b===undefined || Math.abs(a-b)!==1)
+      return {branch,sections:roadSections(s.centerLine,s.elevation)}
+    }) ?? []
+    const dots=selected.value.flatMap(({nodeId},i)=>{
       const n=plan?.network.nodes.get(nodeId) ?? road.nodes.get(nodeId)
       if (!n) return []
       const label=tool.value==='slope'?n.elevation.toFixed(2)+' m':String(i+1)
@@ -118,9 +149,11 @@ export function useRoadTools(camera:Ref<PerspectiveCamera|null>,container:Ref<HT
       return {x:(1+v.x)*w/2,y:(1-v.y)*h/2}
     }
     overlay.value={
-      lines:g.lines.map(line=>line.map(p=>{const {x,y}=point(p); return x+','+y}).join(' ')),
+      lines:g.lines.map(({branch,sections})=>({
+        branch,points:sections.map(p=>{const {x,y}=point(p); return x+','+y}).join(' '),
+      })),
       dots:g.dots.map(p=>({...point(p),label:p.label})),
     }
   }
-  return {mode,tool,hint,picks,parameter,size,pending,draft,overlay,reset,pick,apply,project}
+  return {mode,tool,hint,picks,manual,selected,parameter,size,pending,draft,overlay,reset,pick,apply,project}
 }

@@ -9,6 +9,7 @@ import {DEFAULT_PROFILE,rampProfile} from '@/utils/roadProfiles'
 import {createSegmentFromPoints} from '@/utils/roadGeometry'
 import {defaultRestriction} from '@/services/laneRestrictions'
 import {connectionPaths} from '@/services/roadConnections'
+import {roadNodePath} from '@/services/roadNodePath'
 import {distance,polylineLength} from '@/services/polylineGeometry'
 import type {Point2D} from '@/types/road-network'
 
@@ -30,6 +31,34 @@ function fixture() {
 
 describe('道路编辑多工具',()=>{
   beforeEach(()=>setActivePinia(createPinia()))
+
+  it('U56 按中心线实长选路，跳过较少段的绕行、岔路，允许逆单行方向编辑',()=>{
+    const {road,node,segment}=fixture()
+    node('a',0,0); node('b',30,0); node('c',60,0); node('d',90,0)
+    node('long',45,0); node('branch',30,20)
+    segment('al','a','long',[{x:20,y:-60}]); segment('ld','long','d',[{x:70,y:-60}])
+    segment('ab','a','b',[],rampProfile(1)); segment('cb','c','b'); segment('cd','c','d')
+    segment('side','b','branch')
+    expect(roadNodePath(road,'a','d')).toEqual(['a','b','c','d'])
+    expect(roadNodePath(road,'d','a')).toEqual(['d','c','b','a'])
+    expect(roadNodePath(road,'b','c')).toEqual(['b','c'])
+  })
+
+  it('U56 对称环路正反点击经过同一侧',()=>{
+    const {road,node,segment}=fixture()
+    node('a',0,0); node('b',30,20); node('c',30,-20); node('d',60,0)
+    segment('ac','a','c'); segment('bd','b','d'); segment('ab','a','b'); segment('cd','c','d')
+    const path=roadNodePath(road,'a','d')
+    expect(path).toHaveLength(3)
+    expect(roadNodePath(road,'d','a')).toEqual([...path].reverse())
+  })
+
+  it('U56 异层交叉不连通，孤立和缺失端点不参与路径',()=>{
+    const {road,node,segment}=fixture()
+    node('a',-20,0); node('b',20,0); node('c',0,-20,8); node('d',0,20,8); node('e',0,0)
+    segment('ab','a','b'); segment('cd','c','d')
+    for (const end of ['c','e','missing']) expect(roadNodePath(road,'a',end)).toEqual([])
+  })
 
   it('U49 加点再移除，重组分段线并迁移外端箭头、禁转及连接器',()=>{
     const {road,rules,node,segment,picks,gen}=fixture()

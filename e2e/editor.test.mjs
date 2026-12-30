@@ -4585,6 +4585,67 @@ async function roadToolFixture(t) {
   return {...f,choose,button,preview,replay}
 }
 
+for (const name of ['线性排列','坡度调整']) test('U56: '+name+' selects a chain from two ends',async t=>{
+  const {page,click,key,segments,choose,button,preview,replay}=await roadToolFixture(t)
+  const slope=name==='坡度调整'
+  const points=[[-80,0],[-40,15],[0,-10],[40,10],[80,0]]
+  for (const [i,p] of points.entries()) {
+    if (slope && i===4) {
+      const end=page.getByLabel('终点高程 (m)',{exact:true})
+      await end.fill('2')
+      await end.press('Enter')
+    }
+    await click(...p)
+    if (i) await segments(i)
+  }
+  await key('Escape')
+  const start=page.getByLabel('起点高程 (m)',{exact:true})
+  await start.fill('0')
+  await start.press('Enter')
+  await click(0,-10)
+  await click(0,-55)
+  await segments(5)
+  const before=await sectionState(page)
+  assert.equal(before.nodes.length,6)
+  assert.equal(before.nodes.filter(n=>n.connectedSegmentIds.length===3).length,1)
+  const count=async n=>assert.match(await page.locator('.tool-actions').innerText(),new RegExp('已选 '+n))
+  await choose(name)
+  await click(-80,0)
+  await click(-40,15)
+  assert.match(await page.locator('.tool-result').innerText(),/没有中间节点/)
+  assert.ok(await button('应用').isDisabled())
+  await click(40,10)
+  await count(4)
+  await button('退一步').click()
+  await count(1)
+  await button('逐点选择').click()
+  await count(0)
+  for (const p of points.slice(0,3)) await click(...p)
+  await count(3)
+  assert.ok(await button('应用').isEnabled())
+  await button('两点选路').click()
+  await count(0)
+  await page.mouse.click(...await page.evaluate(z=>project(80,0,z),slope?2:0))
+  await click(-80,0)
+  await count(5)
+  await preview(slope?'u56-slope':'u56-line')
+  assert.equal(await page.locator('.tool-preview g').count(),5)
+  assert.equal(await page.locator('.tool-preview polyline.branch').count(),1)
+  assert.equal(await page.locator('.tool-preview polyline:not(.branch)').count(),4)
+  assert.deepEqual(await sectionState(page),before)
+  await button('应用').click()
+  const after=await sectionState(page)
+  const branch=before.nodes.find(n=>n.position.y===-55)
+  assert.deepEqual(after.nodes.find(n=>n.id===branch.id).position,branch.position)
+  const chain=after.nodes.filter(n=>n.id!==branch.id).sort((a,b)=>a.position.x-b.position.x)
+  if (slope) {
+    for (let i=1;i<5;i++) assert.ok(chain[i].elevation>chain[i-1].elevation)
+  } else {
+    assert.deepEqual(chain.map(n=>n.position.y),[0,0,0,0,0])
+  }
+  await replay(before,5)
+})
+
 test('U49 U50: line up, remove, keep speed, undo two edits and reopen',async t=>{
   const {page,click,key,segments,choose,button,preview,errors}=await roadToolFixture(t)
   await click(-75,0)
@@ -4598,9 +4659,10 @@ test('U49 U50: line up, remove, keep speed, undo two edits and reopen',async t=>
   })})
   const original=await sectionState(page)
   await choose('线性排列')
+  assert.equal(await button('两点选路').getAttribute('aria-pressed'),'true')
   await click(-75,0)
-  await click(-20,24)
   await click(75,0)
+  assert.match(await page.locator('.tool-actions').innerText(),/已选 3/)
   await preview('u50')
   assert.deepEqual(await sectionState(page),original)
   await button('应用').click()
@@ -4667,8 +4729,8 @@ test('U52: slope by actual distance with fixed heights at both ends',async t=>{
   const before=await sectionState(page)
   await choose('坡度调整')
   await click(-80,0)
-  await click(-20,0)
   await page.mouse.click(...await page.evaluate(()=>project(80,0,4)))
+  assert.match(await page.locator('.tool-actions').innerText(),/已选 3/)
   await preview('u52')
   await button('应用').click()
   const after=await sectionState(page)

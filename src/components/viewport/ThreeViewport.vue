@@ -12,7 +12,11 @@
       </template>
       <span v-if="addingNode && splitHint">{{ splitHint }}</span>
       <div v-if="roadTool" class="tool-actions">
-        <span>已选 {{ toolPicks.length }}</span>
+        <template v-if="roadTool==='line' || roadTool==='slope'">
+          <button type="button" :aria-pressed="!toolManual" @click="toolManual=false">两点选路</button>
+          <button type="button" :aria-pressed="toolManual" @click="toolManual=true">逐点选择</button>
+        </template>
+        <span>已选 {{ toolSelected.length }}</span>
         <label v-if="toolParameter">{{ toolParameter }}
           <input v-model.number="toolSize" type="number" placeholder="自动" min="0.1" step="0.1"
             :aria-label="toolParameter+' (m)'" @keydown.enter.prevent.stop="applyTool(); blurHeight($event)"
@@ -27,7 +31,7 @@
       </div>
     </div>
     <svg v-if="roadTool && toolPicks.length" class="tool-preview" aria-hidden="true">
-      <polyline v-for="(points,i) in toolOverlay.lines" :key="i" :points="points" />
+      <polyline v-for="(line,i) in toolOverlay.lines" :key="i" :points="line.points" :class="{branch:line.branch}" />
       <g v-for="(p,i) in toolOverlay.dots" :key="i" :transform="'translate('+p.x+' '+p.y+')'">
         <rect :x="roadTool==='slope'?-34:-11" y="-11" :width="roadTool==='slope'?68:22" height="22" rx="11" />
         <text y="4" text-anchor="middle">{{ p.label }}</text>
@@ -407,7 +411,7 @@ async function executeHistoryCommand(
 }
 
 const roadTools=useRoadTools(cameraRef,containerRef,genId)
-const {mode:editMode,tool:roadTool,picks:toolPicks,parameter:toolParameter,size:toolSize,
+const {mode:editMode,tool:roadTool,picks:toolPicks,selected:toolSelected,manual:toolManual,parameter:toolParameter,size:toolSize,
   draft:toolDraft,overlay:toolOverlay,apply:applyTool,pending:toolPending}=roadTools
 const addingNode = computed(()=>editMode.value==='insert')
 const splitHint = ref('')
@@ -3839,6 +3843,7 @@ onBeforeUnmount(() => {
 .tool-actions .tool-apply { background:#1665ae; border-color:#68bbff; }
 .tool-preview { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:4; }
 .tool-preview polyline { fill:none; stroke:#48ffe0; stroke-width:3; stroke-linejoin:round; }
+.tool-preview polyline.branch { stroke:#c1d3ea; stroke-width:2; stroke-dasharray:6 5; }
 .tool-preview rect { fill:#0b4352; stroke:#76ffdf; stroke-width:2; }
 .tool-preview text { fill:white; font-size:12px; font-weight:600; }
 .draw-hud {
