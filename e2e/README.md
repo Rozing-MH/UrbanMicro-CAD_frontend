@@ -2,6 +2,13 @@
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
+## U64–U65 / D93 八一立交下桥匝道与仿真车色
+
+在 Frontend 执行 `node --test --test-name-pattern "U43: bayi|U44:|U65:|S04:" e2e/editor.test.mjs`，实例重排与部件颜色执行 `npm.cmd test -- --no-cache src/__tests__/roadElevation.test.ts`。
+
+- U43 在载入与模拟重开后检查裁切断面。弯段曲率在 0.012–0.022/m，汇入段绝对曲率低于 0.005/m。对比 [原线形](../docs/第二轮开发/U64/before.png)和 [bayi-south](../docs/第二轮开发/U64/after.png)，复核两端和中间节点。U44 检查历史与交通规则。
+- U65 在六车道双向仿真中暂停，核对每辆车的实例颜色与帧索引，要求至少五种车色并检查公交材质。见 [car-paints](../docs/第二轮开发/U64/cars.png)。S04 在普通及共享缓冲回放中按车辆 ID 核对车漆，其他车型索引为零。
+
 ## U62 / D91 主路端头四匝道与导流标线
 
 在 Frontend 执行 `node --test --test-name-pattern "U62:|U30:|U43:" e2e/editor.test.mjs`，几何回归执行 `npm.cmd test -- --no-cache src/__tests__/drawnRamp.test.ts`。

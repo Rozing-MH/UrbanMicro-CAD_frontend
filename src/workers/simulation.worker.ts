@@ -34,6 +34,7 @@ import { trackHeading, type GuideTracker } from '@/services/connectorGuide'
 import { buildRoutes } from '@/services/simulationRoutes'
 import { SimulationMetrics } from '@/services/simulationMetrics'
 import { TrafficStep } from '@/services/simulationMotion'
+import { carPaintIndex } from '@/utils/carPaint'
 
 let routes: ReturnType<typeof buildRoutes>
 const entryMix = new Map<string,VehicleMixConfig['ratios']>()
@@ -275,6 +276,7 @@ function flushToBuffer(dt: number): void {
     const base = i * VEHICLE_BUFFER_STRIDE
     const pose = guidePose(veh,dt)
     const slot = VEHICLE_BUFFER_OFFSETS
+    ctx.vehicleBuffer[base + slot.paintIndex] = veh.type === 'CAR' ? carPaintIndex(veh.id) : 0
     ctx.vehicleBuffer[base + slot.guided] = Number(!!pose)
     if (pose) {
       ctx.vehicleBuffer[base + slot.headX] = pose.x

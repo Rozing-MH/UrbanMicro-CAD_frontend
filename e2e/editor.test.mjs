@@ -678,6 +678,17 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
         const turns=rows.slice(1).map((p,i)=>Math.acos(Math.min(1,(p.nx*rows[i].nx+p.ny*rows[i].ny)/
           (Math.hypot(p.nx,p.ny)*Math.hypot(rows[i].nx,rows[i].ny))))*180/Math.PI)
         if(!turns.every(t=>t<=6))defects.push([id,'bend',Math.max(...turns)])
+        // U64: reject both a pinched bend and a long flat spot within the arc.
+        if(id==='bridge-south' || id==='bridge-merge'){
+          for(let i=1;i<rows.length;i++){
+            const a=rows[i-1],b=rows[i]
+            const k=(a.nx*b.ny-a.ny*b.nx)/Math.hypot(b.x-a.x,b.y-a.y)
+            if(id==='bridge-south' ? !(k>.012 && k<.022) : !(Math.abs(k)<.005)){
+              defects.push(['curvature',id,i,k])
+              break
+            }
+          }
+        }
       }
       for(const id of ['north-loop','river-arc','yangming-loop']){
         const line=road.getSegment(id).centerLine
@@ -707,6 +718,7 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
   await page.getByText('街区背景',{exact:true}).click()
   if (id==='bayi') {
     await page.getByText('显示网格',{exact:true}).click()
+    await inspectScene(page,'bayi-south',[-45,202,76.01],[-45,7,76])
     for (const [name,x,y,h] of [['river',-371,382,320],['loop',93,-43,306],['deck',-47,148,242]]) {
       await inspectScene(page,'bayi-'+name,[x,h,y+.01],[x,0,y])
     }
@@ -838,6 +850,46 @@ test('U44: Bayi cycleway and collector keep permissions and demand through undo 
     await key('Control+y'); await segments(count-2)
     assert.deepEqual(await snapshot(),after)
   }
+  assert.deepEqual(errors,[])
+})
+
+test('U65: car paint follows the vehicle buffer without tinting other models',async t=>{
+  const {page,click,key,segments,errors}=await drawingFixture(t)
+  page.on('console',msg=>{
+    if (/Shader Error|INVALID_OPERATION|VALIDATE_STATUS false/.test(msg.text())) errors.push(msg.text())
+  })
+  await page.evaluate(()=>editor.setActiveProfile('main-6lane'))
+  await click(-90,0)
+  await click(90,0)
+  await segments(1)
+  await key('v')
+  await page.getByText('街区背景',{exact:true}).click()
+  await page.getByText('显示网格',{exact:true}).click()
+  await page.evaluate(()=>{
+    const [a,b]=road.nodes.keys()
+    sim.setODMatrix({pairs:[[a,b],[b,a]].map(([fromNodeId,toNodeId])=>({fromNodeId,toNodeId,volumePerHour:5400}))})
+    sim.setVehicleMix({ratios:[{type:'CAR',ratio:1}]})
+    sim.setTimeScale(8)
+  })
+  await page.getByTitle('开始仿真',{exact:true}).click()
+  await page.waitForFunction(()=>sim.currentTime>=18 && sim.vehicleCount>=14)
+  await page.getByTitle('暂停仿真',{exact:true}).click()
+  await page.waitForFunction(()=>sim.state==='PAUSED')
+  await inspectScene(page,'car-paints',[10,29,34],[0,0,0])
+  const result=await page.evaluate(async()=>{
+    const {CAR_PAINTS}=await import('/src/utils/carPaint.ts')
+    const {VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s}=await import('/src/types/simulation.ts')
+    const mesh=world.getObjectByName('body-CAR')
+    const data=sim.getVehicleView(),colors=new Set(),tint=mesh.material.color.clone()
+    for(let i=0;i<mesh.count;i++){
+      mesh.getColorAt(i,tint)
+      colors.add(tint.getHex())
+      if(tint.getHex()!==CAR_PAINTS[data[i*stride+s.paintIndex]])throw Error('paint slot '+i)
+    }
+    return {count:colors.size,other:world.getObjectByName('body-BUS').instanceColor}
+  })
+  assert.ok(result.count>=5)
+  assert.equal(result.other,null)
   assert.deepEqual(errors,[])
 })
 

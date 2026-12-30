@@ -193,9 +193,17 @@ function bayi() {
   road('river-return',bend,returnStart,[local(tangent+20,-side)])
   road('river-arc',returnStart,returnEnd,back.slice(1,-1))
   road('river-northbound',returnEnd,n,[bankAt(-200,-shoulder),bankAt(-364,-shoulder)])
-  const elbow=node('bridge-bend',[6,78],7)
-  road('bridge-south',head,elbow,curve([-50,0],[-6,12],[6,42],[6,78]).slice(0,-1))
-  road('bridge-merge',elbow,merge,curve([6,78],[6,116],[-24,137],[-60,156]).slice(0,-1))
+  // 下桥匝道的圆心同时距主桥分口、斜桥汇入线一个半径。切点之后留直线渐收间距。
+  const startX=head.position.x+bridge.totalWidth*.4
+  const startY=head.position.y+bridge.totalWidth/2+branchOffset
+  const exitLine=merge.position.y+.55*merge.position.x-(side+.5)*norm
+  const southR=(exitLine-startY-.55*startX)/(1+norm)
+  const southArc=arcPoints([startX,startY+southR],southR,-Math.PI/2,Math.PI-Math.atan(.55))
+  const elbow=node('bridge-bend',southArc.at(-1)!,7)
+  // 节点内从主路中心起笔，切口外保留圆弧。出口前两处采样共同固定切向。
+  const first=southArc.findIndex(([x])=>x>=startX+bridge.totalWidth*.4)
+  road('bridge-south',head,elbow,southArc.slice(first,-1))
+  road('bridge-merge',elbow,merge,[16,32].map(d=>[elbow.position.x-d,elbow.position.y+.55*d]))
   const approach=node('yangming-bend',[181,43],7)
   road('to-yangming',split,approach,curve([18,113.1],[78,91],[116,64],[181,43]).slice(0,-1))
   road('yangming-merge',approach,exit,curve([181,43],[243,23],[276,12],[320,12]))

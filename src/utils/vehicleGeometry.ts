@@ -6,9 +6,10 @@ import { coloredParts } from './modelGeometry'
 export function vehicleGeometry(type: VehicleType, paint: number) {
   const {width:w,length:l} = VEHICLE_SPECS[type]
   const {add,build} = coloredParts()
+  const painted:{start:number,count:number}[]=[]
   const glass = 0x203a51, trim = 0x283642, silver = 0xb6c4ce
   function box(color:number, width:number,height:number,length:number,x:number,y:number,z:number) {
-    add(new THREE.BoxGeometry(width,height,length).translate(x,y,z),color)
+    return add(new THREE.BoxGeometry(width,height,length).translate(x,y,z),color)
   }
   if (type === 'BIKE') {
     // 车架、前叉、车把与骑手。
@@ -41,7 +42,7 @@ export function vehicleGeometry(type: VehicleType, paint: number) {
       panel.setXYZ(i,x*taper*(corner ? .86 : 1),y-drop,z*(corner ? .95 : 1))
     }
     body.computeVertexNormals()
-    add(body.translate(0,-.33+base/2,0),paint)
+    painted.push(add(body.translate(0,-.33+base/2,0),paint))
     // 收窄车顶，前后风挡斜率不同；车头留出更长的引擎盖。
     const windows = new THREE.BoxGeometry(w-.17,.52,l*.73)
     const p = windows.attributes.position
@@ -50,10 +51,10 @@ export function vehicleGeometry(type: VehicleType, paint: number) {
     }
     windows.computeVertexNormals()
     add(windows.translate(0,.60,-.16),glass)
-    box(paint,(w-.17)*.86,.085,l*.46,0,.89,-.25)
+    painted.push(box(paint,(w-.17)*.86,.085,l*.46,0,.89,-.25))
     for (const side of [-1,1]) {
       add(new THREE.BoxGeometry(.065,.54,.10).rotateZ(side*.245).translate(side*.75,.61,-.18),trim)
-      box(paint,.15,.105,.19,side*.84,.43,.93)
+      painted.push(box(paint,.15,.105,.19,side*.84,.43,.93))
     }
     box(trim,.85,.17,.06,0,-.12,l/2-.03)
     box(silver,.68,.045,.04,0,.045,l/2-.02)
@@ -84,5 +85,11 @@ export function vehicleGeometry(type: VehicleType, paint: number) {
       add(new THREE.CylinderGeometry(.166,.166,.03,10).rotateZ(Math.PI/2).translate(side*w/2,-.4,z),silver)
     }
   }
-  return build()
+  const geometry=build()
+  if (car) {
+    const mask=new Uint8Array(geometry.attributes.position.count)
+    for (const {start,count} of painted) mask.fill(1,start,start+count)
+    geometry.setAttribute('bodyPaint',new THREE.BufferAttribute(mask,1))
+  }
+  return geometry
 }

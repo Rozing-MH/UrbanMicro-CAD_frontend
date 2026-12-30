@@ -2,8 +2,43 @@ import * as THREE from 'three'
 import { shallowRef } from 'vue'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { useVehicleRenderer } from '@/composables/useVehicleRenderer'
+import { CAR_PAINTS, carPaintIndex } from '@/utils/carPaint'
 import { roadSections } from '@/services/roadElevation'
 import { VEHICLE_BUFFER_OFFSETS, VEHICLE_BUFFER_STRIDE, VEHICLE_SPECS } from '@/types/simulation'
+
+it('U65 keeps paint when an earlier car leaves and only changes painted panels',()=>{
+  const scene=new THREE.Scene()
+  const renderer=useVehicleRenderer(shallowRef(scene))
+  renderer.init()
+  try {
+    const sections=roadSections([{x:0,y:0},{x:100,y:0}],{startZ:0,endZ:0})
+    const paths=new Map([['lane',{sections,offset:0,reverse:false}]])
+    const buffer=new Float32Array(VEHICLE_BUFFER_STRIDE*2)
+    const mesh=scene.getObjectByName('body-CAR') as THREE.InstancedMesh
+    const tint=new THREE.Color()
+    const paint=(i:number)=>{
+      mesh.getColorAt(i,tint)
+      return tint.getHex()
+    }
+    buffer[VEHICLE_BUFFER_OFFSETS.paintIndex]=carPaintIndex('v_1')
+    buffer[VEHICLE_BUFFER_STRIDE+VEHICLE_BUFFER_OFFSETS.paintIndex]=carPaintIndex('v_2')
+    renderer.updateFromBuffer(buffer,2,paths,['lane'])
+    const second=paint(1)
+    expect(second).toBe(CAR_PAINTS[carPaintIndex('v_2')])
+    expect(second).not.toBe(paint(0))
+    buffer.copyWithin(0,VEHICLE_BUFFER_STRIDE)
+    renderer.updateFromBuffer(buffer,1,paths,['lane'])
+    expect(paint(0)).toBe(second)
+    const {bodyPaint,color}=mesh.geometry.attributes
+    const fixed=new Set<number>()
+    for(let i=0;i<color.count;i++) {
+      if(!bodyPaint.getX(i)) fixed.add(tint.fromBufferAttribute(color,i).getHex())
+    }
+    for (const rgb of [0x203a51,0xfff6cf,0xf12e29,0xb6c4ce]) expect(fixed.has(rgb)).toBe(true)
+  } finally {
+    renderer.dispose()
+  }
+})
 
 describe('G02 horizontal stationing', () => {
   const sections = roadSections([{x:0,y:0},{x:10,y:0},{x:100,y:0}], {startZ:0,endZ:4})

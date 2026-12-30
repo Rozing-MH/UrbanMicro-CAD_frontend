@@ -260,5 +260,6 @@ export const VEHICLE_BUFFER_OFFSETS = {
   headZ: 10,
   heading: 11,
   pitch: 12,
+  paintIndex: 13,
 } as const
 export const MAX_VEHICLES = 1000

@@ -1,5 +1,6 @@
 import { sectionInterval, type RoadSection } from '@/services/roadElevation'
 import { vehicleGeometry } from '@/utils/vehicleGeometry'
+import { CAR_PAINTS, carPaintIndex } from '@/utils/carPaint'
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Ref } from 'vue'
@@ -7,6 +8,7 @@ import type { SimVehicle } from '@/types/simulation'
 import { MAX_VEHICLES, VEHICLE_BUFFER_OFFSETS, VEHICLE_BUFFER_STRIDE, VEHICLE_SPECS } from '@/types/simulation'
 
 const VEHICLE_TYPES = ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM'] as const
+const carPaints = CAR_PAINTS.map(rgb=>new THREE.Color(rgb))
 
 export const VEHICLE_COLORS: Record<string, number> = {
   CAR: 0x4fc3f7,
@@ -56,6 +58,17 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       metalness: 0.2,
     })
     const mesh = new THREE.InstancedMesh(geo, mat, maxCount)
+    if (type==='CAR') {
+      mesh.setColorAt(0,carPaints[0])
+      mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage)
+      // Three 默认会把实例色乘到整个模型。只替换车漆，玻璃、车灯与轮毂沿用原顶点色。
+      mat.onBeforeCompile=shader=>{
+        shader.vertexShader='attribute float bodyPaint;\n'+shader.vertexShader.replace(
+          '#include <color_vertex>',
+          'vColor = mix(color, instanceColor, bodyPaint);',
+        )
+      }
+    }
     mesh.name = 'body-' + type
     mesh.userData.vehicleBody = true
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
@@ -118,14 +131,20 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       if (idx >= MAX_VEHICLES) continue
 
       positionVehicle(positions, veh.progress, veh.lateralOffset, VEHICLE_SPECS[veh.type].length)
+      if (veh.type==='CAR') mesh.setColorAt(idx,carPaints[carPaintIndex(veh.id)])
       mesh.setMatrixAt(idx, dummy.matrix)
       counts.set(veh.type, idx + 1)
     }
 
+    publish(counts)
+  }
+
+  function publish(counts:Map<string,number>) {
     for (const [type, mesh] of meshes) {
       mesh.count = counts.get(type) ?? 0
       wheels.get(type)!.count = mesh.count
       mesh.instanceMatrix.needsUpdate = true
+      if (mesh.instanceColor && mesh.count) mesh.instanceColor.needsUpdate = true
     }
   }
 
@@ -166,15 +185,12 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       }
 
       const rendered = renderedCounts.get(vehicleType) ?? 0
+      if (vehicleType==='CAR') mesh.setColorAt(rendered,carPaints[vehicleBuffer[base+slot.paintIndex]] ?? carPaints[0])
       mesh.setMatrixAt(rendered, dummy.matrix)
       renderedCounts.set(vehicleType, rendered + 1)
     }
 
-    for (const [type, mesh] of meshes) {
-      mesh.count = renderedCounts.get(type) ?? 0
-      wheels.get(type)!.count = mesh.count
-      mesh.instanceMatrix.needsUpdate = true
-    }
+    publish(renderedCounts)
   }
 
   function dispose(): void {

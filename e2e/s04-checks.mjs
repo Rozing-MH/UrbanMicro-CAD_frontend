@@ -26,6 +26,7 @@ export function corridor() {
 export async function checkReplay(page,isolated) {
   const result = await page.evaluate(async ({topology,rules,od}) => {
     const {VEHICLE_BUFFER_STRIDE:stride,VEHICLE_BUFFER_OFFSETS:s} = await import('/src/types/simulation.ts')
+    const {carPaintIndex} = await import('/src/utils/carPaint.ts')
     // The editor's own store stays idle. Only the time source is synthetic.
     const store = playbackStore()
     store.setODMatrix(od)
@@ -69,6 +70,8 @@ export async function checkReplay(page,isolated) {
           const stopped = [0,0,0], data = store.getVehicleView()
           for (let i=0;i<frame.vehicleCount*stride;i+=stride) {
             const lane = data[i+s.laneIndex]
+            const car=frame.flights[i/stride]
+            if (data[i+s.paintIndex] !== (car.type==='CAR'?carPaintIndex(car.id):0)) throw Error('paint '+car.id)
             visits.add(lane)
             if (data[i+s.speed]<.5) stopped[lane]++
           }
