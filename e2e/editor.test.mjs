@@ -830,6 +830,27 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
         if(used.join('/')!==(reverse?[...deck].reverse():deck).join('/'))defects.push([from,to,used])
       }
     }
+    if(road.segments.has('gannan')){
+      // U71 按实走路段检查八个转向，防止用桥下绕行掩盖高架断路。
+      const loop=road.getSegment('south-loop-west')
+      const top=loop.centerLine[50]
+      const pavement=paths.find(([id])=>id===loop.id)[1]
+      if(!pavement.some(p=>Math.hypot(p.x-top.x,p.y-top.y)<.01))defects.push('D88 loop')
+      for(const [from,to,via] of [
+        ['north','west','north-right-turn'],['north','east','north-over'],
+        ['west','south','west-right-turn'],['west','north','west-over'],
+        ['east','north','east-right-turn'],['east','south','east-over'],
+        ['south','east','south-right-turn'],['south','west','south-loop-west'],
+        ['west','street-east','bridge-to-street'],['street-north','west','street-to-bridge'],
+        ['street-north','street-end','dongjiangyuan-south'],['block-west','block-east','shazhouba-east'],
+      ]){
+        const route=graph.plan(from,to,'CAR',()=>true,()=>0)
+        const used=Array.isArray(route)&&route.map(w=>topology.lanes[graph.lanes.get(w.laneId).bufferIndex].segmentId)
+        if(!used || !used.includes(via))defects.push([from,to,via,used])
+      }
+      for(const {fromNodeId:a,toNodeId:b} of input.odConfig.pairs)
+        if(!trips.includes(a+'>'+b))defects.push(['OD',a,b])
+    }
     return {size:road.segments.size,trips:trips.sort(),defects,issues:validateRules(createValidationContext()).issues.map(i=>i.message)}
   })
   const result=await check()
@@ -851,6 +872,12 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
     await inspectScene(page,'bayi-split',[-32,165,150],[-33,7,146])
     await inspectScene(page,'bayi-guides',[-58.5,80,158],[-60,7,155])
     await inspectScene(page,'bayi-ring',[78,306,-55],[78,0,-55.01])
+  } else {
+    await page.getByText('显示网格',{exact:true}).click()
+    await inspectScene(page,'century-overview',[0,702,0.01],[0,0,0])
+    await inspectScene(page,'century-street',[72,47,19],[-6,0,0])
+    await inspectScene(page,'century-underpass',[57,4.6,-30],[6,1,7])
+    await inspectScene(page,'century-south',[233,23,260],[198,0,248])
   }
   await page.evaluate(n=>{
     if(n==='bayi'){viewCamera.position.set(5,460,175);viewCamera.lookAt(-25,0,68)}
@@ -862,7 +889,7 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
   for(const from of ['west','east','north','south'])for(const to of ['west','east','north','south']){
     if(from!==to)assert.ok(result.trips.includes(from+'>'+to))
   }
-  assert.equal(result.trips.length,id==='bayi'?44:12)
+  assert.equal(result.trips.length,id==='bayi'?44:38)
   await reopenRoads(page,result.size)
   assert.deepEqual(await check(),result)
   const run=await page.evaluate(async()=>{
@@ -877,6 +904,8 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
     const seen=new Set(),bikes=new Map()
     let frame
     const withBikes=road.segments.has('bayi')
+    const apex=road.segments.get('south-loop-west')?.centerLine[50]
+    let passedLoop=false
     for(let i=0;i<(withBikes?3600:1900);i++){
       frame=await worker.tick(.1)
       for(const [index,f] of frame.flights.entries()){
@@ -885,6 +914,7 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
         if(lane.type!==f.type)throw Error('车型串行 '+f.type+' '+lane.id)
         for(const p of f.samples){
           seen.add(p.segmentId)
+          if(apex && p.segmentId==='south-loop-west' && Math.hypot(p.x-apex.x,p.y-apex.y)<4)passedLoop=true
           if(f.type!=='BIKE')continue
           const path=bikes.get(f.id)??[]
           if(path.at(-1)!==p.segmentId)path.push(p.segmentId)
@@ -896,12 +926,13 @@ for (const id of ['bayi','century']) test('U43: '+id+' bridge interchange',async
     const rides={}
     for(const [id,path] of bikes)if(!active.has(id))rides[path.join('/')]=(rides[path.join('/')]??0)+1
     await worker.reset()
-    return {rides,demand:pairs.length,arrived:frame.stats.completedVehicles,live:frame.vehicleCount,
+    return {rides,passedLoop,demand:pairs.length,arrived:frame.stats.completedVehicles,live:frame.vehicleCount,
       total:frame.stats.totalVehicles,unserved:frame.stats.unserved,used:[...seen].sort(),
       missing:topology.segments.filter(s=>!seen.has(s.id)).map(s=>s.id)}
   })
   console.log('U43 run',id,JSON.stringify(run))
-  assert.equal(run.demand,id==='bayi'?22:12)
+  assert.equal(run.demand,id==='bayi'?22:38)
+  if(id==='century')assert.ok(run.passedLoop)
   assert.ok(run.arrived>0 && run.total===run.arrived+run.live)
   assert.deepEqual(run.missing,[])
   assert.equal(run.used.length,result.size)
@@ -5317,6 +5348,36 @@ test('U48: dragging an inserted ramp node moves both sampled curves smoothly',as
   await key('Control+y')
   assert.deepEqual(await sectionState(page),saved)
   await reopenRoads(page,2)
+  assert.deepEqual(await sectionState(page),saved)
+  assert.deepEqual(errors,[])
+})
+
+test('U71 D88: split the returning loop twice on the rendered pavement',async t=>{
+  const {page,key,segments,errors}=await drawingFixture(t)
+  await loadInterchange(page,'century')
+  const original=await sectionState(page)
+  const line=original.segments.find(s=>s.id==='south-loop-west').centerLine
+  await key('e')
+  await page.getByRole('button',{name:'添加节点',exact:true}).click()
+  for(const [i,index] of [50,69].entries()){
+    const {x,y}=line[index]
+    await inspectScene(page,'century-loop-'+i,[x,108,y+.01],[x,10,y])
+    await page.mouse.click(...await page.evaluate(([x,y])=>project(x,y,10),[x,y]))
+    await segments(40+i)
+    const node=await page.evaluate(()=>road.nodes.get([...road.selectedNodeIds][0]))
+    assert.ok(Math.hypot(node.position.x-x,node.position.y-y)<.5)
+  }
+  await key('Escape')
+  const saved=await sectionState(page)
+  assert.equal(saved.rules.ruleSets.flatMap(r=>r.laneRestrictions).length,
+    original.rules.ruleSets.flatMap(r=>r.laneRestrictions).length+4)
+  await key('Control+z')
+  await key('Control+z')
+  assert.deepEqual(await sectionState(page),original)
+  await key('Control+y')
+  await key('Control+y')
+  assert.deepEqual(await sectionState(page),saved)
+  await reopenRoads(page,41)
   assert.deepEqual(await sectionState(page),saved)
   assert.deepEqual(errors,[])
 })

@@ -260,6 +260,20 @@ export function travelSections(seg: RoadSegment, cuts: Layouts): RoadSection[] {
   }
   const frontStart=drawnStart && a?.drawnRamp?.forward
   const frontEnd=drawnEnd && b?.drawnRamp?.forward
+  // 回旋匝道的两个切口很近，整段重拟合会抄近路。两端各自接回原线后，
+  // 只在共用的原始采样点拼接，纵坡仍按完整里程计算。
+  if (drawnStart && drawnEnd && !frontStart && !frontEnd && to.arc-from.arc>1.5*distance(from,to)) {
+    const mid=(from.arc+to.arc)/2
+    const left=drawnStart.rows, right=drawnEnd.rows
+    const i=left.findIndex(p=>p.arc>=mid)
+    const j=right.findIndex(p=>p.arc>=mid)
+    if (i>0 && j>0 && left[i].arc===right[j].arc && distance(left[i],right[j])<1e-6) {
+      const joined=[...left.slice(0,i),...right.slice(j)]
+      return [...graded.filter(s=>s.arc<from.arc-1e-6),
+        ...joined.map(s=>({...s,z:cutAt(graded,s.arc).z})),
+        ...graded.filter(s=>s.arc>to.arc+1e-6)]
+    }
+  }
   // 长弯道两端均有切口时，保留远端已排好的渐变，再从分叉端接回原曲线。
   if ((frontStart || frontEnd) && drawnStart && drawnEnd && to.arc-from.arc>65) {
     const remote=frontStart ? drawnEnd : drawnStart
