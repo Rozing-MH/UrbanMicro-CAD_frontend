@@ -206,6 +206,8 @@ export interface LaneMetricSnapshot {
   /** 窗末瞬时在途数，平均速度按车秒加权。 */
   vehicleCount: number
   vehicleSeconds: number
+  /** 在当前车型、期望速度和限速下行驶同样距离的参考车秒，仅用于视口诊断。 */
+  freeFlowSeconds?: number
   avgSpeed: number | null // m/s
   density: number         // veh/km
   maxQueueLen: number

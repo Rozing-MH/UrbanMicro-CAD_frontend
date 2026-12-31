@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { Ref } from 'vue'
-import { LOS_COLORS, type HeatmapMode, type SegmentMetric } from '@/types/evaluation'
+import { LOS_COLORS, type HeatmapMode } from '@/types/evaluation'
+import type { MapMetric } from '@/services/segmentDelay'
 
 const { A: green, C: yellow, E: red } = LOS_COLORS
 const ratio = { max: 1, colors: [green, yellow, red] }
@@ -12,9 +13,10 @@ export const heatScales = {
   DELAY: { title: '信控延误 (秒/车)', field: 'delay', max: 80, colors: [green, yellow, red] },
 } as const
 
-export function heatColor(metric: SegmentMetric, mode: Exclude<HeatmapMode,'LIVE'>): THREE.Color | null {
+export function heatColor(metric: MapMetric, mode: Exclude<HeatmapMode,'LIVE'>): THREE.Color | null {
   if (mode === 'NONE') return null
   if (mode === 'LOS') return metric.los ? new THREE.Color(LOS_COLORS[metric.los]) : null
+  if (mode === 'DELAY' && metric.estimate) return gradient(1 - metric.estimate.speedRatio, heatScales.DELAY.colors)
   const { field, max, colors } = heatScales[mode]
   const value = metric[field]
   if (value === null) return null
@@ -45,7 +47,7 @@ export function useHeatmap(scene: Ref<THREE.Scene | null>) {
     overlays.delete(id)
   }
 
-  function sync(mode: HeatmapMode, metrics: Map<string, SegmentMetric>, roads: Map<string, THREE.Mesh>,
+  function sync(mode: HeatmapMode, metrics: Map<string, MapMetric>, roads: Map<string, THREE.Mesh>,
     counts?: Map<string,number>) {
     const parent = scene.value
     if (!parent) return

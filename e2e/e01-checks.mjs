@@ -56,6 +56,8 @@ export async function checkMetrics(page,shared) {
   assert.equal(first.row.maxQueueLen,1)
   assert.equal(first.row.currentQueueLen,1)
   assert.equal(first.row.avgSpeed,0)
+  assert.equal(first.row.freeFlowSeconds,0)
+  assert.ok(Math.abs(cruise.windows[0].row.freeFlowSeconds-5)<1e-8)
   assert.ok(Math.abs(first.row.density-10)<1e-8)
   assert.equal(first.row.throughput,0)
   assert.equal(first.grade,undefined)
@@ -113,6 +115,7 @@ export async function checkMetrics(page,shared) {
   assert.equal(lane.pcuPerHour,2160)
   assert.equal(lane.congestionRatio,1.2)
   assert.ok(Math.abs(lane.vehicleSeconds-6)<1e-8)
+  assert.ok(Math.abs(lane.freeFlowSeconds-6)<1e-8)
   assert.ok(Math.abs(lane.avgSpeed-10)<1e-8)
   assert.ok(Math.abs(lane.density-12)<1e-8)
 }

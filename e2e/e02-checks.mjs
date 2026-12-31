@@ -69,6 +69,13 @@ export async function checkSignalViews(page,click,advance) {
     assert.deepEqual(await lines(page),[track])
   }
   assert.deepEqual(await page.evaluate(()=>badges()),['A'])
+  await page.getByText('查看全部路段（含匝道）',{exact:true}).click()
+  assert.match(await legend.innerText(),/速度比/)
+  assert.deepEqual(await page.evaluate(()=>badges()),[])
+  assert.deepEqual(Object.keys(await overlays(page)).sort(),[a,b].sort())
+  await page.getByText('查看信控进口',{exact:true}).click()
+  assert.deepEqual(await page.evaluate(()=>badges()),['A'])
+  assert.deepEqual(await overlays(page),{[a]:'2ecc71'})
   await click(0,0)
   assert.match(await legend.innerText(),/所选节点/)
   assert.deepEqual(await lines(page),[track])

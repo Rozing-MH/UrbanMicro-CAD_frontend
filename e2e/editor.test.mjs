@@ -2,6 +2,7 @@ import { checkUrban } from './urban-checks.mjs'
 import { paintTurn } from './u37-checks.mjs'
 import { checkCorridorViews, checkReverseFlight, checkSignalViews } from './e02-checks.mjs'
 import { checkMetrics } from './e01-checks.mjs'
+import { network } from './s02-checks.mjs'
 import { checkReplay, checkWorkerReset } from './s04-checks.mjs'
 import { checkStopLine, checkGuidance, checkActuation, checkYellow } from './s03-checks.mjs'
 import { checkPlatoon, checkBraking, checkChanges, checkExits } from './s02-checks.mjs'
@@ -625,6 +626,45 @@ async function loadInterchange(page,id) {
   assert.equal(await page.evaluate(()=>editor.errorMessage),null)
 }
 
+test('U73: 49 m ramp under free travel and queued vehicles',async t=>{
+  const {page,errors}=await openEditor(t,true,true)
+  const {node,road,topology,rules}=network()
+  node('a',0)
+  node('b',49)
+  road('ramp','a','b',{speedLimit:40})
+  topology.segments[0].profile.ramp=true
+  const result=await page.evaluate(async({topology,rules})=>{
+    const {getSimulationWorker}=await import('/src/workers/index.ts')
+    const {estimateLane}=await import('/src/services/segmentDelay.ts')
+    const {DEFAULT_IDM,DEFAULT_MOBIL,DEFAULT_VEHICLE_MIX,MAX_VEHICLES,VEHICLE_BUFFER_STRIDE}=
+      await import('/src/types/simulation.ts')
+    const worker=getSimulationWorker()
+    const run=async(initial)=>{
+      const buffer=new ArrayBuffer(MAX_VEHICLES*VEHICLE_BUFFER_STRIDE*4)
+      await worker.init(topology,rules,{pairs:[{fromNodeId:'a',toNodeId:'b',volumePerHour:0}]},
+        DEFAULT_IDM,DEFAULT_MOBIL,DEFAULT_VEHICLE_MIX,buffer,1972,initial)
+      await worker.start()
+      await worker.tick(.1,20)
+      await worker.tick(.1,20)
+      const {laneMetrics:[row]}=await worker.tick(.1,10)
+      await worker.reset()
+      return {speed:row.avgSpeed*3.6,peak:row.maxQueueLen,...estimateLane(49,1,row)}
+    }
+    const clear=await run([{type:'CAR',laneIndex:0,progress:0,speed:40/3.6}])
+    const queue=await run([28,21,14,7,0].map(x=>({type:'CAR',laneIndex:0,progress:x/49,speed:0})))
+    const bike=await run([{type:'BIKE',laneIndex:0,progress:0,speed:25/3.6}])
+    return {clear,queue,bike}
+  },{topology,rules})
+  console.log('U73 ramp',result)
+  assert.equal(result.clear.grade,'A')
+  assert.ok(result.clear.delay<.01)
+  assert.equal(result.bike.grade,'A')
+  assert.ok(result.bike.delay<.01)
+  assert.equal(result.queue.grade,'F')
+  assert.equal(result.queue.peak,5)
+  assert.deepEqual(errors,[])
+})
+
 test('U72: Bayi delay and LOS estimates and lane signs on Yangming',async t=>{
   const {page,errors}=await drawingFixture(t)
   await loadInterchange(page,'bayi')
@@ -649,14 +689,37 @@ test('U72: Bayi delay and LOS estimates and lane signs on Yangming',async t=>{
       const {useEvaluationStore}=await import('/src/stores/evaluationStore.ts')
       const store=useEvaluationStore()
       const heat=world.children.filter(m=>m.name==='heatmap')
-      return {heat:heat.length, occupied:[...store.segmentMetrics.values()].filter(m=>m.avgSpeed!==null).length,
-        signal:store.networkLOS, reported:store.reportMetrics().segmentMetrics.some(m=>m.delay!==null||m.los!==null)}
+      const metrics=store.display.segments
+      const grades={}
+      for(const m of metrics.values()) if(m.los) grades[m.los]=(grades[m.los]??0)+1
+      const report=store.reportMetrics()
+      if(report.laneMetrics.some(row=>'freeFlowSeconds' in row))throw Error('view-only fields in report')
+      return {grades,avenue:metrics.get('river-avenue').estimate,bridge:metrics.get('bayi').estimate,
+        ramp:metrics.get('north-rise').estimate,heat:heat.length, occupied:[...store.segmentMetrics.values()].filter(m=>m.avgSpeed!==null).length,
+        signal:store.networkLOS, reported:report.segmentMetrics.some(m=>m.delay!==null||m.los!==null)}
     })
     console.log('U72',seconds,count)
     assert.ok(count.heat>0)
     assert.equal(count.heat,count.occupied)
     assert.equal(count.signal,null)
     assert.equal(count.reported,false)
+    assert.ok(count.grades.A<count.heat)
+    if(seconds===210){
+      assert.equal(count.avenue.laneNumber,2)
+      assert.equal(count.avenue.grade,'D')
+      assert.equal(count.bridge.grade,'A')
+      assert.equal(count.ramp.grade,'A')
+      assert.deepEqual(await page.locator('.grade-count').allTextContents(),
+        [...'ABCDEF'].map(g=>(count.grades[g]??0)+' 段'))
+      assert.equal(await page.locator('.metric[data-id="river-avenue"] text').textContent(),'D')
+      await page.evaluate(()=>road.selectSegment('river-avenue'))
+      await button('评估指标')
+      assert.match(await page.locator('.viewport-legend').innerText(),/第 2 道 · 速度比 43.2%/)
+      assert.match(await page.locator('.lane-metric-table tbody tr').nth(1).innerText(),/6\.1\s+D$/)
+      await page.evaluate(()=>road.clearSelection())
+    }else{
+      assert.deepEqual(await page.locator('.legend-labels span').allTextContents(),['0%','50%','100%'])
+    }
     assert.match(await page.locator('.traffic-labels .metric').first().textContent(),seconds===100?/s|停驶/:/^[A-F]$/)
     await shot(name)
   }

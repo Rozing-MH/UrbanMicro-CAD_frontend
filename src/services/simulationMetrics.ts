@@ -11,12 +11,19 @@ const CAPACITY = 1800
 
 function counters(length: number) {
   return {
-    length, seconds: 0, distance: 0, exits: 0, pcu: 0, vehicles: 0, queue: 0, peak: 0,
+    length, seconds: 0, distance: 0, freeSeconds: 0, exits: 0, pcu: 0, vehicles: 0, queue: 0, peak: 0,
     approaches: new Map<string, SignalApproach>(),
   }
 }
 
 type Reference = { speed: number; lead: number; elapsed: number; freeTime: number | null }
+
+// 按车、按子步取仿真实际采用的目标速度。跨入低限速车道的短暂超速不能抵消排队损失。
+function recordTravel(row: ReturnType<typeof counters>, seconds: number, meters: number, limit: number) {
+  row.seconds += seconds
+  row.distance += meters
+  row.freeSeconds += Math.min(seconds, meters / limit)
+}
 
 /** 同车、同入口速度、不受阻的 IDM 参考车。按实际弧长比较两车抵达进口末端的时间。 */
 function travelLoss(ref: Reference, car: SimVehicle, params: IDMParams, limit: number,
@@ -79,8 +86,8 @@ export class SimulationMetrics {
     // 并线时路线索引不变。越界步按弧长比例分摊车秒，终点之后不再累计。
     const crossed = !vehicle || vehicle.currentRouteIndex !== car.currentRouteIndex
     const elapsed = crossed && distance > 0 ? dt*Math.min(1, remaining/distance) : dt
-    row.seconds += elapsed
-    row.distance += crossed ? remaining : distance
+    const limit = traffic.limit(lane.id, car.type)
+    recordTravel(row, elapsed, crossed ? remaining : distance, limit)
     const approach = this.approach(lane)
     if (approach) {
       let ref = this.references.get(car.id)
@@ -89,7 +96,7 @@ export class SimulationMetrics {
         this.references.set(car.id, ref)
       }
       const next = car.plannedRoute[car.currentRouteIndex + 1]?.laneId
-      const loss = travelLoss(ref, car, this.params, traffic.limit(lane.id,car.type),
+      const loss = travelLoss(ref, car, this.params, limit,
         next ? traffic.limit(next,car.type) : Infinity, remaining, distance, dt, elapsed)
       if (crossed) {
         approach.count++
@@ -105,8 +112,7 @@ export class SimulationMetrics {
       this.arrivals++
     } else {
       const downstream = this.lanes.get(this.directed.get(vehicle.currentLaneId)!.physicalId)!
-      downstream.seconds += dt - elapsed
-      downstream.distance += Math.max(0, distance - remaining)
+      recordTravel(downstream, dt - elapsed, Math.max(0, distance - remaining), traffic.limit(vehicle.currentLaneId, car.type))
     }
   }
 
@@ -143,6 +149,7 @@ export class SimulationMetrics {
       maxQueueLength = Math.max(maxQueueLength, row.peak)
       metrics.push({
         laneId, windowEnd, approaches, vehicleCount: row.vehicles, vehicleSeconds: row.seconds,
+        freeFlowSeconds: row.freeSeconds,
         avgSpeed: row.seconds ? row.distance/row.seconds : null,
         density: row.seconds/METRIC_WINDOW_SECONDS * 1000/row.length,
         throughput: row.exits * HOURLY_FACTOR, pcuPerHour, congestionRatio: pcuPerHour/CAPACITY,

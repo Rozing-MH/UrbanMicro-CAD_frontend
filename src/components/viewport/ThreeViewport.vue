@@ -133,11 +133,14 @@
         <div class="legend-title">{{ metricTitle }}</div>
         <template v-if="scale">
           <div class="legend-bar" :style="{ background: 'linear-gradient(to right, ' + scale.colors.join(',') + ')' }"></div>
-          <div class="legend-labels"><span>{{ scaleMin }}</span><span>{{ (scale.max+scaleMin)/2 }}</span><span>≥{{ scale.max }}</span></div>
+          <div v-if="delayLayer && evaluationStore.estimateBySpeed" class="legend-labels"><span>0%</span><span>50%</span><span>100%</span></div>
+          <div v-else class="legend-labels"><span>{{ scaleMin }}</span><span>{{ (scale.max+scaleMin)/2 }}</span><span>≥{{ scale.max }}</span></div>
         </template>
         <div v-else class="legend-los">
-          <span v-for="(color, grade) in LOS_COLORS" :key="grade" class="los-cell"
-                :style="{ background: color }" :data-grade="grade">{{ grade }}</span>
+          <div v-for="(color, grade) in LOS_COLORS" :key="grade" class="grade-column">
+            <span class="los-cell" :style="{ background: color }" :data-grade="grade">{{ grade }}</span>
+            <span v-if="gradeCounts" class="grade-count">{{ gradeCounts[grade] }} 段</span>
+          </div>
         </div>
         <template v-if="liveCounts">
           <small>{{ simStore.currentTime.toFixed(1) }} s · 全网 {{ simStore.vehicleCount }} 辆 · 空路段不着色</small>
@@ -147,12 +150,20 @@
         <template v-else>
           <small>每 {{ METRIC_WINDOW_SECONDS }} 秒统计 · {{ windowLabel }} · 无样本保留原路面</small>
           <template v-if="delayLayer">
-            <small v-if="evaluationStore.estimateBySpeed">无信控路口 · 按均速与限速估算全段延误</small>
+            <template v-if="evaluationStore.estimateBySpeed">
+              <small>按车道速度比评估 · 含起步影响</small>
+              <small v-if="selectedEstimate">第 {{ selectedEstimate.laneNumber }} 道 · 速度比 {{ (selectedEstimate.speedRatio*100).toFixed(1) }}% · {{ delayText(selectedEstimate.delay) }}{{ selectedEstimate.delay === Infinity ? '' : ' 秒/车' }}</small>
+              <small v-if="scale">颜色为时间损失占比，标注为秒/车</small>
+              <small v-else>速度比超过 80%、67%、50%、40%、30% 分别为 A–E，其余为 F</small>
+            </template>
+            <small v-else-if="evaluationStore.evalMode === 'LOS'">A–E 上限依次为 10、20、35、55、80 秒/车</small>
             <small v-if="!simStore.stats.windowEnd">运行仿真满 {{ METRIC_WINDOW_SECONDS }} 秒后显示</small>
             <small v-else-if="!metricLabels?.size && !evaluationStore.results.size">
               {{ evaluationStore.estimateBySpeed ? '本时段没有车辆行驶' : '本时段无车辆通过信控路口' }}
             </small>
-            <small v-if="evaluationStore.evalMode === 'LOS'">A–E 上限依次为 10、20、35、55、80 秒/车</small>
+            <button v-if="evaluationStore.hasSignals" class="delay-scope" @click="evaluationStore.toggleDelayScope">
+              {{ evaluationStore.estimateBySpeed ? '查看信控进口' : '查看全部路段（含匝道）' }}
+            </button>
           </template>
           <small v-if="['VOLUME','CONGESTION'].includes(evaluationStore.evalMode)">按通过量统计。查看排队车辆请切换到「实时车数」。</small>
         </template>
@@ -227,7 +238,7 @@ import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
 import { connectorGuide, lanePort } from '@/services/connectorGuide'
 import { checkRampFit, clippedSections, junctionLayout, junctionSurface, junctionHandles, matchesLayout, travelSections } from '@/services/junctionGeometry'
 import { heatColor, heatScales, useHeatmap } from '@/composables/useHeatmap'
-import { delayText } from '@/services/segmentDelay'
+import { delayText, type MapMetric } from '@/services/segmentDelay'
 import { useFlightLines } from '@/composables/useFlightLines'
 import { LOS_COLORS } from '@/types/evaluation'
 import { METRIC_WINDOW_SECONDS } from '@/types/simulation'
@@ -511,14 +522,22 @@ const selectedCount = computed(()=>Array.from(roadStore.selectedSegmentIds)
   .reduce((n,id)=>n+(liveCounts.value?.get(id) ?? 0),0))
 const scaleMin = computed(()=>liveCounts.value ? heatScales.LIVE.min : 0)
 const delayLayer = computed(() => ['DELAY','LOS'].includes(evaluationStore.evalMode))
-const mapMetrics = computed(() => delayLayer.value ? evaluationStore.display.segments : evaluationStore.segmentMetrics)
+const mapMetrics = computed<Map<string,MapMetric>>(() => delayLayer.value ? evaluationStore.display.segments : evaluationStore.segmentMetrics)
+const selectedEstimate = computed(() => roadStore.selectedSegmentIds.size === 1
+  ? mapMetrics.value.get([...roadStore.selectedSegmentIds][0])?.estimate : undefined)
+const gradeCounts = computed(() => {
+  if (!evaluationStore.estimateBySpeed || !simStore.stats.windowEnd) return
+  const counts = { A:0, B:0, C:0, D:0, E:0, F:0 }
+  for (const { los } of mapMetrics.value.values()) if (los) counts[los]++
+  return counts
+})
 const metricLabels = computed(() => {
   const mode = evaluationStore.evalMode
   if (mode !== 'DELAY' && (mode !== 'LOS' || !evaluationStore.estimateBySpeed)) return
   const labels = new Map<string, { text: string; color: string }>()
   const ranked = [...mapMetrics.value].sort(([a,m],[b,n]) =>
     Number(roadStore.selectedSegmentIds.has(b))-Number(roadStore.selectedSegmentIds.has(a)) ||
-    (n.delay ?? -1)-(m.delay ?? -1))
+    (m.estimate?.speedRatio ?? 1)-(n.estimate?.speedRatio ?? 1) || (n.delay ?? -1)-(m.delay ?? -1))
   for (const [id, metric] of ranked) {
     const color = heatColor(metric, mode)
     if (!color || metric.delay === null || !metric.los) continue
@@ -533,7 +552,7 @@ const scale = computed(() => {
 })
 const metricTitle = computed(() => {
   if (delayLayer.value && evaluationStore.estimateBySpeed) {
-    return evaluationStore.evalMode === 'LOS' ? '路段 LOS · 估算参考' : '路段延误估算 (秒/车)'
+    return evaluationStore.evalMode === 'LOS' ? '路段 LOS · 速度比参考' : '路段延误估算 · 时间损失占比'
   }
   return scale.value?.title ?? '进口 LOS · 路口徽章'
 })
@@ -3523,7 +3542,7 @@ function captureHeatmap() {
     ctx.drawImage(source,0,0,canvas.width,canvas.height)
     const image = canvas.toDataURL('image/jpeg',.92).split(',')[1]
     const legend = mode === 'LOS' ? metricTitle.value + '    绿 A 至红 F'
-      : mode === 'DELAY' ? metricTitle.value + '    绿 0 至红 80'
+      : mode === 'DELAY' ? metricTitle.value + (evaluationStore.estimateBySpeed ? '    绿 0% 至红 100%' : '    绿 0 至红 80')
       : heatScales[mode].title + (mode === 'SPEED' ? '    红 0 至绿 20' : '    绿 0 至红 ' + heatScales[mode].max)
     return { image, legend }
   } finally {
@@ -3540,7 +3559,7 @@ function syncEvaluation() {
   const badges = losBadges.value
   if (!badges) return
   badges.clearLOSBadges()
-  if (mode !== 'LOS') return
+  if (mode !== 'LOS' || evaluationStore.estimateBySpeed) return
   for (const [id, result] of evaluationStore.results) {
     const node = roadStore.getNode(id)
     if (node) badges.updateLOSBadge(id, node.position.x, node.position.y, node.elevation, result.grade)
@@ -3977,6 +3996,7 @@ onBeforeUnmount(() => {
 .flight-key label, .type-key { display: flex; justify-content: space-between; align-items: center; }
 .flight-key select { background: #262d38; border: 1px solid #566175; border-radius: 4px; color: #fff; padding: 3px; }
 .viewport-legend small { display: block; color: #b9c2d1; margin-top: 5px; font-size: 11px; }
+.delay-scope { margin-top:7px; border:1px solid #536985; background:#203248; color:#cce6ff; border-radius:4px; padding:4px 8px; cursor:pointer; }
 .flight-key + .legend-title { margin-top: 10px; border-top: 1px solid #485161; padding-top: 8px; }
 .legend-title { margin-bottom: 6px; font-weight: 600; }
 .legend-bar {
@@ -3992,9 +4012,11 @@ onBeforeUnmount(() => {
 }
 .legend-los {
   display: flex;
-  gap: 3px;
+  justify-content: space-between;
   margin-top: 4px;
 }
+.grade-column { display:grid; justify-items:center; gap:4px; }
+.grade-count { font-size:11px; color:#e5ecf6; font-variant-numeric:tabular-nums; }
 .los-cell {
   width: 22px;
   height: 22px;

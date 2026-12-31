@@ -295,7 +295,7 @@
         </template>
         <template v-else>
           <p class="corner-tip">统计时段 {{ simStore.stats.windowEnd - METRIC_WINDOW_SECONDS }}–{{ simStore.stats.windowEnd }} s · 每 {{ METRIC_WINDOW_SECONDS }} 秒更新</p>
-          <p v-if="evalStore.estimateBySpeed" class="corner-tip">无信控路口。按本窗均速与车道限速估算全段延误，含起步和车型影响。LOS 仅供参考，导出表保留信控口径。</p>
+          <p v-if="evalStore.estimateBySpeed" class="corner-tip">基准取限速、期望速度和车型上限中最低值。按车秒加权计算速度比，含起步影响。取满 1 车秒中速度比最低的车道，均不足时取样本最长者。LOS 仅供参考，导出表保留信控口径。</p>
           <p v-else class="corner-tip">按本窗通过信控口的车辆估计延误，含跨窗等待。无样本显示 —，不评级。</p>
           <template v-if="evalSelectedSegmentMetric">
             <h4 class="sub-title">选中路段 · {{ evalSelectedSegmentMetric.segmentId.slice(-6) }}</h4>
@@ -304,7 +304,11 @@
             <div class="prop-row"><label>流量</label><span>{{ evalSelectedSegmentMetric.volume.toFixed(0) }} veh/hr</span></div>
             <div class="prop-row"><label>路段流容比</label><span>{{ evalSelectedSegmentMetric.volumeCapacity.toFixed(2) }}</span></div>
             <div class="prop-row"><label>单道最高流容比</label><span>{{ evalSelectedSegmentMetric.peakLaneRatio.toFixed(2) }}</span></div>
-            <div class="prop-row"><label>{{ evalStore.estimateBySpeed ? '路段延误估算' : '信控延误估计' }}</label><span>{{ delayText(evalSelectedSegmentMetric.delay) }} 秒/车</span></div>
+            <div v-if="evalSelectedSegmentMetric.estimate" class="prop-row">
+              <label>着色车道 · 速度比</label>
+              <span>{{ evalSelectedSegmentMetric.estimate.laneNumber }} 道 · {{ (evalSelectedSegmentMetric.estimate.speedRatio*100).toFixed(1) }}%</span>
+            </div>
+            <div class="prop-row"><label>{{ evalStore.estimateBySpeed ? '该道延误估算' : '信控延误估计' }}</label><span>{{ delayText(evalSelectedSegmentMetric.delay) }}{{ evalSelectedSegmentMetric.delay === Infinity ? '' : ' 秒/车' }}</span></div>
             <div class="prop-row">
               <label>{{ evalStore.estimateBySpeed ? '路段' : '进口' }} LOS 参考</label>
               <span class="los-grade-inline" :data-grade="evalSelectedSegmentMetric.los">{{ evalSelectedSegmentMetric.los ?? '—' }}</span>
@@ -327,7 +331,7 @@
                       <td>{{ item.currentQueueLen }}/{{ item.maxQueueLen }}</td>
                       <td>{{ item.congestionRatio.toFixed(2) }}</td>
                       <td>{{ delayText(item.avgDelay) }}</td>
-                      <td>{{ item.avgDelay === null ? '—' : delayToLOS(item.avgDelay) }}</td>
+                      <td>{{ item.estimate?.grade ?? (item.avgDelay === null ? '—' : delayToLOS(item.avgDelay)) }}</td>
                     </tr>
                   </tbody>
                 </table>

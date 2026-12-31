@@ -1,8 +1,14 @@
 # 路网编辑器浏览器回归
 
+## U73 · 匝道延误和拥堵分级
+
+在 Frontend 执行 `npm.cmd test -- --no-cache segmentDelay` 和 `node --test --test-name-pattern "U72:|U73:|E01:|E02:|E03:|U39:|U40:|U44:|S04:|U43:" e2e/editor.test.mjs`。U73 对照同一条 49 m 单道匝道满速、5 车排队和低速车型满速。U72 复测两个窗口的分布、着色车道、表格与图例，E02 验证信控和全部路段往返切换。
+
+使用八一大桥默认参数，查看 [95–100 秒延误](../docs/第二轮开发/U73/delay.png)与 [205–210 秒 LOS](../docs/第二轮开发/U73/los.png)。后者选 river-avenue，第 2 道速度比 43.2%，参考 D，north-rise 仍为 A。下方 U72 图保留原版作对照。
+
 ## U72 · 八一大桥延误、LOS 和车道规则
 
-在 Frontend 运行 `node --test --test-name-pattern "U72:|E01:|E02:|E03:|U39:|U40:|U44:|S04:" e2e/editor.test.mjs`。检查 100、210 秒两窗的非空路段数和着色数相等，信控报表值仍为空。复测信号口空窗、路面像素、车道表及徽章。单测 `npm.cmd test -- --no-cache segmentDelay` 核对异限速、停车与空样本。
+在 Frontend 运行 `node --test --test-name-pattern "U72:|E01:|E02:|E03:|U39:|U40:|U44:|S04:" e2e/editor.test.mjs`。检查 100、210 秒两窗的非空路段数和着色数相等，信控报表值仍为空。复测信号口空窗、路面像素、车道表及徽章。单测 `npm.cmd test -- --no-cache segmentDelay` 核对速度比、停车与空样本。
 
 手测时打开八一大桥，运行满 5 秒后点延误和 LOS，拉近查看[秒数](../docs/第二轮开发/U72/delay.png)和[字母](../docs/第二轮开发/U72/los.png)。单选长 257 m 的阳明路，取消 1 道货车准入，2 道改为 40，4 道设公交专用。检查[引线和图标](../docs/第二轮开发/U72/rules.png)，旋转后核对位置，撤销重做后点空白清除。修改规则会暂停仿真，重新开始后使用新规则。
 

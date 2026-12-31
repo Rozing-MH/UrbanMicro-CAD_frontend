@@ -9,7 +9,7 @@ import type { ReportMetrics } from '@/services/csvExport'
 // tight module-level coupling. Pinia factory functions are safe to import;
 // they only create the store instance when invoked.
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
-import { delayReference, estimateSegmentDelay } from '@/services/segmentDelay'
+import { delayReference, estimateLane, slowerLane, type LaneEstimate, type MapMetric } from '@/services/segmentDelay'
 
 export const useEvaluationStore = defineStore('evaluation', () => {
   const evalMode = ref<HeatmapMode>('NONE')
@@ -24,29 +24,32 @@ export const useEvaluationStore = defineStore('evaluation', () => {
   const flightLineVisible = ref(false)
   const flightType = ref<VehicleType | ''>('')
 
-  const reference = shallowRef<ReturnType<typeof delayReference>>(null)
+  const reference = shallowRef<ReturnType<typeof delayReference> | null>(null)
   storeEventBus.on('simulation:started', input => { reference.value = delayReference(input) })
-  const estimateBySpeed = computed(() => reference.value !== null)
+  const hasSignals = computed(() => !!reference.value?.hasSignals)
+  const showRoads = ref(false)
+  const estimateBySpeed = computed(() => !!reference.value && (!hasSignals.value || showRoads.value))
+  function toggleDelayScope() {
+    showRoads.value = !showRoads.value
+  }
 
   // 派生展示值与原始信控统计分开，避免写入 CSV、归档和路网评级。
-  const display = computed(() => {
+  const display = computed<{ segments: Map<string,MapMetric>; lanes: Map<string,LaneMetricSnapshot & { estimate?: LaneEstimate }> }>(() => {
     const base = reference.value
-    if (!base) return { segments: segmentMetrics.value, lanes: laneMetricsMap.value }
-    const lanes = new Map<string, LaneMetricSnapshot>()
-    const groups = new Map<string, { row: LaneMetricSnapshot; limitKmh: number }[]>()
+    if (!base || !estimateBySpeed.value) return { segments: segmentMetrics.value, lanes: laneMetricsMap.value }
+    const lanes = new Map<string, LaneMetricSnapshot & { estimate?: LaneEstimate }>()
+    const worst = new Map<string, LaneEstimate>()
     for (const row of laneMetricsMap.value.values()) {
-      const id = base.segments.get(row.laneId)
-      if (!id) continue
-      const sample = { row, limitKmh: base.limits.get(row.laneId) ?? 0 }
-      const group = groups.get(id) ?? []
-      group.push(sample)
-      groups.set(id, group)
-      lanes.set(row.laneId, { ...row, avgDelay: estimateSegmentDelay(base.lengths.get(id) ?? 0, [sample]) })
+      const lane = base.lanes.get(row.laneId)
+      if (!lane) continue
+      const estimate = estimateLane(base.lengths.get(lane.segment) ?? 0, lane.number, row)
+      if (estimate) worst.set(lane.segment, slowerLane(worst.get(lane.segment), estimate))
+      lanes.set(row.laneId, { ...row, estimate, avgDelay: estimate?.delay ?? null })
     }
-    const segments = new Map<string, SegmentMetric>()
+    const segments = new Map<string, MapMetric>()
     for (const [id, metric] of segmentMetrics.value) {
-      const delay = estimateSegmentDelay(base.lengths.get(id) ?? 0, groups.get(id) ?? [])
-      segments.set(id, { ...metric, delay, los: delay === null ? null : delayToLOS(delay) })
+      const estimate = worst.get(id)
+      segments.set(id, { ...metric, estimate, delay: estimate?.delay ?? null, los: estimate?.grade ?? null })
     }
     return { segments, lanes }
   })
@@ -112,6 +115,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
 
   function clear(): void {
     reference.value = null
+    showRoads.value = false
     results.value.clear()
     segmentMetrics.value.clear()
     laneMetricsMap.value = new Map()
@@ -133,7 +137,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
   function reportMetrics(): ReportMetrics {
     return {
       segmentMetrics: [...segmentMetrics.value.values()],
-      laneMetrics: [...laneMetricsMap.value.values()],
+      laneMetrics: Array.from(laneMetricsMap.value.values(), ({ freeFlowSeconds, ...row }) => row),
       intersectionLos: [...results.value.values()],
     }
   }
@@ -149,7 +153,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
   storeEventBus.on('simulation:metrics-updated', onMetricsUpdated)
 
   return {
-    evalMode, results, segmentMetrics, laneMetricsMap, reportId, isComputing, estimateBySpeed, display,
+    evalMode, results, segmentMetrics, laneMetricsMap, reportId, isComputing, estimateBySpeed, display, hasSignals, toggleDelayScope,
     flightLineVisible, flightType,
     networkLOS, worstIntersectionId,
     setEvalMode, setResult, setSegmentMetric, bulkSetMetrics,
