@@ -31,6 +31,7 @@ export type {
   UpgradeSegmentCommand,
 } from './roadCommands'
 export { MeasurementCommand } from './MeasurementCommand'
+export { EditEnvironmentCommand } from './EditEnvironmentCommand'
 export type { MeasurementResult } from './MeasurementCommand'
 export {
   AddODPairCommand,

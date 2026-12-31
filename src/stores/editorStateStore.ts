@@ -17,6 +17,7 @@ export type ToolMode =
   | 'TURN_RESTRICTION'
   | 'OD_MARKER'
   | 'MEASURE'
+  | 'ENVIRONMENT'
   | 'PAN'
 
 export type ViewMode = 'EDIT' | 'SIMULATION' | 'EVALUATION' | 'TRAFFIC_VOLUME' | 'TRAFFIC_ROUTES'
@@ -101,6 +102,7 @@ export const useEditorStateStore = defineStore('editorState', () => {
   }
 
   function setActiveTool(tool: ToolMode): void {
+    if (tool === 'ENVIRONMENT') showNeighborhood.value = true
     activeTool.value = tool
   }
 

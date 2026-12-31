@@ -246,6 +246,7 @@ export interface AngleAnnotation {
 // ============================================================
 
 export interface TopologyData {
+  environment?: import('@/services/environment').Environment
   version: number
   nodes: RoadNode[]
   segments: RoadSegment[]

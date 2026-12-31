@@ -1,6 +1,8 @@
 import * as THREE from 'three'
 import { type Ref } from 'vue'
 import { riverSections } from '@/services/bayiRiver'
+import { cellSize, type BrushMode } from '@/services/environment'
+import type { EnvironmentRaster } from '@/services/environmentRaster'
 
 // 固定纹理随世界坐标采样。多级纹理在俯瞰和贴地视角下滤掉过细的颗粒。
 function groundNoise() {
@@ -72,6 +74,9 @@ function groundMaterial(horizon: THREE.Color) {
       lineColor:{value:new THREE.Color(0x7397b5)},
       showGrid:{value:true},
       showRiver:{value:false},
+      terrain:{value:null}, terrainBox:{value:new THREE.Vector4()},
+      trail:{value:null}, trailBox:{value:new THREE.Vector4()},
+      brush:{value:new THREE.Vector3()}, ink:{value:new THREE.Color()},
     },
     vertexShader:`
       varying vec2 offsetXZ;
@@ -88,11 +93,11 @@ function groundMaterial(horizon: THREE.Color) {
       uniform vec3 dark, light, horizon, lineColor;
       uniform bool showGrid;
       uniform bool showRiver;
+      uniform sampler2D terrain, trail;
+      uniform vec4 terrainBox, trailBox;
+      uniform vec3 brush, ink;
 
-      vec3 river(vec2 p,vec3 land,float tone) {
-        vec2 st = vec2(2.*p.y-p.x,-2.*p.x-p.y-300.) / sqrt(5.);
-        ${bankOffsets()}
-        float d = min(st.y-banks.x,banks.y-st.y);
+      vec3 river(vec2 st,vec3 land,float tone,float d) {
         float px = max(.06,fwidth(d));
         // 滨江绿带、步道和窄驳岸，远处按像素覆盖率淡化。
         vec3 grass = mix(vec3(.018,.063,.049),vec3(.06,.181,.108),tone);
@@ -127,7 +132,30 @@ function groundMaterial(horizon: THREE.Color) {
                    + .18*texture2D(grain,p/530.).r
                    + .12*texture2D(grain,rotate*p/37.).r;
         vec3 base = mix(dark,light,tone);
-        if (showRiver) base = river(p,base,tone);
+        vec2 st = vec2(2.*p.y-p.x,-2.*p.x-p.y-300.) / sqrt(5.);
+        vec3 soil = base;
+        if (showRiver) {
+          ${bankOffsets()}
+          base = river(st,base,tone,min(st.y-banks.x,banks.y-st.y));
+        }
+        if (terrainBox.z>0.) {
+          vec2 uv = (p-terrainBox.xy)/terrainBox.zw;
+          vec4 mask = texture2D(terrain,uv);
+          base = mix(base,soil,mask.b);
+          vec3 park = mix(vec3(.023,.081,.069),vec3(.068,.187,.127),tone);
+          base = mix(base,park,.88*mask.g);
+          float d = mix((mask.r-.5)*7.,mask.a*55.-2.15,smoothstep(.83,1.,mask.r));
+          vec3 stream = river(st,base,tone,d);
+          base = mix(base,stream,smoothstep(.01,.32,mask.r));
+        }
+        if (brush.z>0.) {
+          float edge = length(p-brush.xy)-brush.z;
+          float pixel = max(.06,fwidth(edge));
+          float stroke = 0.;
+          if (trailBox.z>0.) stroke = texture2D(trail,(p-trailBox.xy)/trailBox.zw).b;
+          base = mix(base,ink,max(.35*stroke,.19*(1.-smoothstep(-pixel,pixel,edge))));
+          base = mix(base,ink,1.-smoothstep(.6,1.6,abs(edge)/pixel));
+        }
         float range = length(offsetXZ);
         float distanceRatio = range/max(250.,abs(cameraPosition.y));
         if (showGrid) {
@@ -176,6 +204,28 @@ export function useGroundGrid(scene: Ref<THREE.Scene | null>) {
     if (ground) ground.material.uniforms.showGrid.value = visible
   }
 
+  function setMask(name:'terrain'|'trail', map:EnvironmentRaster) {
+    if (!ground) return
+    const uniforms = ground.material.uniforms
+    uniforms[name].value?.dispose()
+    uniforms[name].value = null
+    const box = uniforms[name+'Box'].value
+    if (!map) return void box.set(0,0,0,0)
+    const {width,height,left,top,data} = map
+    const texture = new THREE.DataTexture(data,width,height)
+    texture.magFilter = texture.minFilter = THREE.LinearFilter
+    texture.needsUpdate = true
+    uniforms[name].value = texture
+    box.set(left*cellSize,top*cellSize,width*cellSize,height*cellSize)
+  }
+
+  function cursor(mode:BrushMode, x=0,y=0,radius=0) {
+    if (!ground) return
+    const uniforms = ground.material.uniforms
+    uniforms.brush.value.set(x,y,radius)
+    uniforms.ink.value.set({BLOCK:0x87edaf,RIVER:0x52dfff,ERASE:0xff9369,RESTORE:0xf4e8bd}[mode])
+  }
+
   function dispose(): void {
     if (sky) {
       sky.removeFromParent()
@@ -184,6 +234,8 @@ export function useGroundGrid(scene: Ref<THREE.Scene | null>) {
       sky = null
     }
     if (ground) {
+      setMask('terrain',undefined)
+      setMask('trail',undefined)
       ground.removeFromParent()
       ground.geometry.dispose()
       ground.material.uniforms.grain.value.dispose()
@@ -203,5 +255,5 @@ export function useGroundGrid(scene: Ref<THREE.Scene | null>) {
   function setRiver(visible:boolean) {
     if (ground) ground.material.uniforms.showRiver.value=visible
   }
-  return { init, setVisible, setAxesVisible, setRiver, dispose }
+  return { init, setVisible, setAxesVisible, setRiver, setMask, cursor, dispose }
 }

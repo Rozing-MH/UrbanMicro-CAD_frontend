@@ -3,6 +3,8 @@
     <TrafficLabels v-if="editorStore.flowMarkers.length || liveCounts || metricLabels"
       ref="trafficLabels" :counts="liveCounts" :metrics="metricLabels" />
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
+    <EnvironmentBrush v-if="editorStore.activeTool==='ENVIRONMENT' && editorStore.showNeighborhood"
+      ref="environmentBrush" :ground="groundGrid" :bayi="hasBayiRiver(roadStore.segments)" />
     <div v-if="editorStore.activeTool === 'ROAD_EDIT'" class="parallel-offset marking-brush"
       role="group" aria-label="道路编辑" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
       <button type="button" :aria-pressed="!editMode" @click="editMode=null">移动与调弯</button>
@@ -230,6 +232,9 @@ import * as THREE from 'three'
 import { useThreeRenderer } from '@/composables/useThreeRenderer'
 import { useRoadRenderer } from '@/composables/useRoadRenderer'
 import { useNeighborhood } from '@/composables/useNeighborhood'
+import EnvironmentBrush from './EnvironmentBrush.vue'
+import { useProjectStore } from '@/stores/projectStore'
+import { rasterize } from '@/services/environmentRaster'
 import { hasBayiRiver } from '@/services/bayiRiver'
 import { VEHICLE_COLORS, useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRenderer'
 import { useCameraControls } from '@/composables/useCameraControls'
@@ -429,11 +434,19 @@ const flightLines = useFlightLines(sceneRef)
 const losBadges = shallowRef<ReturnType<typeof useLOSBadges> | null>(null)
 const groundGrid = useGroundGrid(sceneRef)
 const neighborhood = useNeighborhood(sceneRef)
+const environmentBrush = ref<InstanceType<typeof EnvironmentBrush> | null>(null)
+const project = useProjectStore()
+const terrain = computed(()=>{
+  const layer = project.environment
+  return editorStore.showNeighborhood ? rasterize(layer.spans,layer) : undefined
+})
 function scheduleNeighborhood() {
-  groundGrid.setRiver(editorStore.showNeighborhood && hasBayiRiver(roadStore.segments))
-  neighborhood.schedule(roadStore.nodes,roadStore.segments,editorStore.showNeighborhood)
+  const layer = project.environment
+  groundGrid.setRiver(editorStore.showNeighborhood && layer.autoRiver && hasBayiRiver(roadStore.segments))
+  neighborhood.schedule(roadStore.nodes,roadStore.segments,editorStore.showNeighborhood,layer,terrain.value)
 }
-watch([() => roadStore.topologyVersion, () => editorStore.showNeighborhood],scheduleNeighborhood)
+watch(terrain,map=>groundGrid.setMask('terrain',map))
+watch([() => roadStore.topologyVersion, () => editorStore.showNeighborhood, () => project.environment],scheduleNeighborhood)
 
 function genId(): string {
   return Math.random().toString(36).slice(2, 11) + Date.now().toString(36)
@@ -462,6 +475,9 @@ const addingNode = computed(()=>editMode.value==='insert')
 const splitHint = ref('')
 const hint = computed(() => {
   switch (editorStore.activeTool) {
+    case 'ENVIRONMENT': return editorStore.showNeighborhood
+      ? '单击放置 · 拖动续画 · Alt 单击选区 · Esc 取消 · Shift 拖动平移'
+      : '请勾选“街区背景”继续绘制'
     case 'SELECT': return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : ''
     case 'ROAD_DRAW': {
       const ctx = roadStore.drawingContext
@@ -2231,6 +2247,7 @@ function onWheel(event: WheelEvent): void {
 
 /** 鼠标离开视口 / 窗口失焦：取消未确认段，不退出工具 */
 function onPointerLeave(event: Event): void {
+  environmentBrush.value?.clearPreview()
   if (addingNode.value) clearInsertPreview()
   if (editorStore.activeTool==='LANE_RESTRICTION') cancelDivider()
   if (connectorPress) {
@@ -2250,6 +2267,10 @@ function onPointerLeave(event: Event): void {
 }
 
 function onPointerMove(event: MouseEvent): void {
+  if (editorStore.activeTool==='ENVIRONMENT') {
+    environmentBrush.value?.move(screenToWorld(event))
+    return
+  }
   if (addingNode.value) {
     clearInsertPreview()
     const hit = !event.buttons && pickInsertPosition(event)
@@ -2635,6 +2656,10 @@ async function handleRoadEdit(event: MouseEvent, session: HistorySessionId) {
 }
 
 function onPointerUp(event: MouseEvent): void {
+  if (editorStore.activeTool==='ENVIRONMENT') {
+    if (event.button===0) void environmentBrush.value?.finish(screenToWorld(event))
+    return
+  }
   if (event.button === 2 && editorStore.activeTool === 'ROAD_DRAW' && rightClickStart) {
     rightClickStart = null
     cancelOrExitDrawing()
@@ -3090,6 +3115,29 @@ async function handleTrafficLight(event: MouseEvent, sessionId: HistorySessionId
 }
 
 async function onPointerDown(event: MouseEvent): Promise<void> {
+  if (editorStore.activeTool==='ENVIRONMENT') {
+    if (event.button!==0) return void environmentBrush.value?.clearPreview()
+    const point = screenToWorld(event)
+    if (!point || !environmentBrush.value || event.shiftKey) return
+    if (event.altKey) {
+      // screenToWorld 已设置相机射线。斜视时优先命中名称及楼体，再取地面格。
+      const hit = raycaster.intersectObjects(neighborhood.group.children.filter(o=>
+        o.visible && (o.userData.manual || o instanceof THREE.InstancedMesh && o.name==='buildings')),false)[0]
+      if (hit?.object.userData.manual) {
+        const {x,z} = hit.object.position
+        return environmentBrush.value.pick({x,y:z})
+      }
+      if (hit?.object instanceof THREE.InstancedMesh && hit.instanceId!==undefined) {
+        const matrix = new THREE.Matrix4()
+        hit.object.getMatrixAt(hit.instanceId,matrix)
+        return environmentBrush.value.pick({x:matrix.elements[12],y:matrix.elements[14]})
+      }
+      return environmentBrush.value.pick(point)
+    }
+    if (event instanceof PointerEvent) containerRef.value?.setPointerCapture(event.pointerId)
+    environmentBrush.value.start(point)
+    return
+  }
   if (event.button === 2 && editorStore.activeTool === 'ROAD_DRAW') {
     rightClickStart = { x: event.clientX, y: event.clientY }
     return
@@ -3339,6 +3387,20 @@ function cancelOrExitDrawing(): void {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (isEditableTarget(event)) return
+  if (editorStore.activeTool==='ENVIRONMENT') {
+    if (event.key==='Delete' || event.key==='Backspace') {
+      event.preventDefault()
+      if (!event.repeat && !environmentBrush.value?.clearPreview()) environmentBrush.value?.remove()
+      return
+    }
+    if (event.key==='Escape') {
+      if (!environmentBrush.value?.clearPreview()) editorStore.setActiveTool('SELECT')
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && ['z','y'].includes(event.key.toLowerCase())) {
+      if (environmentBrush.value?.clearPreview()) return event.preventDefault()
+    }
+  }
   if (roadTool.value && event.key==='Enter') {
     event.preventDefault()
     void applyTool()
@@ -3714,6 +3776,7 @@ onMounted(() => {
   // renderer.state.value is already set by the composable's own onMounted
   vehicleRenderer.init()
   groundGrid.init()
+  groundGrid.setMask('terrain',terrain.value)
   scheduleNeighborhood()
   groundGrid.setVisible(editorStore.showGrid)
   cameraControls.attach()

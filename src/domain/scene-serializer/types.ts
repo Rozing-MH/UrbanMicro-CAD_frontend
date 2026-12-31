@@ -15,6 +15,7 @@ export interface ProjectPayload {
 
 /** 场景重建结果 — 反序列化输出，按路由标签分发到各 Store */
 export interface SceneRebuildResult {
+  readonly environment?: TopologyData['environment']
   readonly simulation?: RuleData['simulation']
   /** 重建的路网 Map 结构 → roadNetworkStore.restoreNetwork() */
   readonly network: RoadNetwork

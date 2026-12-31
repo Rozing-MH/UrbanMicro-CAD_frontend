@@ -1,6 +1,8 @@
 import type { Point2D, RoadNode, RoadSegment } from '@/types/road-network'
 import { distance, projectOnSegment } from './polylineGeometry'
 import { riverInset } from './bayiRiver'
+import { cellSize } from './environment'
+import type { EnvironmentRaster } from './environmentRaster'
 
 const spacing = 18
 const clearance = 14
@@ -15,7 +17,8 @@ function sample(x: number, y: number, seed: number) {
   return ((h ^ h >>> 16) >>> 0) / 4294967296
 }
 
-export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegment>, river=false) {
+export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegment>, river=false,
+  map?:EnvironmentRaster, autoBuildings=true) {
   const cells = new Map<string,Point2D>()
   const blocked = new Set<string>()
   // 沿道路按段枚举小范围候选，避免扫描相距很远的两个路网之间的空白。
@@ -57,16 +60,40 @@ export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegm
       if (!stamp(s.centerLine[i-1],s.centerLine[i],s.profile.totalWidth/2,true)) return []
     }
   }
+  // 手绘范围可远离路网。沿用同一楼栋格网和道路避让，先给用户涂绘的区域分配实例。
+  const manual = new Map<string,Point2D>()
+  if (map) {
+    const minX = Math.floor(map.left*cellSize/spacing), minY = Math.floor(map.top*cellSize/spacing)
+    for (let v=minY;v*spacing<(map.top+map.height)*cellSize;v++) {
+      for (let u=minX;u*spacing<(map.left+map.width)*cellSize;u++) {
+        const x = (u+.5)*spacing, y = (v+.5)*spacing
+        if (map.block(x,y)) {
+          const key = u+','+v
+          manual.set(key,{x,y})
+          cells.delete(key)
+        }
+      }
+    }
+  }
   const lots = []
-  for (const [key,{x,y}] of cells) {
-    if (blocked.has(key) || sample(x,y,1)<.13) continue
+  // 大片涂绘时均匀抽取手绘楼栋，避免只填满一端。
+  const stride = Math.max(1,Math.ceil(manual.size/1300))
+  let index = 0
+  for (const [key,{x,y}] of [...manual,...(autoBuildings ? cells : [])]) {
+    const painted = map?.block(x,y) ?? false
+    if (painted && index++ % stride !== 0) continue
+    if (blocked.has(key) || (!painted && (map?.painted(x,y) || sample(x,y,1)<.13))) continue
+    if (map?.nearWater(x,y)) continue
     // 同时留出楼角、接触阴影和滨江步道的宽度。
-    if (river && riverInset({x,y})>-27) continue
+    if (river && riverInset({x,y})>-27) {
+      // 在样例江面上覆画陆地时，整栋楼都要留在新岸线以内。
+      if (!painted || ![-10,10].every(dx=>[-10,10].every(dy=>map?.block(x+dx,y+dy)))) continue
+    }
     const u = Math.floor(x/districtSize), v = Math.floor(y/districtSize)
     const district = Math.floor(sample(u,v,2)*districtNames.length)
     const centerDistance = Math.hypot(x-(u+.5)*districtSize,y-(v+.5)*districtSize)
     const floors = 2+Math.floor(sample(x,y,3)*(district%3===2?8:4))
-    lots.push({x,y,district,centerDistance, height:floors*3, width:10+sample(x,y,4)*5, depth:9+sample(x,y,5)*5})
+    lots.push({x,y,district,painted,centerDistance, height:floors*3, width:10+sample(x,y,4)*5, depth:9+sample(x,y,5)*5})
     if (lots.length===1300) break
   }
   return lots

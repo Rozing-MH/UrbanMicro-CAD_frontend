@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, shallowRef } from 'vue'
+import { defaultEnvironment, type Environment } from '@/services/environment'
 import type { TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
 import type { MainLaneCount } from '@/utils/roadProfiles'
@@ -83,6 +84,10 @@ function readRemote(snapshot: ProjectSnapshot): SceneRebuildResult {
 }
 
 export const useProjectStore = defineStore('project', () => {
+  const environment = shallowRef(defaultEnvironment)
+  function setEnvironment(value:Environment = defaultEnvironment) {
+    environment.value = value
+  }
   const currentProject = ref<ProjectMeta | null>(null)
   const isDirty = ref(false)
   const lastSavedAt = ref<string | null>(null)
@@ -100,6 +105,7 @@ export const useProjectStore = defineStore('project', () => {
   let restoreGeneration = 0
 
   function setCurrentProject(meta: ProjectMeta | null): void {
+    if (!meta) setEnvironment()
     clearSnapshots()
     projectSession++
     restoreGeneration++
@@ -138,6 +144,7 @@ export const useProjectStore = defineStore('project', () => {
    * 提取公共逻辑，避免 3 处重复。
    */
   function applySceneResult(result: SceneRebuildResult): void {
+    setEnvironment(result.environment)
     restoreGeneration++
     const editor = useEditorStateStore()
     editor.setActiveTool('SELECT')
@@ -197,6 +204,8 @@ export const useProjectStore = defineStore('project', () => {
     const rules = useTrafficRuleStore().serialize(sim.odMatrix, sim.vehicleMix)
     const payload = serializer.serialize(road, rules.ruleSets, sim.odMatrix, sim.vehicleMix)
     payload.ruleData.simulation = sim.options()
+    const layer = environment.value
+    if (layer.spans.length || !layer.autoBuildings || !layer.autoRiver) payload.topologyData.environment = layer
     return payload
   }
 
@@ -357,6 +366,7 @@ export const useProjectStore = defineStore('project', () => {
 
   return {
     currentProject, isDirty, isSaving, editRevision, lastSavedAt, projectList, isLoadingList,
+    environment, setEnvironment,
     snapshots, snapshotsTotal, isLoadingSnapshots,
     setCurrentProject, markDirty, markSaved, setProjectList, setLoadingList, updateProjectMeta,
     loadProject, saveProject, saveAs,

@@ -4,6 +4,8 @@ import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { districtNames, neighborhood } from '@/services/neighborhood'
 import { hasBayiRiver, riverInset } from '@/services/bayiRiver'
 import { roadSections } from '@/services/roadElevation'
+import { areaAnchors, type Environment } from '@/services/environment'
+import type { EnvironmentRaster } from '@/services/environmentRaster'
 
 // 所有楼栋共享一个实例网格。按屏幕像素平滑轮廓，远景逐渐淡出楼层细节。
 function buildingMaterial() {
@@ -58,29 +60,32 @@ function buildingMaterial() {
   })
 }
 
-function districtLabel(name:string) {
+function districtLabel(name:string, manual=false, water=false) {
   const c = document.createElement('canvas')
-  c.width = 320
-  c.height = 96
+  const chars = Array.from(name)
+  const lines = chars.length>12 ? [chars.slice(0,12).join(''),chars.slice(12).join('')] : [name]
+  c.width = Math.max(320,Math.min(12,chars.length)*53+40)
+  c.height = lines.length===1 ? 96 : 148
   const ctx = c.getContext('2d')!
-  ctx.fillStyle = 'rgba(16,32,56,.88)'
+  ctx.fillStyle = water ? 'rgba(4,49,69,.88)' : 'rgba(16,32,56,.88)'
   ctx.beginPath()
-  ctx.roundRect(6,6,308,84,22)
+  ctx.roundRect(6,6,c.width-12,c.height-12,22)
   ctx.fill()
   ctx.lineWidth = 3
-  ctx.strokeStyle = 'rgba(107,188,255,.7)'
+  ctx.strokeStyle = water ? '#58ddff' : manual ? '#8cddbb' : 'rgba(107,188,255,.7)'
   ctx.stroke()
   ctx.font = 'bold 50px "Microsoft YaHei",sans-serif'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillStyle = '#deeff1'
-  ctx.fillText(name,160,51)
+  lines.forEach((line,i)=>ctx.fillText(line,c.width/2,51+i*52,c.width-30))
   const map = new THREE.CanvasTexture(c)
   map.colorSpace = THREE.SRGBColorSpace
   const label = new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshBasicMaterial({map,transparent:true,depthWrite:false}))
   label.renderOrder = 1
   label.name = name
   label.userData.district = true
+  label.userData.manual = manual
   return label
 }
 
@@ -163,17 +168,27 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
     labels.length = 0
   }
 
-  function populate(nodes: Map<string,RoadNode>, segments: Map<string,RoadSegment>) {
-    const river = hasBayiRiver(segments)
-    const lots = neighborhood(nodes.values(),segments.values(),river)
-    if (!scene.value || !lots.length) return
+  function populate(nodes: Map<string,RoadNode>, segments: Map<string,RoadSegment>,layer:Environment,map:EnvironmentRaster) {
+    const river = layer.autoRiver && hasBayiRiver(segments)
+    const lots = neighborhood(nodes.values(),segments.values(),river,map,layer.autoBuildings)
+    if (!scene.value || (!lots.length && !layer.areas.length && !river)) return
+    const anchors = areaAnchors(layer)
+    for (const area of layer.areas) {
+      const {x,y} = anchors.get(area.id)!
+      const label = districtLabel(area.name,true,area.kind==='RIVER')
+      label.position.set(x,area.kind==='RIVER' ? 2 : 24,y)
+      labels.push(label)
+      group.add(label)
+    }
+    scene.value.add(group)
+    const bridge = river && bridgeShadows(segments.values())
+    if (bridge) group.add(bridge)
+    if (!lots.length) return
     const matrix = new THREE.Matrix4()
     const buildings = new THREE.InstancedMesh(new THREE.BoxGeometry(),buildingMaterial(),lots.length)
     buildings.name = 'buildings'
     const shadows = buildingShadows(lots.length)
     group.add(shadows,buildings)
-    const bridge = river && bridgeShadows(segments.values())
-    if (bridge) group.add(bridge)
     for (const [i,lot] of lots.entries()) {
       const {x,y:z,width:w,depth:d,height:h} = lot
       buildings.setMatrixAt(i,matrix.makeScale(w,h,d).setPosition(x,h/2,z))
@@ -181,7 +196,8 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
     }
     // 优先在街区内部放置名称，避免由道路遍历顺序决定标签落点。
     const names = new Set<string>()
-    for (const {x,y:z,height:h,district} of lots.sort((a,b)=>a.centerDistance-b.centerDistance)) {
+    for (const {x,y:z,height:h,district,painted} of lots.sort((a,b)=>a.centerDistance-b.centerDistance)) {
+      if (painted) continue
       const name = districtNames[district]
       if (names.size>=6 || names.has(name) || labels.some(l=>Math.hypot(x-l.position.x,z-l.position.z)<132)) continue
       const label = districtLabel(name)
@@ -190,12 +206,11 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
       group.add(label)
       names.add(name)
     }
-    scene.value.add(group)
   }
 
-  function schedule(nodes:Map<string,RoadNode>,segments:Map<string,RoadSegment>,show:boolean) {
+  function schedule(nodes:Map<string,RoadNode>,segments:Map<string,RoadSegment>,show:boolean,layer:Environment,map:EnvironmentRaster) {
     clear()
-    if (show && segments.size) timer = setTimeout(()=>populate(nodes,segments),180)
+    if (show && (segments.size || map)) timer = setTimeout(()=>populate(nodes,segments,layer,map),180)
   }
 
   const projected = new THREE.Vector3()
@@ -206,13 +221,15 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
       label.quaternion.copy(camera.quaternion)
       projected.copy(label.position).applyMatrix4(camera.matrixWorldInverse)
       const depth = -projected.z
-      const width = Math.min(54,depth*.105)
+      const {width:w,height:h} = label.material.map!.image
+      const size = label.userData.manual ? Math.min(150,depth*.14) : Math.min(54,depth*.105)
+      const width = size*w/320, height = size*h/320
       projected.applyMatrix4(camera.projectionMatrix)
       const scale = camera.projectionMatrix.elements
-      label.visible = distance>65 && distance<1400 && depth>0 &&
+      label.visible = (label.userData.manual ? distance>20 && distance<3000 : distance>65 && distance<1400) && depth>0 &&
         Math.abs(projected.x)+width*.5*scale[0]/depth<1 &&
-        Math.abs(projected.y)+width*.15*scale[5]/depth<1
-      if (label.visible) label.scale.set(width,width*.3,1)
+        Math.abs(projected.y)+height*.5*scale[5]/depth<1
+      if (label.visible) label.scale.set(width,height,1)
     }
   }
   return {schedule,update,clear,group}

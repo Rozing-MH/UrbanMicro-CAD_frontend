@@ -47,7 +47,7 @@
           <input type="checkbox" :checked="editor.showGrid" @change="editor.toggleGrid()" />
           显示网格
         </label>
-        <label class="snap-toggle" title="显示示意建筑、区域名和八一大桥下的赣江，不写入工程">
+        <label class="snap-toggle" title="显示自动背景和手绘街区、河道。显隐不影响工程保存">
           <input type="checkbox" :checked="editor.showNeighborhood" @change="editor.toggleNeighborhood()" />
           街区背景
         </label>
@@ -146,6 +146,7 @@ import {
   MapPinIcon,
   RulerIcon,
   HandIcon,
+  TreesIcon,
   Undo2Icon,
   Redo2Icon,
   MoveIcon,
@@ -195,6 +196,7 @@ const toolList: ToolDef[] = [
   { id: 'LANE_ARROW',       icon: CornerUpRightIcon,    label: '箭头',   title: '车道转向箭头 (A)' },
   { id: 'TURN_RESTRICTION', icon: NavigationIcon,       label: '转向',   title: '转向限制 (G)' },
   { id: 'OD_MARKER',        icon: MapPinIcon,           label: 'OD',     title: 'OD 标记 (O)' },
+  { id: 'ENVIRONMENT',      icon: TreesIcon,            label: '环境',   title: '涂绘街区与河道、命名或擦除' },
   { id: 'MEASURE',          icon: RulerIcon,            label: '测量',   title: '距离测量 (M)' },
   { id: 'PAN',              icon: HandIcon,             label: '平移',   title: '平移视图 (H)' },
 ]

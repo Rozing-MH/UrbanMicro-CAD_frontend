@@ -1,5 +1,13 @@
 # 路网编辑器浏览器回归
 
+## U74 · 手绘街区与河道
+
+按 P01 准备 PG_BIN 与本批 P01_JAR，在工作区根执行 `node Frontend/e2e/u74.mjs`。另在 Frontend 执行 `npm.cmd test -- --no-cache environment` 及 `node --test --test-name-pattern "U01-U08:|U70:|U43:|U62:" e2e/editor.test.mjs`。
+
+1. 空白工程点「环境」，输入区域名称再单击放置街区。撤销后画一条直路。关闭「自动楼群」，在两岸分别拖画，松开可续画同一区，点「＋ 新建」另起一区。切到河道，调笔宽后横穿道路。核对[画笔](../docs/第二轮开发/U74/paint.png)和[视口](../docs/第二轮开发/U74/view.png)。
+2. Alt 单击地面、楼栋或名称，或从同类区域下拉框选择目标。更改名称后回车。局部擦除会留下空地，「还原」清掉笔迹和留白并恢复自动背景。「删除整区」或 Delete 移除当前选区。Esc 取消未完成的一笔，Ctrl+Z / Ctrl+Y 回放。
+3. 关闭再打开「街区背景」，检查资源释放。保存两次，刷新并逐一核对历史、导出导入与原路网。换用八一大桥验证「样例赣江」开关和撤销。旧版无手绘的工程应保持原貌。
+
 ## U73 · 匝道延误和拥堵分级
 
 在 Frontend 执行 `npm.cmd test -- --no-cache segmentDelay` 和 `node --test --test-name-pattern "U72:|U73:|E01:|E02:|E03:|U39:|U40:|U44:|S04:|U43:" e2e/editor.test.mjs`。U73 对照同一条 49 m 单道匝道满速、5 车排队和低速车型满速。U72 复测两个窗口的分布、着色车道、表格与图例，E02 验证信控和全部路段往返切换。
