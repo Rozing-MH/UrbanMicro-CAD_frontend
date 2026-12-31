@@ -129,8 +129,16 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     return nodeIds
   }
 
-  function addTrafficLight(light: TrafficLightController): void {
-    trafficLights.value.set(light.id, normalizeTrafficLight(light))
+  function addTrafficLight(light: TrafficLightController, index = -1): void {
+    const restored = normalizeTrafficLight(light)
+    // 按原位置撤销删除，避免其他路口在快照和仿真输入中换序。
+    if (index>=0 && index<trafficLights.value.size && !trafficLights.value.has(light.id)) {
+      const entries = [...trafficLights.value]
+      entries.splice(index,0,[light.id,restored])
+      trafficLights.value = new Map(entries)
+    } else {
+      trafficLights.value.set(light.id,restored)
+    }
     ruleVersion.value++
     emitRuleChanged('traffic-light', light.id)
   }

@@ -6055,6 +6055,62 @@ test('T02 D44: dedicated lanes have matching defaults in the panel and simulatio
   assert.deepEqual(errors,[])
 })
 
+test('U76 D103: remove just the selected signal and undo the full actuated plan',async t=>{
+  const {page,key,click,segments,errors}=await drawingFixture(t)
+  await click(-110,0)
+  await click(-20,0)
+  await segments(1)
+  await click(20,0)
+  await segments(2)
+  await click(110,0)
+  await segments(3)
+  await key('t')
+  await click(-20,0)
+  await click(20,0)
+  await click(-20,0)
+  const map=page.locator('.signal-map')
+  await map.locator('.lamp').first().click()
+  await page.getByLabel('信控策略').selectOption('ACTUATED')
+  await page.getByRole('button',{name:'添加传感器'}).click()
+  await page.locator('.step-card').getByLabel('传感器 1').check()
+  const state=()=>page.evaluate(()=>({
+    lights:[...rules.trafficLights.values()],roads:[...road.segments.keys()],lanes:[...road.lanes.keys()],
+    nodes:[...road.nodes.values()].map(n=>[n.id,n.controlMode]),
+    models:world.children.filter(o=>o.children.some(c=>c.name==='signal-lenses')).length,
+  }))
+  const before=await state()
+  assert.equal(before.lights.length,2)
+  const target=before.lights[0]
+  assert.equal(target.steps[0].sensorBindings.length,1)
+  const after={...before,lights:[before.lights[1]],models:1,
+    nodes:before.nodes.map(([id,mode])=>[id,id===target.nodeId?'NONE':mode])}
+  await key('Delete')
+  assert.equal(await page.locator('.delete-dialog[open]').count(),0,'signal deletion must not open the road deletion dialog')
+  assert.deepEqual(await state(),after)
+  await key('Backspace')
+  assert.equal(await page.locator('.delete-dialog[open]').count(),0)
+  await key('Control+z')
+  assert.deepEqual(await state(),before)
+  await key('Control+y')
+  assert.deepEqual(await state(),after)
+  await key('Control+z')
+  await map.getByRole('button',{name:'删除信号灯'}).click()
+  assert.deepEqual(await state(),after)
+  await key('Control+z')
+  await key('v')
+  await page.locator('.light-editor').getByRole('button',{name:'删除信号灯'}).click()
+  assert.deepEqual(await state(),after)
+  await key('t')
+  await click(-20,0)
+  const added=await state()
+  assert.equal(added.lights.length,2)
+  assert.notEqual(added.lights[1].id,target.id)
+  await key('Control+z')
+  await key('Control+z')
+  assert.deepEqual(await state(),before)
+  assert.deepEqual(errors,[])
+})
+
 test('U75: edit a hand-drawn T junction by lane and step, replay, rotate and reopen',async t=>{
   const {page,key,click,segments,errors}=await drawingFixture(t)
   await key('q')

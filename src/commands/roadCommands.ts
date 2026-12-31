@@ -749,6 +749,7 @@ type NodeControlMode = RoadNode['controlMode']
 export class SetNodeControlModeCommand implements ICommand {
   readonly timestamp = Date.now()
   private beforeMode: NodeControlMode | null = null
+  private beforeLightIndex = -1
   private beforeLight: TrafficLightController | null = null
   private beforeSelectedLightId: string | null = null
   private createdLightId: string | null = null
@@ -769,6 +770,7 @@ export class SetNodeControlModeCommand implements ICommand {
       this.beforeSelectedLightId = rules.selectedLightId
       const existingLight = Array.from(rules.trafficLights.values()).find((l) => l.nodeId === this.nodeId)
       this.beforeLight = existingLight ? cloneTrafficLight(existingLight) : null
+      if (existingLight) this.beforeLightIndex = [...rules.trafficLights.keys()].indexOf(existingLight.id)
     }
 
     road.updateNode(this.nodeId, { controlMode: this.newMode })
@@ -813,7 +815,7 @@ export class SetNodeControlModeCommand implements ICommand {
     }
 
     if (this.beforeLight) {
-      rules.addTrafficLight(cloneTrafficLight(this.beforeLight))
+      rules.addTrafficLight(cloneTrafficLight(this.beforeLight),this.beforeLightIndex)
     } else if (this.newMode !== 'TRAFFIC_LIGHT') {
       // no light to restore
     }

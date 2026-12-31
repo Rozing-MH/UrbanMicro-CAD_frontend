@@ -15,6 +15,8 @@
         <span class="timing">{{ step.minGreenTime }}{{ step.maxGreenTime!==step.minGreenTime ? '–'+step.maxGreenTime : '' }} s</span>
       </template>
       <button @click="emit('focus')">俯视路口</button>
+      <button class="delete-signal" title="仅移除此路口信号灯、步阶和传感器，保留道路 (Delete)"
+              @click="removeSignal">删除信号灯</button>
       <button class="done" @click="editor.setActiveTool('SELECT')">完成</button>
     </div>
     <svg class="routes" aria-hidden="true">
@@ -91,7 +93,7 @@ import { signalApproaches, placeSignalPanel, type SignalLane, type PanelBox } fr
 const props = defineProps<{node:RoadNode; light:TrafficLightController; anchor:(lane:Lane,nodeId:string)=>ReturnType<typeof lanePort>}>()
 const emit = defineEmits<{focus:[]}>()
 const road = useRoadNetworkStore(), rules = useTrafficRuleStore(), editor = useEditorStateStore()
-const {step,addStep,setStep,toggleLanes} = useSignalEditing(()=>props.light)
+const {step,addStep,removeSignal,setStep,toggleLanes} = useSignalEditing(()=>props.light)
 const overlay = shallowRef<HTMLDivElement>()
 const symbols:Record<TurnDirection,string> = {
   LEFT:'M0 8V1Q0 -4 -5 -4H-9M-5 -8L-9 -4 -5 0',
@@ -201,7 +203,7 @@ function update(camera:PerspectiveCamera) {
   }
   cards.value = placed
 }
-defineExpose({update})
+defineExpose({update,removeSignal})
 </script>
 
 <style scoped>
@@ -218,6 +220,8 @@ button:hover:not(:disabled),select:hover { border-color:#8dcbff; background:#284
 button:disabled { opacity:.5; cursor:default; }
 .timing { color:#76e8ac; white-space:nowrap; padding:0 4px; }
 .done { background:#265f99; }
+.delete-signal { color:#ffb1ae; background:#3b2330; border-color:#91515c; }
+.delete-signal:hover:not(:disabled) { background:#73313b; border-color:#ff9191; }
 .signal-arm { padding:5px 6px 6px; box-sizing:border-box; }
 header,.lamps,.lamp { display:flex; align-items:center; }
 header { gap:4px; height:23px; margin-bottom:4px; }

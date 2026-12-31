@@ -1,5 +1,11 @@
 # 路网编辑器浏览器回归
 
+## U76 · 单独删除路口信号灯
+
+在 Frontend 执行 `node --test --test-name-pattern "U76|U75:|T03:|T02 D44|S03|T01:" e2e/editor.test.mjs`。在相邻路口加灯，首个设置感应和绑定，按 T 选中后按 Delete。检查只删此灯，继续退格不会弹道路删除框。撤销重做并分别从[图上](../docs/第二轮开发/U76/remove.png)和右侧删除，再加灯和两次撤销，比对原控制器及顺序。
+
+按 P01 设置 PG_BIN、P01_JAR，在工作区根执行 `node Frontend/e2e/u76.mjs`。六车道十字删除前后逐项比对，检查三维灯消失、撤销重做、当前工程重开和两版历史。
+
 ## U75 · 通用图上信控
 
 在 Frontend 执行 `npm.cmd test -- --no-cache ruleValidation` 和 `node --test --test-name-pattern "U75:|T03:|T01:|S03|E01:|U39:" e2e/editor.test.mjs`。按 P01 配好 PG_BIN 与 P01_JAR，在工作区根依次执行 `node Frontend/e2e/u75.mjs` 和 `node Frontend/e2e/t03.mjs`。

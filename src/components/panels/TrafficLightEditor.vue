@@ -1,5 +1,11 @@
 <template>
   <div ref="panel" class="light-editor">
+    <div class="steps-header">
+      <h4 class="sub-title">路口信号灯</h4>
+      <button class="remove delete-signal" :disabled="sim.state!=='IDLE'"
+              :title="sim.state==='IDLE' ? '移除此路口的信控并改为无控，保留道路和其他规则' : '请先停止仿真'"
+              @click="removeSignal">删除信号灯</button>
+    </div>
     <div class="prop-row">
       <label>信控策略</label>
       <select aria-label="信控策略" :value="light.strategy" @change="onStrategyChange">
@@ -117,7 +123,7 @@ function cycle(key: 'minGreenTime' | 'maxGreenTime') {
   return props.light.steps.reduce((sum, step) => sum + step[key] + step.yellowTime + step.allRedTime, 0)
 }
 
-const {step:current,exec,addStep,update,setStep,toggleLanes} = useSignalEditing(()=>props.light)
+const {step:current,exec,addStep,removeSignal,update,setStep,toggleLanes} = useSignalEditing(()=>props.light)
 const sim = useSimulationStore()
 const panel = shallowRef<HTMLDivElement>()
 const onMap = computed(()=>editor.activeTool==='TRAFFIC_LIGHT' && sim.state==='IDLE')
@@ -226,6 +232,9 @@ function editExtension(event: Event, step: SignalStep, id: string) {
 .lane-chip.tracked { outline:2px solid #ffe28a; }
 .step-idx { font-weight: 600; color: #6cb6ff; }
 .remove { background: transparent; border: none; color: #f09191; font-size: 11px; cursor: pointer; overflow-wrap: anywhere; }
+.delete-signal { font-size:12px; border:1px solid #83434a; border-radius:4px; padding:4px 8px; }
+.delete-signal:hover:not(:disabled) { background:#73313b; color:white; }
+.delete-signal:disabled { opacity:.5; cursor:default; }
 .note { margin: 6px 0; color: #aab2bf; font-size: 11px; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
 .fields label, .binding { color: #aab2bf; font-size: 11px; }

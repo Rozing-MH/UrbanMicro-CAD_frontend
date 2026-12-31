@@ -3404,6 +3404,12 @@ function cancelOrExitDrawing(): void {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (isEditableTarget(event)) return
+  // 删除后节点仍选中。连续按键和仿真期间也不能回落到删除路口及相连道路。
+  if (editorStore.activeTool==='TRAFFIC_LIGHT' && (event.key==='Delete' || event.key==='Backspace')) {
+    event.preventDefault()
+    if (!event.repeat && mapSignal.value) void signalMap.value?.removeSignal()
+    return
+  }
   if (event.key==='Escape' && mapSignal.value) {
     editorStore.setActiveTool('SELECT')
     return

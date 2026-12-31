@@ -1,7 +1,9 @@
 import { computed } from 'vue'
 import { historyStack } from '@/commands/HistoryStack'
-import { AddSignalStepCommand, UpdateTrafficLightCommand } from '@/commands/roadCommands'
+import { AddSignalStepCommand, SetNodeControlModeCommand, UpdateTrafficLightCommand } from '@/commands/roadCommands'
 import { useEditorStateStore } from '@/stores/editorStateStore'
+import { useSimulationStore } from '@/stores/simulationStore'
+import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { simulationDefaults } from '@/types/simulation'
 import type { SignalStep, TrafficLightController } from '@/types/traffic-rule'
 
@@ -11,6 +13,8 @@ export function previewStep(light:TrafficLightController, id:string) {
 
 export function useSignalEditing(light:()=>TrafficLightController) {
   const editor = useEditorStateStore()
+  const sim = useSimulationStore()
+  const rules = useTrafficRuleStore()
   const step = computed(()=>previewStep(light(),editor.signalStepId))
 
   async function exec(command:Parameters<typeof historyStack.execute>[0]) {
@@ -20,6 +24,16 @@ export function useSignalEditing(light:()=>TrafficLightController) {
       await historyStack.execute(command,session)
     } catch (err) {
       editor.setError(err instanceof Error ? err.message : '操作失败')
+    }
+  }
+
+  // 删除整个路口的信控时沿用控制方式命令，节点、道路及其他规则不进入道路删除流程。
+  async function removeSignal() {
+    const {id,nodeId} = light()
+    if (sim.state!=='IDLE' || rules.trafficLights.get(id)?.nodeId!==nodeId) return
+    await exec(new SetNodeControlModeCommand(nodeId,'NONE'))
+    if (!rules.trafficLights.has(id)) {
+      editor.showNotification({type:'success',message:'已删除此路口信号灯，保留道路 · Ctrl+Z 撤销',durationMs:3000})
     }
   }
 
@@ -51,5 +65,5 @@ export function useSignalEditing(light:()=>TrafficLightController) {
     }
     setStep(target,{greenLanes:[...green]})
   }
-  return {step,exec,addStep,update,setStep,toggleLanes}
+  return {step,exec,addStep,removeSignal,update,setStep,toggleLanes}
 }
