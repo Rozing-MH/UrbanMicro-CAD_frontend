@@ -204,6 +204,7 @@
 
 <script setup lang="ts">
 import { catalogPreview, type CatalogScene } from '@/domain/scene-serializer/template-scene'
+import { skippedSystemSections } from '@/services/systemCatalog'
 import type { AssetSummary } from '@/api/templateApi'
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, type Component } from 'vue'
 import {
@@ -449,11 +450,15 @@ onMounted(async () => {
   loading.value = true
   const request = assetRequest
   const defaults = systemProfiles()
-  const personal = await templateApi.listCustomSections().catch(()=>{
+  const skipped = [...skippedSystemSections]
+  const personal = await templateApi.listCustomSections(names => skipped.push(...names)).catch(()=>{
     sectionError.value = '个人横断面加载失败，请刷新重试'
     return []
   })
   if (request !== assetRequest) return
+  if (skipped.length) {
+    sectionError.value += ' 以下横断面格式无效，未载入：' + skipped.join('、')
+  }
   const merged = new Map(defaults.map(p => [p.id, p]))
   for (const p of [...personal, ...profiles.value]) {
     if (!merged.has(p.id)) merged.set(p.id, p)
@@ -469,7 +474,7 @@ onMounted(async () => {
         const template = await templateApi.getTemplate(a.id)
         return [a.id,catalogPreview(template?.snapshotData as CatalogScene,defaults)] as const
       } catch {
-        sectionError.value = '部分样例预览不可用，请检查断面和模板数据'
+        sectionError.value ||= '部分样例预览不可用，请检查断面和模板数据'
         return null
       }
     }))

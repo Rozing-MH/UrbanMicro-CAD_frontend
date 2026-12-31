@@ -44,7 +44,7 @@ function reverseSymmetric(s:RoadSegment,base:RoadNetwork,rules:SegmentRules):Roa
     elevation:{...s.elevation,startZ:s.elevation.endZ,endZ:s.elevation.startZ}}
 }
 
-function mergeRestrictions(base:RoadNetwork,rules:SegmentRules,a:RoadSegment,b:RoadSegment,merged:RoadSegment) {
+function mergeRestrictions(base:RoadNetwork,rules:SegmentRules,a:RoadSegment,b:RoadSegment,merged:RoadSegment,speedLimit?:number) {
   const byId=new Map(rules.laneRestrictions.map(r=>[r.laneId,r]))
   const result=rules.laneRestrictions.filter(r=>![a.id,b.id].includes(base.lanes.get(r.laneId)?.segmentId ?? ''))
   const fraction=polylineLength(a.centerLine)/merged.length
@@ -53,8 +53,8 @@ function mergeRestrictions(base:RoadNetwork,rules:SegmentRules,a:RoadSegment,b:R
   for (let i=0;i<a.profile.lanes.length;i++) {
     const left=a.id+':lane:'+i, right=b.id+':lane:'+i
     if (!byId.has(left) && !byId.has(right)) continue
-    const x=byId.get(left) ?? defaultRestriction(base.lanes.get(left)!,a.profile)
-    const y=byId.get(right) ?? defaultRestriction(base.lanes.get(right)!,b.profile)
+    const x=byId.get(left) ?? defaultRestriction(base.lanes.get(left)!,a.profile,speedLimit)
+    const y=byId.get(right) ?? defaultRestriction(base.lanes.get(right)!,b.profile,speedLimit)
     if (signature(x)!==signature(y)) throw new Error('两段车道规则不同，请先统一限速、准入和标线')
     const rule={...x,laneId:merged.id+':lane:'+i}
     delete rule.markingRanges
@@ -69,7 +69,7 @@ function mergeRestrictions(base:RoadNetwork,rules:SegmentRules,a:RoadSegment,b:R
   return result
 }
 
-export function removeRoadNode(base:RoadNetwork,rules:SegmentRules,node:RoadNode,id:string) {
+export function removeRoadNode(base:RoadNetwork,rules:SegmentRules,node:RoadNode,id:string,speedLimit?:number) {
   checkNode(node,base,rules)
   let [a,b]=node.connectedSegmentIds.map(key=>base.segments.get(key)!)
   if (a.startNodeId===node.id) [a,b]=[b,a]
@@ -94,6 +94,6 @@ export function removeRoadNode(base:RoadNetwork,rules:SegmentRules,node:RoadNode
   finishTopology(base,network,new Set([a.startNodeId,b.endNodeId]),splitHosts,[])
   // 原两段的外端节点各自只对应新路的一端，复用切分时的引用迁移。
   const next=migrateSplitRules(base,{network,splitHosts},{...rules,laneRestrictions:[]})
-  next.laneRestrictions=mergeRestrictions(base,rules,a,b,merged)
+  next.laneRestrictions=mergeRestrictions(base,rules,a,b,merged,speedLimit)
   return {network,rules:next,preview:[merged],detail:'合并为 '+merged.length.toFixed(1)+' m · 两端高程线性过渡'}
 }

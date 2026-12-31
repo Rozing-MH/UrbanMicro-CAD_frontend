@@ -3,6 +3,7 @@ import type { RoadNetwork, RoadNode, RoadSegment } from '@/types/road-network'
 import { SLOPE_LIMITS } from '@/types/road-network'
 import type { SegmentRules } from '@/types/traffic-rule'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
+import { useSimulationStore } from '@/stores/simulationStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { laneAnchors } from '@/utils/roadProfiles'
 import { connectionPaths, outward, type ConnectionMode } from '@/services/roadConnections'
@@ -107,7 +108,7 @@ export class RoadToolCommand implements ICommand {
     }
     if (mode==='remove') {
       if (nodes.length!==1) throw new Error('请选择一个中间节点')
-      return updateAnchors(removeRoadNode(state.network,state.rules,nodes[0],this.genId()))
+      return updateAnchors(removeRoadNode(state.network,state.rules,nodes[0],this.genId(),useSimulationStore().runtime.speedLimit))
     }
     if (nodes.length<3) throw new Error('请按顺序选择至少三个节点')
     return updateAnchors({...arrangeRoadNodes(state.network,mode,nodes,size),rules:state.rules})

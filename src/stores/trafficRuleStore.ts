@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { crosswalkArms } from '@/services/crosswalks'
+import { useSimulationStore } from './simulationStore'
 import { defaultRestriction } from '@/services/laneRestrictions'
 import { buildLaneMovements, connectorNode } from '@/services/laneMovements'
 import { storeEventBus } from '@/stores/storeEventBus'
@@ -237,6 +238,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
     const nodeIds = collectNodeIds()
     if (includeDefaults) for (const id of movements.value.inferred.keys()) nodeIds.add(id)
     const byNode = new Map<string, LaneRestriction[]>()
+    const speedLimit = includeDefaults ? useSimulationStore().runtime.speedLimit : undefined
     const source = includeDefaults ? road.lanes.keys() : laneRestrictions.value.keys()
     for (const laneId of source) {
       const lane = road.lanes.get(laneId)
@@ -247,7 +249,7 @@ export const useTrafficRuleStore = defineStore('trafficRule', () => {
       const id = segment.startNodeId
       nodeIds.add(id)
       const list = byNode.get(id) ?? []
-      list.push(rule ?? defaultRestriction(lane, segment.profile))
+      list.push(rule ?? defaultRestriction(lane, segment.profile, speedLimit))
       byNode.set(id, list)
     }
 

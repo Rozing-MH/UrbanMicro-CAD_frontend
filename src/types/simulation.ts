@@ -91,7 +91,30 @@ export const DEFAULT_IDM = {} as IDMParams
 export let DEFAULT_FLOW_PER_HOUR: number
 export let DEFAULT_DURATION: number
 
+export interface SimulationRuntime {
+  speedLimit: number
+  specs: Record<VehicleType, VehicleSpec>
+}
+
+// 只复制影响运行但原先未写入工程的值，不能把当前目录重新绑定到已保存的场景。
+export function copyRuntime(source: SimulationRuntime = simulationDefaults()): SimulationRuntime {
+  const { speedLimit, specs } = source
+  return { speedLimit, specs: structuredClone(specs) }
+}
+
+export function checkRuntime(runtime: SimulationRuntime) {
+  const types: VehicleType[] = ['CAR', 'BUS', 'TRUCK', 'BIKE', 'TRAM']
+  const positive = (n: number) => Number.isFinite(n) && n > 0
+  if (!positive(runtime?.speedLimit) || !runtime.specs || Object.keys(runtime.specs).length !== types.length ||
+      !types.every(type => {
+        const spec = runtime.specs[type]
+        return spec?.type === type && [spec.maxSpeed, spec.length, spec.width, spec.acceleration,
+          spec.comfortableDeceleration].every(positive)
+      })) throw Error('仿真预设的默认限速或车型规格无效')
+}
+
 export interface SimulationOptions {
+  runtime?: SimulationRuntime
   idm:IDMParams
   mobil:MOBILParams
   flow:number
@@ -106,18 +129,17 @@ interface SignalTiming {
   allRedTime:number
 }
 
-export interface SimulationDefaults extends SimulationOptions {
+export interface SimulationDefaults extends SimulationOptions, SimulationRuntime {
   mix:VehicleMixConfig
-  speedLimit:number
   firstStep:SignalTiming
   nextStep:SignalTiming
-  specs:Record<VehicleType,VehicleSpec>
 }
 
 let installed:SimulationDefaults
 
 export function checkOptions(value:SimulationOptions) {
   const positive = (v:number)=>Number.isFinite(v) && v>0
+  if (value?.runtime !== undefined) checkRuntime(value.runtime)
   const idm = value?.idm, mobil = value?.mobil
   if (!idm || !mobil || ![idm.desiredSpeed,idm.safeTimeHeadway,idm.minGap,idm.maxAcceleration,
     idm.comfortableDeceleration,idm.delta,value.duration].every(positive) ||
@@ -127,6 +149,7 @@ export function checkOptions(value:SimulationOptions) {
 
 export function installSimulationDefaults(data:SimulationDefaults) {
   checkOptions(data)
+  checkRuntime(data)
   installed = data
   PLAYBACK_SEED = data.seed
   Object.assign(DEFAULT_IDM,data.idm)

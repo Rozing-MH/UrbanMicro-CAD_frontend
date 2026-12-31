@@ -18,7 +18,8 @@ import {
   emptyWindow,
   DEFAULT_DURATION,
   type SimulationOptions,
-  simulationDefaults,
+  type SimulationRuntime,
+  simulationDefaults, copyRuntime,
   DEFAULT_IDM,
   DEFAULT_FLOW_PER_HOUR,
   DEFAULT_MOBIL,
@@ -56,6 +57,9 @@ export const useSimulationStore = defineStore('simulation', () => {
   const currentTime = ref(0)
   const simulatedDuration = ref(DEFAULT_DURATION)
   const seed = ref(PLAYBACK_SEED)
+  // 路由守卫或测试观察器可在目录加载前创建 Store，首次使用时再取预设。
+  const projectRuntime = shallowRef<SimulationRuntime>()
+  const runtime = computed(() => projectRuntime.value ?? copyRuntime())
   const defaultFlow = ref(DEFAULT_FLOW_PER_HOUR)
   const timeScale = ref(1)
   const vehicleCount = ref(0)
@@ -133,10 +137,11 @@ export const useSimulationStore = defineStore('simulation', () => {
 
   function options(): SimulationOptions {
     return { idm:{...idmParams.value},mobil:{...mobilParams.value},duration:simulatedDuration.value,
-      flow:defaultFlow.value,seed:seed.value }
+      flow:defaultFlow.value,seed:seed.value,runtime:runtime.value }
   }
 
   function restoreOptions(data:SimulationOptions = simulationDefaults()) {
+    projectRuntime.value = copyRuntime(data.runtime)
     idmParams.value = {...data.idm}
     mobilParams.value = {...data.mobil}
     simulatedDuration.value = data.duration
@@ -178,7 +183,7 @@ export const useSimulationStore = defineStore('simulation', () => {
         clearPlayback()
         const data = JSON.parse(input)
         await withTimeout(
-          worker.init(data.topology, data.rules, data.od, data.idm, data.mobil, data.mix, sharedBuffer, data.seed, undefined, data.flow),
+          worker.init(data.topology, data.rules, data.od, data.idm, data.mobil, data.mix, sharedBuffer, data.seed, undefined, data.flow, data.runtime.specs),
           WORKER_RPC_TIMEOUT, 'init',
         )
         if (session !== generation) return
@@ -366,7 +371,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     odMatrix, idmParams, mobilParams, vehicleMix, stats, signals, laneMetrics, lastLaneMetrics,
     isRunning, progress,
     initSharedBuffer, getSharedBuffer, getVehicleView,
-    start, pause, tick, stop, matchesInput, trajectory, options, restoreOptions, defaultFlow,
+    start, pause, tick, stop, matchesInput, trajectory, options, restoreOptions, defaultFlow, runtime,
     /** @alias start — per design doc naming */
     startSimulation: start,
     /** @alias pause — per design doc naming */

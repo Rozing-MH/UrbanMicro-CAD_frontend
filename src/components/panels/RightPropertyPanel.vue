@@ -512,7 +512,7 @@ const selectedLaneRules = computed(() => {
   const segment = selectedSegment.value
   if (!segment) return []
   return road.getLanesBySegment(segment.id).map(lane => ({
-    lane, rule: rules.laneRestrictions.get(lane.id) ?? defaultRestriction(lane, segment.profile),
+    lane, rule: rules.laneRestrictions.get(lane.id) ?? defaultRestriction(lane, segment.profile, simStore.runtime.speedLimit),
   }))
 })
 

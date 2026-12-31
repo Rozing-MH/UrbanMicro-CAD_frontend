@@ -25,6 +25,7 @@ export interface VehicleLane {
 }
 
 export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
+  let specs = VEHICLE_SPECS
   const meshes: Map<string, THREE.InstancedMesh> = new Map()
   const wheels = new Map<string, THREE.InstancedMesh>()
   const wheelMaterial = new THREE.MeshStandardMaterial({ color: 0x252a30, roughness: 0.95 })
@@ -32,7 +33,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
 
   // 每种车型仅生成一套轮组，与车身共用实例变换，轮底在局部 y = -0.7 m。
   function createWheels(type: typeof VEHICLE_TYPES[number], body: THREE.InstancedMesh): THREE.InstancedMesh {
-    const { width, length } = VEHICLE_SPECS[type]
+    const { width, length } = specs[type]
     const tire = type === 'BIKE' ? new THREE.TorusGeometry(.271,.029,6,16).rotateY(Math.PI/2)
       : new THREE.CylinderGeometry(0.3, 0.3, 0.2, 12).rotateZ(Math.PI / 2)
     const parts = []
@@ -51,7 +52,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
   }
 
   function createVehicleMesh(type: typeof VEHICLE_TYPES[number], maxCount: number): THREE.InstancedMesh {
-    const geo = vehicleGeometry(type,VEHICLE_COLORS[type])
+    const geo = vehicleGeometry(type,VEHICLE_COLORS[type],specs[type])
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.4,
@@ -77,8 +78,13 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
     return mesh
   }
 
-  function init(): void {
+  function init(next = VEHICLE_SPECS): void {
     if (!scene.value) return
+    if (meshes.size) {
+      if (JSON.stringify(specs) === JSON.stringify(next)) return
+      clearMeshes()
+    }
+    specs = next
     for (const type of VEHICLE_TYPES) {
       const mesh = createVehicleMesh(type, MAX_VEHICLES)
       const tires = createWheels(type, mesh)
@@ -130,7 +136,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       const idx = counts.get(veh.type) ?? 0
       if (idx >= MAX_VEHICLES) continue
 
-      positionVehicle(positions, veh.progress, veh.lateralOffset, VEHICLE_SPECS[veh.type].length)
+      positionVehicle(positions, veh.progress, veh.lateralOffset, specs[veh.type].length)
       if (veh.type==='CAR') mesh.setColorAt(idx,carPaints[carPaintIndex(veh.id)])
       mesh.setMatrixAt(idx, dummy.matrix)
       counts.set(veh.type, idx + 1)
@@ -173,7 +179,7 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       const positions = lanePositions.get(laneId)
       if (!positions || positions.sections.length < 2) continue
 
-      const length = VEHICLE_SPECS[vehicleType].length
+      const length = specs[vehicleType].length
       const slot = VEHICLE_BUFFER_OFFSETS
       if (vehicleBuffer[base + slot.guided]) {
         const angle = vehicleBuffer[base + slot.heading], pitch = vehicleBuffer[base + slot.pitch]
@@ -193,14 +199,13 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
     publish(renderedCounts)
   }
 
-  function dispose(): void {
+  function clearMeshes(): void {
     for (const mesh of wheels.values()) {
       scene.value?.remove(mesh)
       mesh.geometry.dispose()
       mesh.dispose()
     }
     wheels.clear()
-    wheelMaterial.dispose()
     for (const mesh of meshes.values()) {
       scene.value?.remove(mesh)
       mesh.dispose()
@@ -208,6 +213,11 @@ export function useVehicleRenderer(scene: Ref<THREE.Scene | null>) {
       ;(mesh.material as THREE.Material).dispose()
     }
     meshes.clear()
+  }
+
+  function dispose(): void {
+    clearMeshes()
+    wheelMaterial.dispose()
   }
 
   function clear(): void {

@@ -95,6 +95,7 @@ export const useProjectStore = defineStore('project', () => {
   const isLoadingList = ref(false)
 
   // ---- 快照列表状态 ----
+  const usesLegacyDefaults = ref(false)
   const snapshots = ref<SnapshotInfo[]>([])
   const snapshotsTotal = ref(0)
   const isLoadingSnapshots = ref(false)
@@ -167,6 +168,7 @@ export const useProjectStore = defineStore('project', () => {
     const simStore = useSimulationStore()
     simStore.reset()
     simStore.restoreOptions(result.simulation)
+    usesLegacyDefaults.value = !result.simulation?.runtime && result.network.segments.size > 0
     simStore.setODMatrix(result.odMatrix)
     simStore.setVehicleMix(result.vehicleMix)
 
@@ -196,6 +198,9 @@ export const useProjectStore = defineStore('project', () => {
     setCurrentProject(snapshot.meta)
     applySceneResult(result)
     resetHistoryAfterRestore()
+    if (usesLegacyDefaults.value) useEditorStateStore().showNotification({
+      type: 'warning', message: '旧工程未记录默认限速和车型规格，暂用当前系统预设，保存后固定', durationMs: 6000,
+    })
   }
 
   function serializeCurrentScene(): ProjectPayload {
@@ -241,11 +246,10 @@ export const useProjectStore = defineStore('project', () => {
         return copy
       }
       const version = await projectApi.save(snapshot.meta.id, snapshot)
-      if (session === projectSession && currentProject.value && typeof version === 'number') {
-        currentProject.value.version = version
-      }
+      if (session !== projectSession) return
+      currentProject.value.version = version
       // 旧请求只确认提交时的版本，不能清除随后编辑或重新打开工程的未保存状态。
-      if (session === projectSession && revision === editRevision.value) markSaved()
+      if (revision === editRevision.value) markSaved()
     } finally {
       if (session === projectSession) isSaving.value = false
     }
@@ -367,7 +371,7 @@ export const useProjectStore = defineStore('project', () => {
   return {
     currentProject, isDirty, isSaving, editRevision, lastSavedAt, projectList, isLoadingList,
     environment, setEnvironment,
-    snapshots, snapshotsTotal, isLoadingSnapshots,
+    usesLegacyDefaults, snapshots, snapshotsTotal, isLoadingSnapshots,
     setCurrentProject, markDirty, markSaved, setProjectList, setLoadingList, updateProjectMeta,
     loadProject, saveProject, saveAs,
     fetchSnapshots, loadSnapshot, clearSnapshots,

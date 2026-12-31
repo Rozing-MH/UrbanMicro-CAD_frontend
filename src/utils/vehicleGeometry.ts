@@ -3,8 +3,8 @@ import { VEHICLE_SPECS, type VehicleType } from '@/types/simulation'
 import { coloredParts } from './modelGeometry'
 
 // +Z 为车头，路面在 -0.7 m。车身、玻璃、车灯和轮毂共用一次实例绘制。
-export function vehicleGeometry(type: VehicleType, paint: number) {
-  const {width:w,length:l} = VEHICLE_SPECS[type]
+export function vehicleGeometry(type: VehicleType, paint: number, spec = VEHICLE_SPECS[type]) {
+  const {width:w,length:l} = spec
   const {add,build} = coloredParts()
   const painted:{start:number,count:number}[]=[]
   const glass = 0x203a51, trim = 0x283642, silver = 0xb6c4ce

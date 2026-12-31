@@ -18,7 +18,7 @@ import type { ODMatrix } from '@/types/simulation'
 import {
   DEFAULT_VEHICLE_MIX,
   DEFAULT_FLOW_PER_HOUR,
-  installSimulationDefaults,
+  installSimulationDefaults, simulationDefaults, VEHICLE_SPECS,
   VEHICLE_BUFFER_OFFSETS,
   VEHICLE_BUFFER_STRIDE,
   MAX_VEHICLES,
@@ -354,7 +354,9 @@ const simApi = {
     seed?: number,
     initial?: InitialVehicle[],
     flow=DEFAULT_FLOW_PER_HOUR,
+    specs=simulationDefaults().specs,
   ): void {
+    Object.assign(VEHICLE_SPECS, specs)
     defaultFlow = flow
     ctx.seed = seed
     ctx.initial = undefined

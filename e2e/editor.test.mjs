@@ -94,7 +94,7 @@ async function openEditor(t, isolated = true, empty = false, templates = []) {
   page.on('pageerror', error => errors.push(error.message))
   const saves = []
   let project = {
-    id: 'sample', name: 'sample',
+    id: 'sample', name: 'sample', version: 1,
     topologyData: { version: 1, nodes: [], lanes: [], segments: [], halfEdges: [], laneArrows: [] },
     ruleData: { ruleSets: [], odConfig: { pairs: [], vehicleMix: { ratios: [{ type: 'CAR', ratio: 1 }] } } },
   }
@@ -120,7 +120,8 @@ async function openEditor(t, isolated = true, empty = false, templates = []) {
     }
     if (req.method() === 'PUT') {
       assert.equal(new URL(req.url()).pathname, '/api/projects/sample/snapshot')
-      project = { ...project, ...req.postDataJSON() }
+      assert.equal(req.postDataJSON().baseVersion, project.version)
+      project = { ...project, ...req.postDataJSON(), version: project.version + 1 }
       saves.push(project)
     }
     return route.fulfill({ json: { code: 200, data: req.url().includes('/projects/') ? project : [] } })

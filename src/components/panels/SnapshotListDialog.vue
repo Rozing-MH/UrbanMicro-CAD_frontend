@@ -109,7 +109,8 @@ async function onLoad(version: number): Promise<void> {
     if (!await project.loadSnapshot(project.currentProject.id, version)) return
     editor.showNotification({
       type: 'success',
-      message: `已加载 v${version} 到本地，尚未保存到服务器`,
+      message: `已加载 v${version} 到本地，尚未保存到服务器` +
+        (project.usesLegacyDefaults ? '。旧版未记录默认限速和车型规格，暂用当前系统预设' : ''),
       durationMs: 3000,
     })
     project.clearSnapshots()

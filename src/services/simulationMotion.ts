@@ -6,7 +6,6 @@ type Routes = ReturnType<typeof buildRoutes>
 type Leader = { gap: number; speed: number }
 
 const CHANGE_SECONDS = 2
-const MAX_LENGTH = Math.max(...Object.values(VEHICLE_SPECS).map(v => v.length))
 const TURN_BONUS = 1 // m/s²，只有恢复计划出口时才加，不能绕过安全条件
 
 function lowerBound(list: SimVehicle[], progress: number) {
@@ -40,6 +39,7 @@ export function idm(speed: number, limit: number, type: VehicleType, p: IDMParam
 
 // 所有车辆从同一帧读取速度和位置。决策只追加占道，所有纵向结果算完后才替换车辆。
 export class TrafficStep {
+  private readonly maxLength = Math.max(...Object.values(VEHICLE_SPECS).map(v => v.length))
   private occupancy = new Map<string, SimVehicle[]>()
   private incoming = new Map<string, { car: SimVehicle; distance: number }>()
 
@@ -128,7 +128,7 @@ export class TrafficStep {
         break
       }
       distance += metric.total
-      if (distance >= MAX_LENGTH + this.params.minGap) break
+      if (distance >= this.maxLength + this.params.minGap) break
     }
     // 中途发车的车尾也不能覆盖即将驶入的上游车辆。
     const approach = this.incoming.get(id)

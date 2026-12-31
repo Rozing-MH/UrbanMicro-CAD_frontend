@@ -141,14 +141,14 @@ async function exercise(page, base, sql) {
   assert.deepEqual(await current(),scene(v2))
 
   const other = '/' + (await api('','POST',{name:'P01 独立恢复'})).id
-  const before = await api(other+'/snapshot','PUT',scene(v1))
-  const after = await api(other+'/snapshot','PUT',scene(v2))
+  const before = await api(other+'/snapshot','PUT',{...scene(v1),baseVersion:1})
+  const after = await api(other+'/snapshot','PUT',{...scene(v2),baseVersion:before.version})
   assert.ok(after.version > before.version)
   assert.deepEqual(scene(before),scene(v1))
   assert.deepEqual(scene(after),scene(v2))
   const [,first] = await history(other,before,after)
   assert.notEqual(first.id,records[1].id)
-  const restored = await api(other+'/snapshots/'+first.id+'/restore','POST')
+  const restored = await api(other+'/snapshots/'+first.id+'/restore?baseVersion='+after.version,'POST')
   assert.equal(restored.version,after.version+1)
   assert.deepEqual(scene(restored),scene(v1))
   await history(other,before,after)
@@ -172,7 +172,7 @@ async function exercise(page, base, sql) {
   // Fail the insert after the project UPDATE. A validation failure before UPDATE cannot prove rollback.
   // The sequence survives rollback and proves the write reached the forced fault.
   sql("CREATE SEQUENCE p01_fault; ALTER TABLE prj_snapshot ADD CONSTRAINT p01_failure CHECK (CASE WHEN description='p01-fail' THEN nextval('p01_fault') < 0 ELSE true END)")
-  await api(id+'/snapshot','PUT',{...scene(v1),description:'p01-fail'},500)
+  await api(id+'/snapshot','PUT',{...scene(v1),baseVersion:v2.version,description:'p01-fail'},500)
   assert.equal(sql('SELECT is_called FROM p01_fault'),'t')
   assert.deepEqual(await api(id),v2)
   assert.deepEqual(await history(id,v1,v2),records)

@@ -26,6 +26,7 @@ import { computed, shallowRef } from 'vue'
 import { Matrix4, Vector3, type PerspectiveCamera } from 'three'
 import { Bike, Bus, Car, TramFront, Truck } from '@lucide/vue'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
+import { useSimulationStore } from '@/stores/simulationStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { defaultRestriction, vehicleLabels, vehicleTypes } from '@/services/laneRestrictions'
 import { cutAt, type RoadSection } from '@/services/roadElevation'
@@ -34,6 +35,7 @@ import type { RoadSegment } from '@/types/road-network'
 import type { VehicleType } from '@/types/simulation'
 
 const props = defineProps<{ segment: RoadSegment; sections: RoadSection[] }>()
+const sim = useSimulationStore()
 const road = useRoadNetworkStore(), rules = useTrafficRuleStore()
 const icons = { BIKE: Bike, BUS: Bus, CAR: Car, TRAM: TramFront, TRUCK: Truck }
 const overlay = shallowRef<SVGSVGElement>()
@@ -41,7 +43,7 @@ const signs = computed(() => {
   const { segment } = props
   const { centers } = laneLayout(segment.profile)
   return road.getLanesBySegment(segment.id).map(lane => {
-    const rule = rules.laneRestrictions.get(lane.id) ?? defaultRestriction(lane, segment.profile)
+    const rule = rules.laneRestrictions.get(lane.id) ?? defaultRestriction(lane, segment.profile, sim.runtime.speedLimit)
     const allowed: VehicleType[] = rule.isBusOnly ? ['BUS'] :
       vehicleTypes.filter(type => !rule.allowedVehicleTypes.length || rule.allowedVehicleTypes.includes(type))
     const only = allowed.length === 1 ? allowed[0] : undefined

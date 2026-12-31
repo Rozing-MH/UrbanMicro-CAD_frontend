@@ -33,19 +33,34 @@ function validSection(p:CrossSectionProfile): boolean {
     !!p.median && ['NONE','PAINTED','CONCRETE','GRASS','BARRIER'].includes(p.median.type) &&
     !!p.sidewalk && [p.median.width,p.sidewalk.leftWidth,p.sidewalk.rightWidth].every(w=>Number.isFinite(w) && w>=0) &&
     Number.isFinite(p.totalWidth) && Math.abs(sectionWidth(p)-p.totalWidth)<1e-5 &&
-    (!p.approach || (typeof p.approach.atStart==='boolean' && Array.isArray(p.approach.turns) &&
+    (!p.approach || (typeof p.approach.atStart==='boolean' && Array.isArray(p.approach.turns) && p.approach.turns.length > 0 &&
       p.approach.turns.every(row=>Array.isArray(row) && row.length>0 && row.every(t=>['LEFT','RIGHT','STRAIGHT','U_TURN'].includes(t)))))
 }
 
-async function fetchSections(category: 'ROAD_SECTION' | 'CUSTOM'): Promise<CrossSectionProfile[]> {
+type ReportSkipped = (names: string[]) => void
+
+async function fetchSections(category: 'ROAD_SECTION' | 'CUSTOM', report?: ReportSkipped): Promise<CrossSectionProfile[]> {
   const res = await apiClient.get<ApiResponse<TemplateDTO[]>>('/templates?category=' + category)
   if (!isApiSuccess(res.data) || !Array.isArray(res.data.data)) throw new Error('横断面加载失败')
-  return res.data.data.flatMap(template => {
-    let profile
-    try { profile = extractCrossSection(template) } catch { return [] }
-    if (!profile || !validSection(profile)) return []
-    return [{ ...profile, name: template.name || profile.name }]
-  })
+  const skipped: string[] = []
+  const sections: CrossSectionProfile[] = []
+  for (const template of res.data.data) {
+    try {
+      const profile = extractCrossSection(template)
+      // CUSTOM 也包含旧版个人场景，不能把合法场景当作缺失的断面。
+      const data = template.snapshotData as { variants?: unknown; topologyData?: unknown; topology?: unknown } | undefined
+      if (!profile && category === 'CUSTOM' && (data?.variants || data?.topologyData || data?.topology)) continue
+      if (profile && validSection(profile)) {
+        sections.push({ ...profile, name: template.name || profile.name })
+        continue
+      }
+    } catch {
+      // 单个旧模板不能阻塞其余有效断面。
+    }
+    skipped.push(template?.name || template?.id || '未命名')
+  }
+  report?.(skipped)
+  return sections
 }
 
 export interface AssetSummary {
@@ -67,16 +82,16 @@ export const templateApi = {
     return res.data.data[0].snapshotData as import('@/services/systemCatalog').SystemSettings
   },
 
-  async listSystemSections(): Promise<CrossSectionProfile[]> {
-    const sections = await fetchSections('ROAD_SECTION').catch(() => {
+  async listSystemSections(report?: ReportSkipped): Promise<CrossSectionProfile[]> {
+    const sections = await fetchSections('ROAD_SECTION', report).catch(() => {
       throw new Error('系统横断面加载失败，请检查连接并刷新')
     })
     if (!sections.length) throw new Error('系统横断面为空，请检查数据库迁移并刷新')
     return sections
   },
 
-  async listCustomSections(): Promise<CrossSectionProfile[]> {
-    return fetchSections('CUSTOM')
+  async listCustomSections(report?: ReportSkipped): Promise<CrossSectionProfile[]> {
+    return fetchSections('CUSTOM', report)
   },
 
   async getCrossSection(id: string): Promise<CrossSectionProfile | null> {

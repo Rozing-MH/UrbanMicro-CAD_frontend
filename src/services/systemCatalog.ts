@@ -23,8 +23,12 @@ export function installSystemCatalog(profiles:CrossSectionProfile[], settings:Sy
   riverSections.splice(0,riverSections.length,...settings.riverSections)
 }
 
+export let skippedSystemSections: string[] = []
+
 export async function loadSystemCatalog() {
+  let skipped: string[] = []
   const { templateApi } = await import('@/api/templateApi')
-  const [profiles, settings] = await Promise.all([templateApi.listSystemSections(),templateApi.settings()])
+  const [profiles, settings] = await Promise.all([templateApi.listSystemSections(names => { skipped = names }),templateApi.settings()])
   installSystemCatalog(profiles,settings)
+  skippedSystemSections = skipped
 }

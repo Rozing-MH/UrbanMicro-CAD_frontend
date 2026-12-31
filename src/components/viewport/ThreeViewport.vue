@@ -400,6 +400,7 @@ watch(markingOverrides, (current, previous) => {
 })
 const decalRenderer = useDecalRenderer(sceneRef, roadRenderer.segmentMeshes, roadRenderer.getSections)
 const vehicleRenderer = useVehicleRenderer(sceneRef)
+watch(() => simStore.runtime.specs, specs => vehicleRenderer.init(specs))
 // 仅在路网改变时重建断面和车道索引，仿真帧复用。
 const vehiclePaths = computed(() => {
   const paths = new Map<string, VehicleLane>()
@@ -2562,7 +2563,7 @@ async function paintDivider(event:MouseEvent,session:HistorySessionId) {
   const lane = roadStore.getLanesBySegment(seg.id).find(l=>l.index===laneIndex)
   if (!lane) return
   const previous = trafficRuleStore.laneRestrictions.get(lane.id)
-  const defaults = defaultRestriction(lane,seg.profile)
+  const defaults = defaultRestriction(lane,seg.profile,simStore.runtime.speedLimit)
   const base = previous ?? defaults
   const brush = markingBrush.value
   let next:LaneRestriction
@@ -3808,7 +3809,7 @@ watch(
 
 onMounted(() => {
   // renderer.state.value is already set by the composable's own onMounted
-  vehicleRenderer.init()
+  vehicleRenderer.init(simStore.runtime.specs)
   groundGrid.init()
   groundGrid.setMask('terrain',terrain.value)
   scheduleNeighborhood()

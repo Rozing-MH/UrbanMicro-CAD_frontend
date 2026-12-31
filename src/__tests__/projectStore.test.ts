@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import client from '@/api/client'
+import { simulationDefaults } from '@/types/simulation'
 import { projectApi } from '@/api/projectApi'
 import { templateApi } from '@/api/templateApi'
 import { useProjectStore, type ProjectExportData } from '@/stores/projectStore'
@@ -35,6 +37,73 @@ beforeEach(() => {
 function exported(): ProjectExportData {
   return JSON.parse(useProjectStore().exportToJson())
 }
+
+describe('U77-B 工程写入', () => {
+  it.each([undefined, { id: 'other', version: 4 }, { id: 'p1', version: 3 }, { id: 'p1', version: 5 }])(
+    '拒绝没有明确确认本次版本的保存响应 %j', async data => {
+      const project = useProjectStore()
+      project.setCurrentProject({ ...meta, version: 3 })
+      project.markDirty()
+      const before = exported()
+      vi.spyOn(client, 'request').mockResolvedValue({ data: { code: 200, data } })
+      await expect(project.saveProject()).rejects.toThrow('保存确认')
+      expect(project.currentProject?.version).toBe(3)
+      expect(project.isDirty).toBe(true)
+      expect(project.isSaving).toBe(false)
+      expect(exported().ruleData).toEqual(before.ruleData)
+    })
+
+  it('未收到响应和重复点击不丢草稿，重试仍使用同一基准版本', async () => {
+    const project = useProjectStore()
+    project.setCurrentProject({ ...meta, version: 3 })
+    project.markDirty()
+    const request = vi.spyOn(client, 'request').mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ data: { code: 200, data: { id: meta.id, version: 4 } } })
+    const first = project.saveProject()
+    await project.saveProject()
+    await expect(first).rejects.toThrow('timeout')
+    expect(project.isDirty).toBe(true)
+    await project.saveProject()
+    expect(request.mock.calls.map(([config]) => JSON.parse(String(config.data)).baseVersion)).toEqual([3, 3])
+    expect(project.isDirty).toBe(false)
+    expect(project.currentProject?.version).toBe(4)
+  })
+
+  it('跳过无效个人断面时报告名称并保留其余模板', async () => {
+    const report = vi.fn()
+    vi.spyOn(client, 'get').mockResolvedValue({ data: { code: 200, data: [
+      { name: '缺车道', profile: { lanes: [] } },
+      { name: '个人十字', snapshotData: { variants: {} } },
+      { name: '可用', profile: DEFAULT_PROFILE },
+    ] } })
+    expect(await templateApi.listCustomSections(report)).toEqual([{ ...DEFAULT_PROFILE, name: '可用' }])
+    expect(report).toHaveBeenCalledWith(['缺车道'])
+  })
+
+  it('读取内嵌限速和车型，旧工程回退到库预设且不会继承上一工程', () => {
+    const file = exported()
+    const simulation = file.ruleData.simulation!
+    const runtime = simulation.runtime!
+    runtime.speedLimit = 37
+    runtime.specs.CAR.maxSpeed = 41
+    const project = useProjectStore()
+    const sim = useSimulationStore()
+    project.importFromJson(JSON.stringify(file))
+    const input = useTrafficRuleStore().simulationInput(sim.odMatrix, sim.vehicleMix)
+    const limits = input.rules.ruleSets.flatMap(s => s.laneRestrictions)
+    expect(limits.length).toBeGreaterThan(0)
+    expect(limits.every(r => r.restriction.speedLimit === 37)).toBe(true)
+    expect(exported().ruleData.simulation?.runtime).toEqual(runtime)
+    runtime.specs.CAR.length = 0
+    expect(() => project.importFromJson(JSON.stringify(file))).toThrow()
+    expect(sim.runtime.specs.CAR.length).toBeGreaterThan(0)
+    delete simulation.runtime
+    project.importFromJson(JSON.stringify(file))
+    expect(project.usesLegacyDefaults).toBe(true)
+    expect(sim.runtime.speedLimit).toBe(simulationDefaults().speedLimit)
+    expect(sim.runtime.specs).toEqual(simulationDefaults().specs)
+  })
+})
 
 describe('P03 样例加载', () => {
   it('P04-A 系统断面请求失败或缺少引用时保留正在编辑的工程', async () => {

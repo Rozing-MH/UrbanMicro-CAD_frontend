@@ -187,8 +187,8 @@ await runProjectTest(async (page, base, sql) => {
 
   const legacy = await api('', 'POST', {name:'旧版'})
   const old = '/' + legacy.id
-  const first = await api(old + '/snapshot', 'PUT', {...scene(original), description:'测'.repeat(200)})
-  await api(old + '/snapshot', 'PUT', edited)
+  const first = await api(old + '/snapshot', 'PUT', {...scene(original), baseVersion:1, description:'测'.repeat(200)})
+  await api(old + '/snapshot', 'PUT', {...edited, baseVersion:first.version})
   const [latest, earlier] = (await api(old + '/snapshots')).records
   sql(`UPDATE prj_snapshot SET snapshot_data=jsonb_build_object(
        'topology', ((snapshot_data->'topologyData') - 'lanes' - 'halfEdges') #- '{segments,0,centerLine}',
@@ -197,11 +197,11 @@ await runProjectTest(async (page, base, sql) => {
   sql(`UPDATE prj_snapshot SET snapshot_data=jsonb_set(snapshot_data, '{ruleData,odConfig,pairs,0,toNodeId}', '"gone"') WHERE id='${latest.id}'`)
   const previous = await api(old)
   await api(old + '/snapshots/' + latest.version, 'GET', undefined, 400, /OD/)
-  await api(old + '/snapshots/' + latest.id + '/restore', 'POST', undefined, 400, /OD/)
+  await api(old + '/snapshots/' + latest.id + '/restore?baseVersion=' + previous.version, 'POST', undefined, 400, /OD/)
   assert.deepEqual(await api(old), previous)
   const historical = await api(old + '/snapshots/' + first.version)
   assert.deepEqual(historical.ruleData.trafficLights, [])
-  await api(old + '/snapshots/' + earlier.id + '/restore', 'POST')
+  await api(old + '/snapshots/' + earlier.id + '/restore?baseVersion=' + previous.version, 'POST')
   await page.goto(base + 'editor' + old)
   await ready(1)
   assert.deepEqual(await current(), scene(original))
@@ -241,7 +241,7 @@ await runProjectTest(async (page, base, sql) => {
   const ruleData = {ruleSets:[]}
   const size = 2000000 - JSON.stringify(topologyData).length - JSON.stringify(ruleData).length
   topologyData.padding = 'x'.repeat(size)
-  const full = await api(limit + '/snapshot', 'PUT', {topologyData, ruleData})
+  const full = await api(limit + '/snapshot', 'PUT', {topologyData, ruleData, baseVersion:1})
   assert.equal(full.topologyData.padding.length, size)
   topologyData.padding += 'x'
   await api(limit + '/snapshot', 'PUT', {topologyData, ruleData}, 400, /过大/)

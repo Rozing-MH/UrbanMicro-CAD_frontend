@@ -42,6 +42,8 @@ function unpack<T>(data: T[] | PageResponse<T>) {
 
 function snapshotBody(snapshot: ProjectSnapshot) {
   const description = snapshot.meta.description ?? ''
+  const chars = JSON.stringify(snapshot.topology).length + JSON.stringify(snapshot.rules).length
+  if (chars > 2_000_000) throw new Error('工程快照数据过大，拓扑与规则合计不能超过 2000000 字符')
   return {
     topologyData: snapshot.topology,
     ruleData: snapshot.rules,
@@ -109,17 +111,26 @@ export const projectApi = {
     return dtoToProjectMeta(dto)
   },
 
-  async save(id: string, snapshot: ProjectSnapshot): Promise<number | undefined> {
-    const saved = await request<ProjectDTO>({ method: 'PUT', url: `/projects/${id}/snapshot`, data: encodeScene(snapshotBody(snapshot)) },
-      '未收到有效的保存确认，请重试', false)
-    return saved?.version
+  async save(id: string, snapshot: ProjectSnapshot): Promise<number> {
+    const baseVersion = snapshot.meta.version
+    if (baseVersion == null || !Number.isSafeInteger(baseVersion) || baseVersion < 1) {
+      throw new Error('缺少工程版本，请先另存或导出草稿，再重新打开工程')
+    }
+    const unconfirmed = '未收到有效的保存确认，请保留草稿并核对服务器版本'
+    const saved = await request<ProjectDTO>({
+      method: 'PUT', url: `/projects/${id}/snapshot`, data: encodeScene({ ...snapshotBody(snapshot), baseVersion }),
+    }, unconfirmed)
+    if (saved.id !== id || saved.version !== baseVersion + 1) throw new Error(unconfirmed)
+    return saved.version
   },
 
   async saveAs(id: string, name: string, snapshot: ProjectSnapshot): Promise<ProjectMeta> {
     const dto = await request<ProjectDTO>({
       method: 'POST', url: `/projects/${id}/save-as`, data: encodeScene({ name, snapshot: snapshotBody(snapshot) }),
     }, '另存失败')
-    if (!dto.id || dto.id === id) throw new Error('未收到独立的工程编号')
+    if (typeof dto.id !== 'string' || !dto.id.trim() || dto.id === id || !Number.isSafeInteger(dto.version) || dto.version < 2) {
+      throw new Error('未收到独立的工程编号和版本，请保留草稿并核对工程列表')
+    }
     return dtoToProjectMeta(dto)
   },
 

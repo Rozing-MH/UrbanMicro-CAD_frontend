@@ -276,13 +276,13 @@ async function exercise(page,base,sql) {
   await reopen()
 
   const other = '/'+(await api('','POST',{name:'M1-A 独立恢复'})).id
-  const first = await api(other+'/snapshot','PUT',scene(v1))
-  const second = await api(other+'/snapshot','PUT',deleted)
+  const first = await api(other+'/snapshot','PUT',{...scene(v1),baseVersion:1})
+  const second = await api(other+'/snapshot','PUT',{...deleted,baseVersion:first.version})
   assert.deepEqual(scene(first),scene(v1))
   assert.deepEqual(scene(second),deleted)
   const copies = await history(other,first,second)
   assert.notEqual(copies[1].id,records[1].id)
-  const restored = await api(other+'/snapshots/'+copies[1].id+'/restore','POST')
+  const restored = await api(other+'/snapshots/'+copies[1].id+'/restore?baseVersion='+second.version,'POST')
   assert.equal(restored.version,second.version+1)
   assert.deepEqual(scene(restored),scene(v1))
   assert.deepEqual(await api(other),restored)

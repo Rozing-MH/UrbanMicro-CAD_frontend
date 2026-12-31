@@ -1,5 +1,13 @@
 # 路网编辑器浏览器回归
 
+## U77-B · 工程写入保护
+
+按 P01 设置 PG_BIN 和本次源码构建的 P01_JAR，从工作区根依次执行 `node Frontend/e2e/u77b.mjs`、`node Frontend/e2e/p01.mjs`、`node Frontend/e2e/p02.mjs`、`node Frontend/e2e/p03.mjs`、U75 和 U76。脚本只在各自临时库中改历史和预设。不要连接手测库。
+
+- 六车道十字保存 v2，另一窗口打开，第一窗口写 v3。第二窗口收到 409，草稿可另存，原工程仍两条历史。在副本同时提交同一版本，预期一次 200、一次 409。
+- 直接提交非法配时、方向、检测、限速、车型、断面及仿真参数，核对当前内容与两表计数。把旧历史的最小绿灯设为 121 秒，确认可读、恢复失败、编辑器指出字段。改回合法值并清空绿灯、留空 OD 端点后保存 v4，原旧档仍为 121 秒。
+- 临时库修改默认限速和小客车最高速度，重开后核对库值、工程内嵌值、有效车道输入和真实 Worker 推进。另在 Frontend 执行 `npm.cmd test -- --no-cache` 与 `node --test --test-name-pattern "R08:|U76:|S03:" e2e/editor.test.mjs`。
+
 ## U76 · 单独删除路口信号灯
 
 在 Frontend 执行 `node --test --test-name-pattern "U76|U75:|T03:|T02 D44|S03|T01:" e2e/editor.test.mjs`。在相邻路口加灯，首个设置感应和绑定，按 T 选中后按 Delete。检查只删此灯，继续退格不会弹道路删除框。撤销重做并分别从[图上](../docs/第二轮开发/U76/remove.png)和右侧删除，再加灯和两次撤销，比对原控制器及顺序。
