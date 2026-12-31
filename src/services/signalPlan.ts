@@ -31,18 +31,32 @@ export function timingError(step: SignalStep, editing?: typeof timings[number]['
   return validGreens && step.minGreenTime > step.maxGreenTime ? '最小绿灯不能超过最大绿灯' : ''
 }
 
-// 同时支持单臂端点和多臂路口。路臂编号区分同方位的多条路段。
+// 使用路口端切向。仅在同一方位有多个分支时追加编号，进口和出口共用同一套名称。
+export function signalSides(node: RoadNode, segments: Map<string, RoadSegment>) {
+  const compass = ['东', '东南', '南', '西南', '西', '西北', '北', '东北']
+  const groups = new Map<string,string[]>()
+  for (const id of node.connectedSegmentIds) {
+    const segment = segments.get(id)
+    if (!segment) continue
+    const angle = outward(segment,node.id)
+    const side = compass[(Math.round(angle * 4 / Math.PI) + 8) % 8]+'侧'
+    groups.set(side,[...(groups.get(side) ?? []),id])
+  }
+  const names = new Map<string,string>()
+  for (const [side,ids] of groups) {
+    ids.forEach((id,i)=>names.set(id,ids.length===1 ? side : side+(i+1)))
+  }
+  return names
+}
+
 export function signalLanes(node: RoadNode, segments: Map<string, RoadSegment>, lanes: Iterable<Lane>) {
   const result = new Map<string, string>()
-  const compass = ['东', '东南', '南', '西南', '西', '西北', '北', '东北']
+  const sides = signalSides(node,segments)
   for (const lane of lanes) {
     const segment = segments.get(lane.segmentId)
     if (!segment || !laneEnds(lane, segment, true).includes(node.id)) continue
-    const arm = node.connectedSegmentIds.indexOf(segment.id)
-    if (arm < 0) continue
-    const angle = outward(segment, node.id)
-    const direction = compass[(Math.round(angle * 4 / Math.PI) + 8) % 8]
-    result.set(lane.id, `${direction}·臂${arm + 1} #${lane.index + 1}`)
+    const side = sides.get(segment.id)
+    if (side) result.set(lane.id, `${side}进 · ${lane.index+1} 道`)
   }
   return result
 }

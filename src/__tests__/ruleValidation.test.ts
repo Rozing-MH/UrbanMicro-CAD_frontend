@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { validateRules } from '@/services/ruleValidation'
+import { buildLaneMovements } from '@/services/laneMovements'
+import { signalApproaches } from '@/services/signalMap'
 import type { ValidationContext } from '@/services/ruleValidation'
 import type { RoadNode, RoadSegment, Lane, LaneArrow } from '@/types/road-network'
 import type {
@@ -264,6 +266,37 @@ describe('checkSignalPhaseConflicts', () => {
     const conflicts = () => validateRules(ctx).issues.filter(i => i.checkId === 'SIGNAL_MOVEMENT_CONFLICT')
     return { ctx, light, conflicts }
   }
+
+  it('U75 maps the actual exits, turn bans and steps of a shared approach',()=>{
+    const {ctx,light} = cross()
+    const step = light.steps[0]
+    ctx.laneConnectors.set('wn',makeLaneConnector('wn','w-in','n-out'))
+    const map = ()=>signalApproaches(ctx.nodes.get('hub')!,ctx.segments,
+      id=>[...ctx.lanes.values()].filter(l=>l.segmentId===id),
+      buildLaneMovements(ctx,ctx.laneConnectors,ctx.turnRestrictions).junctions.get('hub'),step)
+    expect(map().warning).toContain('冲突')
+    const west = ()=>map().arms.find(a=>a.side==='西侧')!.lanes[0]
+    expect(west().exits.map(e=>e.label)).toEqual(['直行至东侧 1 道','左转至北侧 1 道'])
+    step.movement='LEFT'
+    expect(west().exits.map(e=>e.matches)).toEqual([false,true])
+    expect(map().warning).toBe('')
+    ctx.turnRestrictions.set('ban',makeTurnRestriction('hub','w','n'))
+    expect(west().enabled).toBe(false)
+    expect(west().exits).toHaveLength(1)
+    ctx.laneArrows.set('hub:w-in',{laneId:'w-in',nodeId:'hub',allowedDirections:['RIGHT'],isManualOverride:true})
+    expect(west().exits).toHaveLength(0)
+  })
+
+  it('U75 uses curved approach tangents and omits exit-only arms from the controls',()=>{
+    const {ctx,light} = cross()
+    ctx.segments.get('n')!.centerLine.splice(1,0,{x:20,y:-2})
+    ctx.lanes.delete('s-in')
+    const plan = signalApproaches(ctx.nodes.get('hub')!,ctx.segments,
+      id=>[...ctx.lanes.values()].filter(l=>l.segmentId===id),
+      buildLaneMovements(ctx,ctx.laneConnectors,ctx.turnRestrictions).junctions.get('hub'),light.steps[0])
+    expect(plan.arms.map(a=>a.side)).toEqual(['西侧','东侧1','东侧2'])
+    expect(plan.arms[2].lanes[0].exits[0].label).toContain('南侧')
+  })
 
   it('T03 locates crossing greens and excludes banned or manually disabled exits', () => {
     const { ctx, conflicts } = cross()

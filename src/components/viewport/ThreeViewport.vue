@@ -3,6 +3,8 @@
     <TrafficLabels v-if="editorStore.flowMarkers.length || liveCounts || metricLabels"
       ref="trafficLabels" :counts="liveCounts" :metrics="metricLabels" />
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
+    <SignalMap v-if="mapSignal" :key="mapSignal.light.id" ref="signalMap" :light="mapSignal.light"
+      :node="mapSignal.node" :anchor="anchorAt" @focus="focusJunction({nodeId:mapSignal.node.id})" />
     <EnvironmentBrush v-if="editorStore.activeTool==='ENVIRONMENT' && editorStore.showNeighborhood"
       ref="environmentBrush" :ground="groundGrid" :bayi="hasBayiRiver(roadStore.segments)" />
     <div v-if="editorStore.activeTool === 'ROAD_EDIT'" class="parallel-offset marking-brush"
@@ -251,6 +253,8 @@ import { defaultRestriction, markingRule, vehicleLabels } from '@/services/laneR
 import { countBySegment, filterFlights } from '@/services/flightLineService'
 import TrafficLabels from './TrafficLabels.vue'
 import LaneRuleSigns from './LaneRuleSigns.vue'
+import SignalMap from './SignalMap.vue'
+import { previewStep } from '@/composables/useSignalEditing'
 import { useLOSBadges } from '@/composables/useLOSBadges'
 import { useGroundGrid } from '@/composables/useGroundGrid'
 import { useDecalRenderer } from '@/composables/useDecalRenderer'
@@ -503,7 +507,8 @@ const hint = computed(() => {
       if (addingNode.value) return '点击路面添加节点 · 两侧各需 5 m · Esc 返回移动与调弯'
       return editableCurve.value ? '拖动蓝色控制点调整弧度 · 松开确认 · Esc 取消' : '选路段调弯 · 拖动节点调整位置'
     case 'NODE_ADJUST': return 'W 平移 · E 旋转 · R 缩放 · 橙点调拐角 · 蓝色手柄调切线，Shift 拖动调高度 · Esc 取消'
-    case 'TRAFFIC_LIGHT': return '点击交叉口添加或编辑信号灯'
+    case 'TRAFFIC_LIGHT': return simStore.state!=='IDLE' ? '停止仿真后可编辑信号灯' :
+      mapSignal.value ? '' : '点击交叉口或信号灯，在图上配置放行车道'
     case 'LANE_CONNECTOR': return selectedLaneAnchor.value ? '点绿色出口手动连接，重复连接恢复自动，红线表示冲突' : '青线自动衔接 · 黄线手动连接 · 点击或拖动蓝色进口锚点连接车道'
     case 'LANE_ARROW': return '点击车道锚点设置转向箭头'
     case 'LANE_RESTRICTION':
@@ -1060,6 +1065,14 @@ const editableCurve = computed(() => {
   return segment && segment.centerLine.length>=2 ? segment : null
 })
 const laneSigns = shallowRef<InstanceType<typeof LaneRuleSigns>>()
+const signalMap = shallowRef<InstanceType<typeof SignalMap>>()
+const mapSignal = computed(()=>{
+  if (editorStore.activeTool!=='TRAFFIC_LIGHT' || simStore.state!=='IDLE' || roadStore.selectedNodeIds.size!==1) return
+  const node = roadStore.getNode([...roadStore.selectedNodeIds][0])
+  if (node?.controlMode!=='TRAFFIC_LIGHT') return
+  const light = [...trafficRuleStore.trafficLights.values()].find(l=>l.nodeId===node.id)
+  if (light) return {node,light}
+})
 const signSections = computed(() => {
   const segment = editableCurve.value
   return segment ? roadRenderer.getSections(segment) ?? roadSections(segment.centerLine, segment.elevation) : []
@@ -1438,6 +1451,7 @@ function createAngleArc(
 /** 更新选中节点的夹角标注 */
 function updateAngleAnnotations(): void {
   clearAngleAnnotations()
+  if (mapSignal.value) return
 
   const scene = sceneRef.value
   if (!scene) return
@@ -3100,9 +3114,12 @@ function onTurnRestrictionCancel(): void {
 }
 
 async function handleTrafficLight(event: MouseEvent, sessionId: HistorySessionId): Promise<void> {
+  if (simStore.state!=='IDLE') return
   const picked = pickSceneObject(event)
-  if (!picked?.nodeId) return
-  const node = roadStore.getNode(picked.nodeId)
+  const hit = raycaster.intersectObjects([...roadRenderer.trafficLightGroups.values()],true)[0]
+  const id = picked?.nodeId ?? hit?.object.parent?.userData.nodeId
+  if (!id) return
+  const node = roadStore.getNode(id)
   if (!node) return
   const existing = [...trafficRuleStore.trafficLights.values()].find(light => light.nodeId === node.id)
   if (!existing || node.controlMode !== 'TRAFFIC_LIGHT') {
@@ -3387,6 +3404,10 @@ function cancelOrExitDrawing(): void {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (isEditableTarget(event)) return
+  if (event.key==='Escape' && mapSignal.value) {
+    editorStore.setActiveTool('SELECT')
+    return
+  }
   if (editorStore.activeTool==='ENVIRONMENT') {
     if (event.key==='Delete' || event.key==='Backspace') {
       event.preventDefault()
@@ -3719,6 +3740,12 @@ watch(
   },
 )
 
+watch(()=>mapSignal.value?.node.id,()=>{
+  updateAngleAnnotations()
+  updateTrafficLightRender(false)
+})
+watch(()=>editorStore.signalStepId,()=>updateTrafficLightRender(false))
+
 /** Sync traffic light 3D models with store data */
 function updateTrafficLightRender(refresh = true): void {
   const models = roadRenderer.signals
@@ -3734,8 +3761,9 @@ function updateTrafficLightRender(refresh = true): void {
     if (refresh) models.rebuild(node, roadRenderer.layouts.get(node.id), roadStore.segments,
       trafficRuleStore.movements.junctions.get(node.id))
     const frame = simStore.signals.get(light.nodeId)
-    const step = light.steps[frame?.stepIndex ?? light.currentStepIndex]
-    models.updates.get(node.id)?.(step,frame?.phase ?? 'GREEN')
+    const preview = mapSignal.value?.light.id===light.id
+    const step = preview ? previewStep(light,editorStore.signalStepId) : light.steps[frame?.stepIndex ?? light.currentStepIndex]
+    models.updates.get(node.id)?.(step,preview ? 'GREEN' : frame?.phase ?? 'GREEN')
   }
 }
 
@@ -3805,6 +3833,7 @@ onMounted(() => {
     neighborhood.update(cameraRef.value)
     if (trafficLabels.value && cameraRef.value) trafficLabels.value.update(cameraRef.value)
     if (laneSigns.value && cameraRef.value) laneSigns.value.update(cameraRef.value)
+    if (signalMap.value && cameraRef.value) signalMap.value.update(cameraRef.value)
     positionCurveGuide()
     roadTools.project()
     if (simStore.state === 'RUNNING') {

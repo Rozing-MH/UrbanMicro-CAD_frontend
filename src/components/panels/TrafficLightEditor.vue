@@ -1,5 +1,5 @@
 <template>
-  <div class="light-editor">
+  <div ref="panel" class="light-editor">
     <div class="prop-row">
       <label>信控策略</label>
       <select aria-label="信控策略" :value="light.strategy" @change="onStrategyChange">
@@ -37,14 +37,19 @@
     </div>
     <div class="steps-header" :class="{ focused: light.id === focusId }">
       <h4 class="sub-title">步阶列表</h4>
+      <button v-if="!onMap" class="add-btn" @click="showStep(current?.id ?? '')">图上编辑</button>
       <button class="add-btn add-step-btn" @click="addStep">+ 添加步阶</button>
     </div>
     <p class="note">圆饼红灯时直行停车，右转让行。绿灯时直行、右转均可通行。禁转和全红清空仍有效。</p>
     <p v-if="!light.steps.length" class="note">暂无步阶</p>
     <div v-for="(step, i) in light.steps" :key="step.id" class="step-card"
-         :class="{ focused: focusId === step.id }" :data-step="step.id">
+         :class="{ focused: focusId === step.id, preview: onMap && current?.id===step.id }" :data-step="step.id"
+         @pointerdown="selectStep(step.id)" @focusin="selectStep(step.id)">
       <div class="step-header">
         <span class="step-idx">步阶 {{ i + 1 }}</span>
+        <button class="map-step" :aria-pressed="onMap && current?.id===step.id" @click="showStep(step.id)">
+          {{ onMap && current?.id===step.id ? '图上编辑中' : '在图上查看' }}
+        </button>
         <button v-if="light.steps.length > 1" class="remove step-remove" @click="removeStep(step.id)">删除步阶</button>
       </div>
       <div class="prop-row">
@@ -59,14 +64,15 @@
       <div class="note">绿灯车道 · 进口</div>
       <div class="lane-chips">
         <label v-for="[id, label] in lanes" :key="id" class="lane-chip" :data-lane="id" :title="id"
-               :class="{ active: step.greenLanes.includes(id) }">
-          <input type="checkbox" :checked="step.greenLanes.includes(id)" @change="toggleGreenLane(step, id)" />
+               :class="{ active: step.greenLanes.includes(id), tracked: onMap && current?.id===step.id && editor.signalLaneId===id }"
+               @mouseenter="hover(step.id,id)" @mouseleave="hover(step.id,'')">
+          <input type="checkbox" :checked="step.greenLanes.includes(id)" @change="toggleLanes(step, [id])" />
           {{ label }}
         </label>
         <span v-if="!lanes.size">无进口车道</span>
       </div>
       <button v-for="id in step.greenLanes.filter(id => !lanes.has(id))" :key="id" class="remove"
-              @click="toggleGreenLane(step, id)">移除非进口 {{ id }}</button>
+              @click="toggleLanes(step, [id])">移除非进口 {{ id }}</button>
       <div class="fields">
         <label v-for="field in timings" :key="field.key">{{ field.label }} (s)
           <input type="number" :min="field.min" :max="field.max" :step="field.step" :value="step[field.key]"
@@ -88,16 +94,12 @@
 </template>
 
 <script setup lang="ts">
-import { simulationDefaults } from '@/types/simulation'
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useEditorStateStore } from '@/stores/editorStateStore'
-import { historyStack, type HistorySessionId } from '@/commands/HistoryStack'
-import {
-  AddSignalStepCommand,
-  RemoveSignalStepCommand,
-  UpdateTrafficLightCommand,
-} from '@/commands/roadCommands'
+import { useSimulationStore } from '@/stores/simulationStore'
+import { RemoveSignalStepCommand } from '@/commands/roadCommands'
+import { useSignalEditing } from '@/composables/useSignalEditing'
 import type { SignalStep, TrafficLightController, VirtualSensor } from '@/types/traffic-rule'
 import { signalLanes, timings, timingError } from '@/services/signalPlan'
 
@@ -115,19 +117,28 @@ function cycle(key: 'minGreenTime' | 'maxGreenTime') {
   return props.light.steps.reduce((sum, step) => sum + step[key] + step.yellowTime + step.allRedTime, 0)
 }
 
-function isCurrentSession(sessionId: HistorySessionId): boolean {
-  return editor.historySessionId === sessionId && historyStack.isSessionActive(sessionId)
+const {step:current,exec,addStep,update,setStep,toggleLanes} = useSignalEditing(()=>props.light)
+const sim = useSimulationStore()
+const panel = shallowRef<HTMLDivElement>()
+const onMap = computed(()=>editor.activeTool==='TRAFFIC_LIGHT' && sim.state==='IDLE')
+watch(()=>current.value?.id,()=>{
+  if (!onMap.value || panel.value?.contains(document.activeElement)) return
+  panel.value?.querySelector('.step-card.preview')?.scrollIntoView({block:'nearest'})
+},{flush:'post'})
+function showStep(id:string) {
+  if (sim.state!=='IDLE') return editor.showNotification({type:'info',message:'停止仿真后可在图上编辑信号灯'})
+  editor.setActiveTool('TRAFFIC_LIGHT')
+  editor.previewSignal(id)
 }
-
-async function exec(cmd: Parameters<typeof historyStack.execute>[0]): Promise<void> {
-  const sid = editor.historySessionId
-  if (sid === null || !isCurrentSession(sid)) return
-  try {
-    await historyStack.execute(cmd, sid)
-  } catch (err) {
-    editor.showNotification({ type: 'error', message: err instanceof Error ? err.message : '操作失败' })
-  }
+function selectStep(id:string) {
+  if (onMap.value && current.value?.id!==id) editor.previewSignal(id)
 }
+function hover(stepId:string,laneId:string) {
+  if (onMap.value && current.value?.id===stepId) editor.previewSignal(stepId,laneId)
+}
+watch(()=>props.focusId,id=>{
+  if (id && onMap.value && props.light.steps.some(s=>s.id===id)) editor.previewSignal(id)
+},{immediate:true})
 
 function onStrategyChange(ev: Event): void {
   const strategy = (ev.target as HTMLSelectElement).value as 'FIXED' | 'ACTUATED'
@@ -138,31 +149,8 @@ function genId(): string {
   return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
 }
 
-function addStep(): void {
-  void exec(new AddSignalStepCommand(props.light.id, {
-    id: `${props.light.id}:step:${genId()}`,
-    greenLanes: [],
-    ...simulationDefaults().nextStep,
-    sensorBindings: [],
-  }))
-}
-
 function removeStep(stepId: string): void {
   void exec(new RemoveSignalStepCommand(props.light.id, stepId))
-}
-
-function update(patch: Partial<TrafficLightController>) {
-  void exec(new UpdateTrafficLightCommand(props.light.id, patch))
-}
-
-function setStep(step: SignalStep, patch: Partial<SignalStep>) {
-  update({ steps: props.light.steps.map(s => s.id === step.id ? { ...s, ...patch } : s) })
-}
-
-function toggleGreenLane(step: SignalStep, id: string) {
-  const greenLanes = step.greenLanes.includes(id)
-    ? step.greenLanes.filter(lane => lane !== id) : [...step.greenLanes, id]
-  setStep(step, { greenLanes })
 }
 
 function reject(input: HTMLInputElement, before: number, message: string) {
@@ -232,6 +220,10 @@ function editExtension(event: Event, step: SignalStep, id: string) {
 .add-btn:disabled { opacity: .55; cursor: default; }
 .step-card, .sensor-card { background: #181b21; border: 1px solid #323949; border-radius: 4px; padding: 8px; }
 .focused { outline: 2px solid #e7ac59; }
+.step-card.preview { border-color:#65b1ff; }
+.map-step { border:0; background:transparent; color:#b8c9df; cursor:pointer; font-size:11px; }
+.map-step[aria-pressed=true],.map-step:hover { color:#73c9ff; }
+.lane-chip.tracked { outline:2px solid #ffe28a; }
 .step-idx { font-weight: 600; color: #6cb6ff; }
 .remove { background: transparent; border: none; color: #f09191; font-size: 11px; cursor: pointer; overflow-wrap: anywhere; }
 .note { margin: 6px 0; color: #aab2bf; font-size: 11px; }

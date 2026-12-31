@@ -1,5 +1,13 @@
 # 路网编辑器浏览器回归
 
+## U75 · 通用图上信控
+
+在 Frontend 执行 `npm.cmd test -- --no-cache ruleValidation` 和 `node --test --test-name-pattern "U75:|T03:|T01:|S03|E01:|U39:" e2e/editor.test.mjs`。按 P01 配好 PG_BIN 与 P01_JAR，在工作区根依次执行 `node Frontend/e2e/u75.mjs` 和 `node Frontend/e2e/t03.mjs`。
+
+1. 空白工程画[丁字路口](../docs/第二轮开发/U75/tee.png)，按 T 点击中心。无连接的进口显示问号，点灯可以预配。用 L 从西侧进口连向北侧出口，返回信号灯。点「俯视路口」，悬停西侧灯看左转轨迹。加步阶改方向，点灯后连续三次撤销重做，旋转视角并重开。
+2. 在任意既有路口按 T 点灯或选中节点后从侧栏步阶进入。对比[桥下直右](../docs/第二轮开发/U75/through.png)和[单道左转](../docs/第二轮开发/U75/viaduct.png)。检查车道号、去向、单道与整侧开关、灰灯和规则高亮。红灯时右转让行规则不变。
+3. 在[六车道十字](../docs/第二轮开发/U75/cross.png)预览另一阶段，确认导出未变。地图关灯、保存重开、侧栏重新勾选，检查三维灯色、Worker 启停和两版历史。重新勾选的车道追加在绿灯列表末尾，保存与仿真保持编辑后的顺序。
+
 ## U74 · 手绘街区与河道
 
 按 P01 准备 PG_BIN 与本批 P01_JAR，在工作区根执行 `node Frontend/e2e/u74.mjs`。另在 Frontend 执行 `npm.cmd test -- --no-cache environment` 及 `node --test --test-name-pattern "U01-U08:|U70:|U43:|U62:" e2e/editor.test.mjs`。

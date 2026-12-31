@@ -51,6 +51,13 @@ export type PanelState = {
 
 export const useEditorStateStore = defineStore('editorState', () => {
   const activeTool = ref<ToolMode>('SELECT')
+  // 图上预览与侧栏共享选择，不改变仿真起始步阶和工程快照。
+  const signalStepId = ref('')
+  const signalLaneId = ref('')
+  function previewSignal(stepId:string, laneId='') {
+    signalStepId.value = stepId
+    signalLaneId.value = laneId
+  }
   const viewMode = ref<ViewMode>('EDIT')
   const flowMarkers = shallowRef<FlowMarker[]>([])
 
@@ -102,6 +109,7 @@ export const useEditorStateStore = defineStore('editorState', () => {
   }
 
   function setActiveTool(tool: ToolMode): void {
+    if (tool!=='TRAFFIC_LIGHT') previewSignal('')
     if (tool === 'ENVIRONMENT') showNeighborhood.value = true
     activeTool.value = tool
   }
@@ -194,6 +202,7 @@ export const useEditorStateStore = defineStore('editorState', () => {
 
   return {
     activeTool, viewMode, flowMarkers, setFlowMarkers, cameraPosition, cameraTarget, zoomLevel,
+    signalStepId, signalLaneId, previewSignal,
     panelState, isLoading, loadingMessage, notification, errorMessage,
     snapToGrid, snapToRoad, gridSize, showGrid, showMeasurements, showNodeIds,
     continuousDrawing, activeProfileId, renderLOD,
