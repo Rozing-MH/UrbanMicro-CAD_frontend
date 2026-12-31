@@ -1,3 +1,4 @@
+import { checkOptions } from '@/types/simulation'
 import type { RoadNetwork } from '@/types/road-network'
 import type { TrafficRuleSetData } from '@/types/traffic-rule'
 import type { ODMatrix, VehicleMixConfig } from '@/types/simulation'
@@ -25,6 +26,8 @@ export class SceneSerializer {
 
   /** 反序列化：持久化格式 → 重建结果（调用方按路由标签分发到各 Store） */
   deserialize(payload: ProjectPayload): SceneRebuildResult {
+    const simulation = payload.ruleData?.simulation
+    if (simulation !== undefined) checkOptions(simulation)
     const migrated = migratePayload({
       topologyData: payload.topologyData,
       ruleData: payload.ruleData,
@@ -38,6 +41,7 @@ export class SceneSerializer {
 
     return {
       network,
+      simulation,
       ruleSets,
       odMatrix,
       vehicleMix,

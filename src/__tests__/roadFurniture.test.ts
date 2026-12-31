@@ -10,7 +10,10 @@ import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
 import { junctionDividers, medianShift, stopLine } from '@/utils/junctionMarkings'
 import { buildMarkingGeometries } from '@/utils/roadMarkings'
-import { createViaductScene } from '@/domain/scene-serializer/template-scene'
+import { readCatalogScene } from '@/domain/scene-serializer/template-scene'
+import deck2 from '../../../Backend/scripts/catalog/viaduct-2.json?raw'
+import deck4 from '../../../Backend/scripts/catalog/viaduct-4.json?raw'
+import deck6 from '../../../Backend/scripts/catalog/viaduct-6.json?raw'
 import { SceneSerializer } from '@/domain/scene-serializer'
 
 function sample(): RoadSegment {
@@ -23,7 +26,8 @@ function sample(): RoadSegment {
 
 describe('G04 道路断面与构件', () => {
   it.each([2,4,6] as const)('U20 U23 %i 车道高架两侧五进三出，匝道避开主梁，跨越辅路时保留高差', count=>{
-    const {nodes,segments} = createViaductScene(new SceneSerializer(),count).network
+    const {nodes,segments} = readCatalogScene({key:'viaduct',counts:[count],
+      variants:{[count]:JSON.parse(({2:deck2,4:deck4,6:deck6})[count])}},count,BUILT_IN_PROFILES,new SceneSerializer()).network
     const cuts = new Map([...nodes].map(([id,node])=>[id,junctionLayout(node,segments)]))
     const half = segments.get('viaduct')!.profile.totalWidth/2
     const street = segments.get('low_e')!.profile.totalWidth/2

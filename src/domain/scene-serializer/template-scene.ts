@@ -1,11 +1,8 @@
 import type { CrossSectionProfile, Point2D, RoadNode, RoadSegment, TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
 import { recalculateBoundary } from '@/services/topologyHealingService'
-import { laneAnchors, laneLayout, mainRoadProfile, sectionWidth, type MainLaneCount } from '@/utils/roadProfiles'
-import { buildLaneMovements, turnAt } from '@/services/laneMovements'
-import type { SceneRebuildResult } from './types'
-import { shapeInterchange } from './interchange'
-import { viaductData } from './viaduct'
+import { sectionWidth, type MainLaneCount } from '@/utils/roadProfiles'
+import { riverOutline } from '@/services/bayiRiver'
 import type { SceneSerializer } from './scene-serializer'
 import { readProjectData } from './project-file'
 
@@ -60,114 +57,42 @@ function isSeedBoundary(n: RoadNode) {
     p.y === n.position.y + (i < 2 ? -dy : dy))
 }
 
-// 仅修正旧库空白交规的占位样例，不能按车道数推断用户道路的方向。
-function isTrafficSeed(topology: TopologyData, rules: Pick<RuleData,'ruleSets'>, category: string) {
-  const {segments, nodes} = topology
-  const cross = category === 'BASIC_INTERSECTION' && nodes.length === 1 && segments.length === 4 &&
-    segments.every(s => s.startNodeId === 'n1' && /^n_ext_[nsew]$/.test(s.endNodeId))
-  const interchange = ['DIAMOND','TURBINE','CLOVERLEAF'].includes(category) &&
-    nodes.length === 8 && segments.length === (category === 'CLOVERLEAF' ? 14 : 10) &&
-    segments.some(s => s.id === 's_rn_rs') && segments.some(s => /^s_(loop|ramp|semi)_/.test(s.id))
-  return (cross || interchange) && !topology.lanes?.length && !topology.laneArrows?.length && rules.ruleSets?.length &&
-    segments.every(s => (s.profile as OldProfile)?.sidewalkLeft && !s.length &&
-      s.profile.lanes.every(l => l.type === 'CAR' && l.direction === 'FORWARD')) &&
-    rules.ruleSets?.every(r => !r.laneConnectors?.length && !r.turnRestrictions?.length &&
-      !r.laneRestrictions?.length && !r.laneArrows?.length &&
-      (!r.trafficLight || (r.trafficLight.steps.length === 1 && !r.trafficLight.steps[0].greenLanes.length)))
+export interface CatalogScene {
+  key: string
+  counts: MainLaneCount[]
+  viewBox?: string
+  river?: boolean
+  variants: Record<string,{topologyData:Omit<TopologyData,'segments'> & {
+    segments:(Omit<RoadSegment,'profile'> & {profileId:string})[]
+  }; ruleData:RuleData}>
 }
 
-// 中式高架沿行驶方向由内向外编号，从 0 起。下桥车在地面外侧道分流到第三至第五道。
-function approachLink(a: RoadSegment,b: RoadSegment,x: number,y: number,turn: ReturnType<typeof turnAt>) {
-  if (a.profile.id==='viaduct-approach') {
-    if (b.profile.id==='viaduct-service') return x===y
-    if (turn==='LEFT') return x===2 && y===0
-    if (turn==='RIGHT') return x===4 && y===1
-    return [0,1,-1,2,-1][x]===y
-  }
-  if (b.profile.id==='viaduct-approach') {
-    if (a.profile.id==='viaduct-service') return x===Math.min(y,2)
-    // 横路左转既可进入内侧道，也可选通往上匝道的外侧道。
-    if (turn==='LEFT') return x===0 && (y===0 || y===2)
-    return turn==='RIGHT' && x===1 && y===2
-  }
+function resolveVariant(data:CatalogScene, count:MainLaneCount, profiles:CrossSectionProfile[]) {
+  const variant = data.variants[count]
+  if (!variant) throw new Error('样例缺少所选主线宽度')
+  const byId = new Map(profiles.map(p=>[p.id,p]))
+  const segments = variant.topologyData.segments.map(({profileId,...segment})=>{
+    const profile = byId.get(profileId)
+    if (!profile || 'profile' in segment) throw new Error('样例横断面引用无效：'+profileId)
+    return {...segment,profile:structuredClone(profile)}
+  })
+  return structuredClone({...variant,topologyData:{...variant.topologyData,segments}})
 }
 
-function connectTrafficSeed({network, ruleSets}: SceneRebuildResult) {
-  const {junctions} = buildLaneMovements(network, new Map(), new Map())
-  const anchors = new Map(Array.from(network.segments, ([id,s]) => [id, laneAnchors(s)]))
-  // 按距中央分隔带的顺序配对，反向车道编号与正向相反。
-  const ranks = new Map(Array.from(network.segments, ([id,s]) => {
-    const {centers} = laneLayout(s.profile)
-    return [id,centers.map(v=>centers.filter(w=>w*v>0 && Math.abs(w)<Math.abs(v)).length)]
-  }))
-  for (const set of ruleSets) {
-    const junction = junctions.get(set.nodeId)
-    if (!junction) continue
-    const incoming: string[] = []
-    const left = new Set<string>(), through = new Set<string>()
-    for (const {lane: from} of junction.incoming.values()) {
-      for (const to of junction.outgoing.values()) {
-        if (from.segmentId === to.segmentId) continue
-        const a = network.segments.get(from.segmentId)!, b = network.segments.get(to.segmentId)!
-        // 只连接主线与主线、主线与匝道。禁止在同一口直接从匝道掉进另一条匝道。
-        if (a.profile.lanes.length === 1 && b.profile.lanes.length === 1 &&
-          network.nodes.get(set.nodeId)!.connectedSegmentIds.length !== 2) continue
-        // 分流只从同向主线驶出，汇流只进同向主线。菱形地面信控口允许转向。
-        const turn = turnAt(set.nodeId,a,b)
-        if (!set.trafficLight && turn !== 'STRAIGHT') continue
-        const x = ranks.get(a.id)![from.index], y = ranks.get(b.id)![to.index]
-        const outside = (s:RoadSegment) => Math.max(0,s.profile.lanes.length/2-1)
-        const connects = approachLink(a,b,x,y,turn) ?? (
-          turn==='STRAIGHT' && a.profile.lanes.length>1 && b.profile.lanes.length>1 ? x===y :
-          turn==='LEFT' ? x===0 && y===0 : x===outside(a) && y===outside(b))
-        if (!connects) continue
-        if (turn==='LEFT') left.add(from.id)
-        else through.add(from.id)
-        set.laneConnectors.push({
-          id: 'link-' + from.id + '-' + to.id, fromLaneId: from.id, toLaneId: to.id,
-          fromAnchor: anchors.get(a.id)![from.index], toAnchor: anchors.get(b.id)![to.index],
-        })
-      }
-      incoming.push(from.id)
-    }
-    const light = set.trafficLight
-    if (light) {
-      const step = light.steps[0]
-      if (set.nodeId === 'n1' && incoming.length >= 4) {
-        const vertical = (id: string) => {
-          const lane = network.lanes.get(id)!
-          return /^n_ext_[ns]$/.test(network.segments.get(lane.segmentId)!.endNodeId)
-        }
-        const axes = [incoming.filter(vertical),incoming.filter(id=>!vertical(id))]
-        light.steps = axes.flatMap((greenLanes,i) => (['THROUGH','LEFT'] as const).map(movement => ({
-          ...step, id: light.id + ':step:' + i + ':' + movement, movement,
-          greenLanes:greenLanes.filter(id=>(movement==='LEFT'?left:through).has(id)),
-          minGreenTime: movement === 'LEFT' ? 9 : 15, maxGreenTime: movement === 'LEFT' ? 9 : 15,
-        })))
-      } else {
-        const groups = new Map<string,string[]>()
-        for (const id of incoming) {
-          const segment = network.lanes.get(id)!.segmentId
-          groups.set(segment,[...(groups.get(segment) ?? []),id])
-        }
-        light.steps = Array.from(groups.values(),(greenLanes,i) => ({
-          ...step, id: light.id + ':step:' + i, greenLanes, minGreenTime: 12, maxGreenTime: 12,
-        }))
-      }
-    }
-  }
+export function catalogPreview(asset:CatalogScene, profiles:CrossSectionProfile[]) {
+  const {topologyData} = resolveVariant(asset,asset.counts[0],profiles)
+  return {box:asset.viewBox, river:asset.river ? riverOutline() : undefined,
+    lines:topologyData.segments.map(s=>({id:s.id,main:s.profile.lanes.length>1,
+      bike:s.profile.lanes.every(l=>l.type==='BIKE'),
+      points:s.centerLine.map(p=>Math.round(p.x)+','+Math.round(p.y)).join(' ')}))}
 }
 
-export function createViaductScene(serializer: SceneSerializer, count: MainLaneCount) {
-  const {scene} = readProjectData(viaductData(count),serializer)
-  const {nodes,segments} = scene.network
-  for (const n of nodes.values()) n.polygonVertices = recalculateBoundary(n.id,nodes,segments)
-  connectTrafficSeed(scene)
-  return scene
+export function readCatalogScene(data:CatalogScene, count:MainLaneCount, profiles:CrossSectionProfile[], serializer:SceneSerializer) {
+  return readProjectData(resolveVariant(data,count,profiles),serializer).scene
 }
 
 /** 仅在副本上迁移模板。普通工程、文件及历史快照仍走各自的严格入口。 */
-export function readTemplateScene(data: unknown, name: string, category: string, serializer: SceneSerializer, count: MainLaneCount = 2) {
+export function readTemplateScene(data: unknown, name: string, serializer: SceneSerializer) {
   const snapshot = structuredClone(data) as TemplateData | undefined
   const topologyData = snapshot?.topologyData ?? snapshot?.topology
   const ruleData = snapshot?.ruleData ?? snapshot?.rules ?? { ruleSets: [] }
@@ -175,10 +100,7 @@ export function readTemplateScene(data: unknown, name: string, category: string,
     throw new Error('模板缺少拓扑数据')
   }
   const auto = new Set<string>()
-  let trafficSeed = false
   try {
-    trafficSeed = !!isTrafficSeed(topologyData, ruleData, category)
-    if (count>2 && !trafficSeed) throw new Error('仅支持内置标准十字与立交样例扩宽')
     const nodes = new Map(topologyData.nodes.map(n => [n.id, n]))
     for (const n of topologyData.nodes as OldNode[]) {
       if (!n.polygonVertices && Array.isArray(n.boundary)) {
@@ -200,21 +122,7 @@ export function readTemplateScene(data: unknown, name: string, category: string,
         }
       }
       s.profile = migrateProfile(s.profile, 'profile-' + s.id, name)
-      if (trafficSeed) {
-        const lanes = s.profile.lanes
-        if (lanes.length === 2) {
-          if (count>2) s.profile = mainRoadProfile(count)
-          else lanes[1].direction = 'BACKWARD'
-        }
-      }
       s.isCurved ??= !!s.controlPoint
-    }
-    if (trafficSeed && category !== 'BASIC_INTERSECTION' && topologyData.nodes.every(n=>auto.has(n.id))) {
-      shapeInterchange(topologyData,ruleData,category)
-      for (const n of topologyData.nodes) {
-        nodes.set(n.id,n)
-        auto.add(n.id)
-      }
     }
     const seen = new Set<string>()
     for (const set of ruleData.ruleSets ?? []) {
@@ -238,6 +146,5 @@ export function readTemplateScene(data: unknown, name: string, category: string,
   const { scene } = readProjectData({ topologyData, ruleData }, serializer)
   const { nodes, segments } = scene.network
   for (const id of auto) nodes.get(id)!.polygonVertices = recalculateBoundary(id, nodes, segments)
-  if (trafficSeed) connectTrafficSeed(scene)
   return scene
 }

@@ -2,11 +2,11 @@
 
 ## P04-B / D98 · 非默认端口注册
 
-按 P01 准备隔离 PostgreSQL 和后端包，执行 `node e2e/p01.mjs`。本项使用 127.0.0.1 的 5178 端口，避开默认已放行的 5173 和 5177。检查外部来源仍返回 403，再走 Chrome 注册、登录、创建工程、保存和历史恢复。手测时在 5174 登录页切换到注册，提交新账号，应自动进入项目列表。
+按 P01 准备隔离 PostgreSQL 和后端包，执行 `node e2e/p01.mjs`。本项使用 127.0.0.1 的 5178 端口，避开默认已放行的 5173 和 5177。检查外部来源仍返回 403，再走 Chrome 注册、登录、创建工程、保存和历史恢复。手测时在非默认端口的登录页切换到注册，提交新账号，应自动进入项目列表。
 
-## P04-A · 系统断面与八一立交
+## P04-C/D/E · 断面、样例、仿真与恢复
 
-按 P01 配置 PG_BIN 和本批 P01_JAR。从工作区根依次运行 `node Backend/scripts/p04.mjs`、`node Frontend/e2e/u66.mjs`、`node Frontend/e2e/p03.mjs`。分别检查重复升级与恢复、69 段和库内断面逐一相等、双账号及升级刷。U66 还会在临时库调整桥面宽度和软删除骑行断面，核对重新加载、旧工程隔离与缺项保护。
+按 P01 配置 PG_BIN 和本批 P01_JAR。从工作区根依次运行 `node Backend/scripts/p04.mjs`、`node Frontend/e2e/u66.mjs`、`node Frontend/e2e/p03.mjs`、`node Frontend/e2e/u09.mjs`、`node Frontend/e2e/e03.mjs`。检查 49 种断面和 22 个变体、直接写库拒绝无效引用、私有 schema 备份恢复、69 段逐一比对、29 次刷选、双账号、主线宽度切换、参数重开及归档 CSV 一致性。U66 还会在临时库调整桥面宽度和软删除骑行断面，核对重新加载、旧工程隔离与缺项保护。
 
 使用 Node.js 22、已安装的 Chrome 和独立的 Playwright 依赖。默认套件直接挂载 EditorView，Vite 只监听本机。内存路由和模拟工程接口把保存结果保留在单个用例内，无需登录或启动后端。页面仍使用真实 Three.js、几何与仿真 Worker。P01、P02 分别启动真实应用和数据库。
 
@@ -222,11 +222,13 @@
 
 ## Q02 双版本部署与恢复
 
-按[根说明](../README.md)导出两仓当前版本和 E03 前的回退组合（前端 a5e9900、后端 4f988f1）并构建。进入导出目录，保证 127.0.0.1:5177 可用，命令逐条执行，非零即停。PG_BIN 需含 initdb、pg_ctl、psql、createdb、pg_dump 和 pg_restore。路径按本机安装调整。
+按[根说明](../README.md)导出两仓当前版本和 P04-B 的回退组合（前端 c62cb69、后端 4ea3124）并构建。进入导出目录，保证 127.0.0.1:5177 可用，命令逐条执行，非零即停。PG_BIN 需含 initdb、pg_ctl、psql、createdb、pg_dump 和 pg_restore。路径按本机安装调整。
 
 ```powershell
 $env:PG_BIN = 'D:\DevelopmentTools\PostgreSQL\bin'
 $env:P01_JAR = (Resolve-Path Backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
+node previous/Backend/scripts/schema.mjs init previous/previous.sql
+$env:Q02_PREVIOUS_SQL = (Resolve-Path previous/previous.sql).Path
 $env:Q02_PREVIOUS_JAR = (Resolve-Path previous/Backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
 $env:Q02_PREVIOUS_DIST = (Resolve-Path previous/Frontend/dist).Path
 node Backend/scripts/k01.mjs
@@ -234,7 +236,7 @@ node Frontend/e2e/q02.mjs
 node Frontend/e2e/m1-a.mjs
 ```
 
-[Q02](q02.mjs)在 prod 单实例下依次启动两套实际 jar 和 dist。Chrome 直连同源预览，未挂载开发观察代码。空库按[部署 SQL](../../Backend/scripts/schema.mjs)初始化，旧版注册、加载标准信控十字并保存 v2。在临时库确认只有九个共享模板，再构造 V2.6 缺列与 topology/rules 历史。保存升级前自定义格式备份，补列后用当前版本读历史并保存 v3。增加个人模板、再次备份，恢复到新库，比对五表所有行。当前与旧包分别登录、打开、刷新、核验版本与模板，使用当前包再保存 v4，检查第三条历史、第二账号的两个 404 和注销前后令牌。升级前备份另还原，核对 V2.6 缺列、v2 和全部原行。必须退出码为 0 且清理成功。
+[Q02](q02.mjs)在 prod 单实例下依次启动两套实际 jar 和 dist。Chrome 直连同源预览，未挂载开发观察代码。空库按上版 SQL 初始化，旧版注册、加载标准信控十字并保存 v2。在临时库确认有九个共享样例、27 个系统断面，另备份上版库，再构造 V2.6 缺列与 topology/rules 历史。保存升级前自定义格式备份，补列并执行 upgrade-catalog 后用当前版本读历史并保存 v3。增加个人模板、再次备份，恢复到新库，比对五表所有行。当前包登录恢复库并核验历史、版本与模板，旧包在另行还原的上版库打开 v2，使用当前包再保存 v4，检查第三条历史、第二账号的两个 404 和注销前后令牌。升级前备份另还原，核对 V2.6 缺列、v2 和全部原行。必须退出码为 0 且清理成功。
 
 这项演练合成旧数据，不连接现有实例。两个应用版本均要求 V2.7，因此只在恢复的 V2.7 库上演练应用回退。回退 V2.6 只验证结构与数据。独立的 M1-A 用开发观察代码检查街区编辑、历史和真实 Worker。强制终止时按下文 P01 说明处理，临时目录还可能包含演练备份。
 

@@ -48,7 +48,25 @@ async function fetchSections(category: 'ROAD_SECTION' | 'CUSTOM'): Promise<Cross
   })
 }
 
+export interface AssetSummary {
+  id:string
+  name:string
+  category:string
+  thumbnail:string
+  key?:string
+  counts?:number[]
+  detail?:string
+  roads?:string
+  viewBox?:string
+}
+
 export const templateApi = {
+  async settings() {
+    const res = await apiClient.get<ApiResponse<TemplateDTO[]>>('/templates?category=SYSTEM_CONFIG')
+    if (!isApiSuccess(res.data) || res.data.data?.length!==1) throw new Error('系统配置缺失，请检查数据库升级')
+    return res.data.data[0].snapshotData as import('@/services/systemCatalog').SystemSettings
+  },
+
   async listSystemSections(): Promise<CrossSectionProfile[]> {
     const sections = await fetchSections('ROAD_SECTION').catch(() => {
       throw new Error('系统横断面加载失败，请检查连接并刷新')
@@ -84,28 +102,25 @@ export const templateApi = {
     return res.data.data
   },
 
-  async listAssets(category?: string): Promise<Array<{ id: string; name: string; category: string; thumbnail: string }>> {
-    try {
-      const url = category ? `/templates?category=${encodeURIComponent(category)}` : '/templates'
-      const res = await apiClient.get<ApiResponse<TemplateDTO[]>>(url)
-      return (res.data.data ?? []).filter(t => {
-        const snapshot = t.snapshotData as {profile?: unknown; topologyData?: unknown; topology?: unknown} | undefined
-        return !(t.profile || snapshot?.profile) || snapshot?.topologyData || snapshot?.topology
-      }).map((t) => ({
-        id: t.id,
-        name: t.name,
-        category: t.category,
-        thumbnail: t.thumbnailUrl ?? '',
-      }))
-    } catch {
-      const url = category ? `/templates/assets?category=${encodeURIComponent(category)}` : '/templates/assets'
-      const res = await apiClient.get<ApiResponse<Array<{ id: string; name: string; category: string; thumbnail: string }>>>(url)
-      return res.data.data ?? []
-    }
+  async listAssets(category?: string): Promise<AssetSummary[]> {
+    const url = category ? `/templates?category=${encodeURIComponent(category)}` : '/templates'
+    const res = await apiClient.get<ApiResponse<TemplateDTO[]>>(url)
+    if (!isApiSuccess(res.data) || !Array.isArray(res.data.data)) throw new Error('样例列表加载失败')
+    return res.data.data.flatMap(t => {
+      const data = t.snapshotData as (Partial<AssetSummary> & {profile?:unknown}) | undefined
+      if (t.profile || data?.profile) return []
+      return [{id:t.id,name:t.name,category:t.category,thumbnail:t.thumbnailUrl ?? '',
+        key:data?.key,counts:data?.counts,detail:data?.detail,roads:data?.roads,viewBox:data?.viewBox}]
+    })
   },
 
   /** Load a full template by ID (includes snapshotData for scene loading) */
   async getTemplate(id: string): Promise<TemplateDTO | null> {
+    if (id.startsWith('builtin:')) {
+      const asset = (await templateApi.listAssets()).find(a=>a.key===id)
+      if (!asset) return null
+      id = asset.id
+    }
     try {
       const res = await apiClient.get<ApiResponse<TemplateDTO>>(`/templates/${id}`)
       if (!isApiSuccess(res.data)) throw new Error(getApiError(res.data, '模板加载失败'))

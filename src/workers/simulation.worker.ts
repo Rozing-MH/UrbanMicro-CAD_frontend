@@ -18,6 +18,7 @@ import type { ODMatrix } from '@/types/simulation'
 import {
   DEFAULT_VEHICLE_MIX,
   DEFAULT_FLOW_PER_HOUR,
+  installSimulationDefaults,
   VEHICLE_BUFFER_OFFSETS,
   VEHICLE_BUFFER_STRIDE,
   MAX_VEHICLES,
@@ -195,11 +196,13 @@ function attemptDeparture(traffic: TrafficStep, from: string, to?: string) {
   addVehicle(traffic,type,plannedRoute)
 }
 
+let defaultFlow:number
+
 function spawnVehicles(traffic: TrafficStep, dt: number): void {
   if (!ctx.odMatrix || dt <= 0) return
   const pairs = ctx.odMatrix.pairs
   if (!pairs.length) {
-    const probability = -Math.expm1(-DEFAULT_FLOW_PER_HOUR * dt / 3600)
+    const probability = -Math.expm1(-defaultFlow * dt / 3600)
     for (const from of routes.defaultStarts.keys()) {
       if (ctx.random() < probability) attemptDeparture(traffic,from)
     }
@@ -339,6 +342,7 @@ function advanceStep(dt: number) {
 }
 
 const simApi = {
+  installSimulationDefaults,
   init(
     topology: TopologyData,
     rules: RuleData,
@@ -349,7 +353,9 @@ const simApi = {
     sharedBuffer: SharedArrayBuffer | ArrayBuffer,
     seed?: number,
     initial?: InitialVehicle[],
+    flow=DEFAULT_FLOW_PER_HOUR,
   ): void {
+    defaultFlow = flow
     ctx.seed = seed
     ctx.initial = undefined
     simApi.reset()

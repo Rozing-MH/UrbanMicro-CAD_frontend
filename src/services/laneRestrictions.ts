@@ -1,3 +1,4 @@
+import { simulationDefaults } from '@/types/simulation'
 import type { Lane, CrossSectionProfile } from '@/types/road-network'
 import type { VehicleType } from '@/types/simulation'
 import type { LaneMarkingType, LaneRestriction } from '@/types/traffic-rule'
@@ -24,7 +25,7 @@ export function defaultRestriction(lane: Lane, profile: CrossSectionProfile): La
     : laneLayout(profile).medianIndex === lane.index + 1 ? 'SOLID_YELLOW'
     : lane.direction === next.direction ? 'DASHED_WHITE' : 'DOUBLE_SOLID_YELLOW'
   return {
-    laneId: lane.id, speedLimit: 50,
+    laneId: lane.id, speedLimit: simulationDefaults().speedLimit,
     ...vehicleRule(lane.type === 'CAR' ? [...vehicleTypes] : [lane.type]),
     ...markingRule(marking),
   }

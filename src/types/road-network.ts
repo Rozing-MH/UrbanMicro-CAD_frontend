@@ -104,6 +104,7 @@ export interface SidewalkConfig {
 export type SidewalkDef = SidewalkConfig
 
 export interface CrossSectionProfile {
+  ramp?: boolean
   approach?: { atStart: boolean; turns: TurnDirection[][] }
   id: string
   name: string
@@ -141,6 +142,7 @@ export interface RoadNode {
 }
 
 export interface RoadSegment {
+  furniture?: 'VIADUCT'
   id: string
   startNodeId: string
   endNodeId: string

@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { runProjectTest } from './project-browser.mjs'
 import { fileURLToPath } from 'node:url'
 
-const design = readFileSync(new URL('../../Backend/docs/开发设计文档/数据库设计文档.md',import.meta.url),'utf8')
-const seed = design.match(/-- 6\. 初始化数据([\s\S]*?)-- 建库脚本结束/)?.[1]
-assert.ok(seed && !/INSERT\s+INTO\s+sys_user/i.test(seed))
+import { scenes as seed } from '../../Backend/scripts/schema.mjs'
 
 async function register(page,base,name) {
   await page.goto(base+'login')
@@ -141,19 +138,35 @@ async function sections(page) {
   await page.waitForFunction(()=>road.segments.size===1)
   await page.keyboard.press('Escape')
   await page.keyboard.press('u')
-  for (const [name,width,n] of [
+  for (const [name,width,n,id] of [
     ['城市主干路（含公交车道）',19.5,4], ['完整街道（慢行友好）',15.1,4], ['默认双车道',10,2],
     ['单车道匝道',3.5,1], ['双车道匝道',7,2],
     ['桥面主路 · 双向四车道',18,4], ['集散道 · 双向四车道',15.55,4], ['集散道 · 双向两车道',8.55,2],
     ['街巷 · 双向两车道',9,2], ['街巷 · 双向两车道含单侧自行车道',11.5,3],
     ['辅路 · 单向单车道',5.5,1], ['辅路 · 单向单车道含自行车道',8,2], ['独立非机动车道 · 单向',3.5,1],
+    ['加宽单车道匝道',4.5,1,'ramp-wide'],
+    ['快速匝道 · 单向两车道',7.5,2,'ramp-fast'],
+    ['三车道匝道',10.5,3,'ramp-3lane'],
+    ['对向匝道 · 各一车道',7.6,2,'ramp-paired'],
+    ['单向集散道 · 三车道',11.25,3,'collector-3'],
+    ['双向集散道 · 六车道',22.6,6,'collector-6'],
+    ['快速主线 · 双向四车道',16.0,4,'express-4'],
+    ['快速主线 · 双向六车道',23.5,6,'express-6'],
+    ['快速主线 · 双向八车道',31.0,8,'express-8'],
+    ['快速主线 · 双向十车道',38.5,10,'express-10'],
+    ['辅助车道 · 正三反二',19.1,5,'auxiliary-3-2'],
+    ['辅助车道 · 正二反三',19.1,5,'auxiliary-2-3'],
+    ['单向连接道 · 普通接缝',3.5,1,'link-1lane'],
     ['2+4潮汐断面',26,6], ['3+1公交专用断面',21.5,5], ['个人三车道',13.5,3],
   ]) {
     await profile(name).click()
     await click(0)
-    await page.waitForFunction(width=>[...road.segments.values()][0].profile.totalWidth===width,width)
+    await page.waitForFunction(({width,id})=>{
+      const p = [...road.segments.values()][0].profile
+      return p.totalWidth===width && (!id || p.id===id)
+    },{width,id})
     assert.equal(await page.evaluate(()=>readScene().topologyData.lanes.length),n)
-    if (name.endsWith('匝道')) {
+    if (['单车道匝道','双车道匝道'].includes(name)) {
       const scene = await page.evaluate(()=>readScene())
       assert.ok(scene.topologyData.lanes.every(l=>l.direction==='FORWARD' && l.width===3.5))
       await copy(page,name+'副本',scene)
@@ -168,20 +181,19 @@ async function sections(page) {
   await page.locator('.category-select').selectOption('CUSTOM')
   assert.equal(await page.locator('.asset-card').count(),4)
   assert.equal(await page.locator('.asset-card').filter({hasText:'个人三车道'}).count(),0)
-  console.log('Sixteen section brushes, saved custom section and reopened copy OK')
+  console.log('Twenty-nine section brushes, saved custom section and reopened copy OK')
 }
 
 await runProjectTest(async (page,base,sql) => {
   sql(seed)
-  assert.equal(sql('SELECT count(*) FROM prj_template'),'36')
+  assert.equal(sql('SELECT count(*) FROM prj_template'),'62')
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   page.setDefaultTimeout(9000)
   await register(page,base,'p03_owner')
   // 真实库中现存的个人场景，使用新键。POST /templates 只保存断面。
   sql(`INSERT INTO prj_template (name,category,snapshot_data,user_id)
-    SELECT '个人十字','CUSTOM',jsonb_build_object('topologyData',snapshot_data->'topology',
-      'ruleData',snapshot_data->'rules'),(SELECT id FROM sys_user WHERE username='p03_owner')
+    SELECT '个人十字','CUSTOM',snapshot_data - 'key',(SELECT id FROM sys_user WHERE username='p03_owner')
     FROM prj_template WHERE name='标准十字路口'`)
   const templates = () => sql('SELECT jsonb_agg(t ORDER BY id) FROM prj_template t')
   const original = templates()
@@ -242,7 +254,7 @@ await runProjectTest(async (page,base,sql) => {
         (await api.get('/templates/'+id,{validateStatus:()=>true})).status))
       return [list.data.data.length,...statuses]
     },ids)
-    assert.deepEqual(hidden,[9,404,404])
+    assert.deepEqual(hidden,[12,404,404])
   } finally { await other.close() }
   const source = await page.evaluate(async id=>{
     const {default:api} = await import('/src/api/client.ts')

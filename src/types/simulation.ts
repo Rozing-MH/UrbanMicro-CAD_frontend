@@ -9,13 +9,7 @@ export interface VehicleSpec {
   comfortableDeceleration: number
 }
 
-export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
-  CAR: { type: 'CAR', maxSpeed: 60, length: 4.5, width: 1.8, acceleration: 2.5, comfortableDeceleration: 2.0 },
-  BUS: { type: 'BUS', maxSpeed: 50, length: 12.0, width: 2.5, acceleration: 1.5, comfortableDeceleration: 1.5 },
-  TRUCK: { type: 'TRUCK', maxSpeed: 50, length: 8.0, width: 2.5, acceleration: 1.2, comfortableDeceleration: 1.5 },
-  BIKE: { type: 'BIKE', maxSpeed: 25, length: 1.8, width: 0.6, acceleration: 1.5, comfortableDeceleration: 2.0 },
-  TRAM: { type: 'TRAM', maxSpeed: 40, length: 20.0, width: 2.5, acceleration: 1.0, comfortableDeceleration: 1.2 },
-}
+export const VEHICLE_SPECS = {} as Record<VehicleType, VehicleSpec>
 
 export interface RouteWaypoint {
   laneId: string
@@ -73,15 +67,7 @@ export interface VehicleMixConfig {
   ratios: { type: VehicleType; ratio: number }[]
 }
 
-export const DEFAULT_VEHICLE_MIX: VehicleMixConfig = {
-  ratios: [
-    { type: 'CAR', ratio: 0.82 },
-    { type: 'BUS', ratio: 0.06 },
-    { type: 'TRUCK', ratio: 0.08 },
-    { type: 'BIKE', ratio: 0.04 },
-    { type: 'TRAM', ratio: 0 },
-  ],
-}
+export const DEFAULT_VEHICLE_MIX: VehicleMixConfig = {ratios:[]}
 
 export interface MOBILParams {
   bSafe: number
@@ -90,12 +76,7 @@ export interface MOBILParams {
   biasRight: number
 }
 
-export const DEFAULT_MOBIL: MOBILParams = {
-  bSafe: 3.0,
-  politenessFactor: 0.2,
-  threshold: 0.1,
-  biasRight: 0.3,
-}
+export const DEFAULT_MOBIL = {} as MOBILParams
 
 export interface IDMParams {
   desiredSpeed: number
@@ -106,13 +87,58 @@ export interface IDMParams {
   delta: number
 }
 
-export const DEFAULT_IDM: IDMParams = {
-  desiredSpeed: 13.9,
-  safeTimeHeadway: 1.5,
-  minGap: 2.0,
-  maxAcceleration: 1.4,
-  comfortableDeceleration: 2.0,
-  delta: 4,
+export const DEFAULT_IDM = {} as IDMParams
+export let DEFAULT_FLOW_PER_HOUR: number
+export let DEFAULT_DURATION: number
+
+export interface SimulationOptions {
+  idm:IDMParams
+  mobil:MOBILParams
+  flow:number
+  duration:number
+  seed:number
+}
+
+interface SignalTiming {
+  minGreenTime:number
+  maxGreenTime:number
+  yellowTime:number
+  allRedTime:number
+}
+
+export interface SimulationDefaults extends SimulationOptions {
+  mix:VehicleMixConfig
+  speedLimit:number
+  firstStep:SignalTiming
+  nextStep:SignalTiming
+  specs:Record<VehicleType,VehicleSpec>
+}
+
+let installed:SimulationDefaults
+
+export function checkOptions(value:SimulationOptions) {
+  const positive = (v:number)=>Number.isFinite(v) && v>0
+  const idm = value?.idm, mobil = value?.mobil
+  if (!idm || !mobil || ![idm.desiredSpeed,idm.safeTimeHeadway,idm.minGap,idm.maxAcceleration,
+    idm.comfortableDeceleration,idm.delta,value.duration].every(positive) ||
+    ![mobil.bSafe,mobil.politenessFactor,mobil.threshold,value.flow].every(n=>Number.isFinite(n) && n>=0) ||
+    !Number.isFinite(mobil.biasRight) || !Number.isSafeInteger(value.seed)) throw Error('仿真配置无效')
+}
+
+export function installSimulationDefaults(data:SimulationDefaults) {
+  checkOptions(data)
+  installed = data
+  PLAYBACK_SEED = data.seed
+  Object.assign(DEFAULT_IDM,data.idm)
+  Object.assign(DEFAULT_MOBIL,data.mobil)
+  Object.assign(DEFAULT_VEHICLE_MIX,data.mix)
+  Object.assign(VEHICLE_SPECS,data.specs)
+  DEFAULT_FLOW_PER_HOUR = data.flow
+  DEFAULT_DURATION = data.duration
+}
+
+export function simulationDefaults():SimulationDefaults {
+  return installed
 }
 
 export const departureReasons = {
@@ -125,11 +151,11 @@ export const departureReasons = {
 } as const
 
 export type DepartureFailure = keyof typeof departureReasons
-export const DEFAULT_FLOW_PER_HOUR = 360
+
 export const SIMULATION_STEP_MS = 100
 // 限制单次 RPC 工作量，且每批至多跨过一次 5 秒采样边界。
 export const MAX_STEPS_PER_BATCH = 20
-export const PLAYBACK_SEED = 1972
+export let PLAYBACK_SEED:number
 
 export const METRIC_WINDOW_SECONDS = 5
 export const HOURLY_FACTOR = 3600 / METRIC_WINDOW_SECONDS

@@ -55,7 +55,7 @@ function skyMaterial(horizon: THREE.Color, grain: THREE.Texture) {
 }
 
 // 与建筑避让使用相同的分段三次插值。岸线直接画在地面下层，网格仍可覆盖水面。
-const bankOffsets=riverSections.map(([s,near,far],i)=>{
+const bankOffsets=()=>riverSections.map(([s,near,far],i)=>{
   if (!i) return `vec2 banks = vec2(${near},${far});`
   const [prev,a,b]=riverSections[i-1]
   return `banks += vec2(${near-a},${far-b}) * smoothstep(${prev.toFixed(2)},${s.toFixed(2)},st.x);`
@@ -91,7 +91,7 @@ function groundMaterial(horizon: THREE.Color) {
 
       vec3 river(vec2 p,vec3 land,float tone) {
         vec2 st = vec2(2.*p.y-p.x,-2.*p.x-p.y-300.) / sqrt(5.);
-        ${bankOffsets}
+        ${bankOffsets()}
         float d = min(st.y-banks.x,banks.y-st.y);
         float px = max(.06,fwidth(d));
         // 滨江绿带、步道和窄驳岸，远处按像素覆盖率淡化。

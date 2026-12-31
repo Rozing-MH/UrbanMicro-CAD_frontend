@@ -4,9 +4,7 @@ import type { TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
 import type { MainLaneCount } from '@/utils/roadProfiles'
 import type { ODMatrix } from '@/types/simulation'
-import { createViaductScene, readTemplateScene } from '@/domain/scene-serializer/template-scene'
-import { viaductAsset } from '@/domain/scene-serializer/viaduct'
-import { bridgeAssets, createBridgeScene } from '@/domain/scene-serializer/bridgeInterchanges'
+import { readCatalogScene, readTemplateScene, type CatalogScene } from '@/domain/scene-serializer/template-scene'
 import { buildSegmentGeometry } from '@/utils/roadGeometry'
 import { useCrossSectionEditorStore } from './crossSectionEditorStore'
 import { projectApi } from '@/api/projectApi'
@@ -161,6 +159,7 @@ export const useProjectStore = defineStore('project', () => {
 
     const simStore = useSimulationStore()
     simStore.reset()
+    simStore.restoreOptions(result.simulation)
     simStore.setODMatrix(result.odMatrix)
     simStore.setVehicleMix(result.vehicleMix)
 
@@ -196,7 +195,9 @@ export const useProjectStore = defineStore('project', () => {
     const road = useRoadNetworkStore()
     const sim = useSimulationStore()
     const rules = useTrafficRuleStore().serialize(sim.odMatrix, sim.vehicleMix)
-    return serializer.serialize(road, rules.ruleSets, sim.odMatrix, sim.vehicleMix)
+    const payload = serializer.serialize(road, rules.ruleSets, sim.odMatrix, sim.vehicleMix)
+    payload.ruleData.simulation = sim.options()
+    return payload
   }
 
   async function saveProject(): Promise<void> {
@@ -327,19 +328,14 @@ export const useProjectStore = defineStore('project', () => {
     if (!currentProject.value) throw new Error('未加载工程')
     const gen = ++restoreGeneration
     const revision = editRevision.value
-    let result: SceneRebuildResult
-    if (templateId===viaductAsset.id) {
-      result = createViaductScene(serializer,count)
-    } else if (bridgeAssets.some(a=>a.id===templateId)) {
-      const sections = templateId==='builtin:bayi' ? await templateApi.listSystemSections() : []
-      if (gen !== restoreGeneration) return false
-      result = createBridgeScene(templateId,serializer,sections)
-    } else {
-      const template = await templateApi.getTemplate(templateId)
-      if (gen !== restoreGeneration) return false
-      if (!template) throw new Error('模板不存在')
-      result = readTemplateScene(template.snapshotData, template.name, template.category, serializer, count)
-    }
+    const template = await templateApi.getTemplate(templateId)
+    if (gen !== restoreGeneration) return false
+    if (!template) throw new Error('模板不存在')
+    const catalog = template.snapshotData as CatalogScene | undefined
+    const result = catalog?.variants
+      ? readCatalogScene(catalog,count,await templateApi.listSystemSections(),serializer)
+      : readTemplateScene(template.snapshotData, template.name, serializer)
+    if (gen !== restoreGeneration) return false
     // 先准备完整网格，再一次替换，避免每返回一段都触发全场景重绘。
     await Promise.all(Array.from(result.network.segments.values(), async s => {
       s.meshData = await buildSegmentGeometry(s.centerLine, s.profile, s.elevation)
@@ -350,7 +346,7 @@ export const useProjectStore = defineStore('project', () => {
     applySceneResult({ ...result, requiresMeshRebuild: false })
     resetHistoryAfterRestore()
     markDirty()
-    storeEventBus.emit('scene:fit-template', {viaduct:templateId===viaductAsset.id})
+    storeEventBus.emit('scene:fit-template', {viaduct:template.category==='VIADUCT'})
     return true
   }
 

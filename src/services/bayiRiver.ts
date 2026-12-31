@@ -2,11 +2,7 @@ import type { Point2D, RoadSegment } from '@/types/road-network'
 
 // 沿江大道中心线 2x + y + 300 = 0。按沿岸里程记录近、远岸向西北偏移的米数。
 // 南端在下桥回转匝道外侧放宽陆地。示意岸线供地面着色、建筑避让和缩略图共用。
-export const riverSections = [
-  [-1300, 82, 304], [-730, 40, 353], [-290, 63, 313],
-  [20, 47, 332], [245, 56, 310], [515, 126, 362],
-  [810, 63, 324], [1370, 91, 395],
-] as const
+export const riverSections:[number,number,number][] = []
 
 export function hasBayiRiver(roads: ReadonlyMap<string,RoadSegment>) {
   return roads.get('bayi')?.profile.id==='bridge-4' || roads.get('yanjiang')?.profile.id==='bayi-bank'

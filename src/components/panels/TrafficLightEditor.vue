@@ -88,6 +88,7 @@
 </template>
 
 <script setup lang="ts">
+import { simulationDefaults } from '@/types/simulation'
 import { computed } from 'vue'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useEditorStateStore } from '@/stores/editorStateStore'
@@ -141,10 +142,7 @@ function addStep(): void {
   void exec(new AddSignalStepCommand(props.light.id, {
     id: `${props.light.id}:step:${genId()}`,
     greenLanes: [],
-    minGreenTime: 30,
-    maxGreenTime: 60,
-    yellowTime: 3,
-    allRedTime: 2,
+    ...simulationDefaults().nextStep,
     sensorBindings: [],
   }))
 }

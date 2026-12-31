@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import {readFile, mkdir} from 'node:fs/promises'
+import {assets} from '../../Backend/scripts/catalog.mjs'
+import {mkdir} from 'node:fs/promises'
 import {fileURLToPath} from 'node:url'
 
 export async function checkUrban(t, openEditor) {
@@ -8,13 +9,11 @@ export async function checkUrban(t, openEditor) {
     if (/Shader Error|INVALID_OPERATION|VALIDATE_STATUS false/.test(msg.text())) errors.push(msg.text())
   })
   const previousCounts = {CLOVERLEAF:168,TURBINE:190,DIAMOND:178,BASIC_INTERSECTION:94}
-  const sql = await readFile(new URL('../docs/开发设计文档/数据库设计文档.md',import.meta.url),'utf8')
   const dir = new URL('./.cache/urban/',import.meta.url)
   await mkdir(dir,{recursive:true})
   for (const [name,category] of [['苜蓿叶立交','CLOVERLEAF'],['涡轮立交','TURBINE'],['菱形立交','DIAMOND'],['标准十字路口','BASIC_INTERSECTION']]) {
-    const snapshotData = JSON.parse(sql.split("'" + name + "', '" + category + "',")[1].split("'")[1])
-    await page.route('**/api/templates/'+category,route=>route.fulfill({json:{code:200,data:{id:category,name,category,snapshotData}}}))
-    await page.evaluate(id=>projectStore.loadFromTemplate(id),category)
+    const asset = assets.find(a=>a.name===name && a.category===category)
+    await page.evaluate(id=>projectStore.loadFromTemplate(id),asset.id)
     await page.waitForFunction(()=>world && [...road.segments.values()].every(s=>s.meshData))
     const summary = await page.evaluate(async ()=>{
       const {buildRoutes} = await import('/src/services/simulationRoutes.ts')

@@ -80,7 +80,7 @@
           <div class="asset-info">
             <div class="asset-name">{{ profile.name }}</div>
             <div v-if="approachPlan(profile)" class="turn-plan">{{ turnPlan(profile) }}</div>
-            <div class="asset-meta">{{ Number(profile.totalWidth.toFixed(2)) }} m · {{ profile.lanes.length }} 车道<span v-if="profile.id.startsWith('ramp-')"> · 单向</span></div>
+            <div class="asset-meta">{{ Number(profile.totalWidth.toFixed(2)) }} m · {{ profile.lanes.length }} 车道<span v-if="isRampProfile(profile)"> · 单向</span></div>
           </div>
         </li>
       </ul>
@@ -150,7 +150,7 @@
         <summary>手动 OD 矩阵 · {{ sim.odMatrix.pairs.length }} 组</summary>
         <div v-if="sim.odMatrix.pairs.length === 0" class="placeholder small">
           <MapPinIcon :size="16" />
-          <span>未配置 OD，按每个路网入口 {{ DEFAULT_FLOW_PER_HOUR }} 辆/小时随机发车</span>
+          <span>未配置 OD，按每个路网入口 {{ sim.defaultFlow }} 辆/小时随机发车</span>
         </div>
         <div v-for="(pair, index) in sim.odMatrix.pairs" :key="index" class="od-row">
           <input :value="pair.fromNodeId" placeholder="起点节点" @change="onODChange(index, 'fromNodeId', $event)" />
@@ -203,9 +203,8 @@
 </template>
 
 <script setup lang="ts">
-import { DEFAULT_FLOW_PER_HOUR } from '@/types/simulation'
-import { viaductAsset } from '@/domain/scene-serializer/viaduct'
-import { bridgeAssets, bridgePreview } from '@/domain/scene-serializer/bridgeInterchanges'
+import { catalogPreview, type CatalogScene } from '@/domain/scene-serializer/template-scene'
+import type { AssetSummary } from '@/api/templateApi'
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, type Component } from 'vue'
 import {
   ChevronLeftIcon,
@@ -231,7 +230,7 @@ import { useCrossSectionEditorStore } from '@/stores/crossSectionEditorStore'
 import { templateApi } from '@/api/templateApi'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { useProjectStore } from '@/stores/projectStore'
-import { type MainLaneCount, approachPlan, replaceCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
+import { type MainLaneCount, isRampProfile, approachPlan, systemProfiles, replaceCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
 import { turnLabel } from '@/services/laneMovements'
 import type { CrossSectionProfile, LaneDef } from '@/types/road-network'
 import DirectionalFlow from './DirectionalFlow.vue'
@@ -263,15 +262,14 @@ const search = ref('')
 
 const profiles = ref<CrossSectionProfile[]>([])
 const loading = ref(false)
-const assets = ref<Array<{ id: string; name: string; category: string; thumbnail: string; detail?:string; roads?:string }>>([])
-const previews = shallowRef<Record<string,ReturnType<typeof bridgePreview>>>({})
+const assets = ref<AssetSummary[]>([])
+const previews = shallowRef<Record<string,ReturnType<typeof catalogPreview>>>({})
 const sectionError = ref('')
 const loadingAssets = ref(false)
 const assetCategories = ref<string[]>([])
 const mainLanes = ref<MainLaneCount>(2)
-function sampleLanes(asset: {name:string; category:string}): MainLaneCount {
-  const standard = asset.category==='BASIC_INTERSECTION' && asset.name==='标准十字路口'
-  return standard || ['CLOVERLEAF','DIAMOND','TURBINE','VIADUCT'].includes(asset.category) ? mainLanes.value : 2
+function sampleLanes(asset:AssetSummary): MainLaneCount {
+  return asset.counts?.includes(mainLanes.value) ? mainLanes.value : 2
 }
 const selectedCategory = ref('')
 const pendingAsset = ref('')
@@ -450,32 +448,34 @@ onMounted(async () => {
   storeEventBus.on('cross-section:template-saved', onTemplateSaved)
   loading.value = true
   const request = assetRequest
-  const [system, custom] = await Promise.allSettled([
-    templateApi.listSystemSections(), templateApi.listCustomSections(),
-  ])
+  const defaults = systemProfiles()
+  const personal = await templateApi.listCustomSections().catch(()=>{
+    sectionError.value = '个人横断面加载失败，请刷新重试'
+    return []
+  })
   if (request !== assetRequest) return
-  const defaults = system.status==='fulfilled' ? system.value : []
-  if (system.status==='rejected') sectionError.value = system.reason.message
-  else if (custom.status==='rejected') sectionError.value = '个人横断面加载失败，请刷新重试'
   const merged = new Map(defaults.map(p => [p.id, p]))
-  const personal = custom.status==='fulfilled' ? custom.value : []
   for (const p of [...personal, ...profiles.value]) {
     if (!merged.has(p.id)) merged.set(p.id, p)
   }
   profiles.value = [...merged.values()]
   replaceCrossSectionProfiles([...merged.values()])
-  for (const asset of bridgeAssets) {
-    if (asset.id==='builtin:bayi' && !defaults.length) continue
-    try {
-      previews.value[asset.id] = bridgePreview(asset.id, defaults)
-    } catch (err) {
-      sectionError.value = err instanceof Error ? err.message : '样例预览加载失败'
-    }
-  }
   loading.value = false
   loadingAssets.value = true
   try {
-    assets.value = await templateApi.listAssets()
+    const list = await templateApi.listAssets()
+    const results = await Promise.all(list.filter(a=>a.viewBox).map(async a=>{
+      try {
+        const template = await templateApi.getTemplate(a.id)
+        return [a.id,catalogPreview(template?.snapshotData as CatalogScene,defaults)] as const
+      } catch {
+        sectionError.value = '部分样例预览不可用，请检查断面和模板数据'
+        return null
+      }
+    }))
+    if (request !== assetRequest) return
+    previews.value = Object.fromEntries(results.filter(r=>r!==null))
+    assets.value = list
   } catch {
     assetsFailed.value = true
     assets.value = []
@@ -483,7 +483,6 @@ onMounted(async () => {
     loadingAssets.value = false
   }
 
-  assets.value.unshift(viaductAsset,...bridgeAssets)
   // Extract distinct categories from loaded assets
   const cats = new Set(assets.value.map(a => a.category).filter(Boolean))
   assetCategories.value = [...cats]

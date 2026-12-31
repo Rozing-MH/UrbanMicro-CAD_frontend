@@ -142,6 +142,7 @@ export interface RuleODConfig {
 }
 
 export interface RuleData {
+  simulation?: import('./simulation').SimulationOptions
   ruleSets: TrafficRuleSetData[]
   odConfig: RuleODConfig
 }

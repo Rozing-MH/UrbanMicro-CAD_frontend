@@ -1,6 +1,8 @@
-import design from '../../docs/开发设计文档/数据库设计文档.md?raw'
+import profiles from '../../../Backend/scripts/catalog/sections.json?raw'
+import defaults from '../../../Backend/scripts/catalog/defaults.json?raw'
+import { installSystemCatalog } from '@/services/systemCatalog'
 import type { CrossSectionProfile } from '@/types/road-network'
 
-// 与初始化脚本共用同一批种子，生产包不引入设计文档。
-const seed = JSON.parse(design.split('$sections$')[1]) as { profile: CrossSectionProfile }[]
+const seed = JSON.parse(profiles) as {profile:CrossSectionProfile}[]
 export const BUILT_IN_PROFILES = seed.map(row=>row.profile)
+installSystemCatalog(BUILT_IN_PROFILES,JSON.parse(defaults))

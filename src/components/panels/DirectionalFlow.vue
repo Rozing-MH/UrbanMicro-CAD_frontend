@@ -90,7 +90,7 @@ watchEffect(()=>{
 })
 onBeforeUnmount(()=>editor.setFlowMarkers([]))
 const custom = computed(()=>sim.odMatrix.pairs.length>0)
-const pairs = computed(()=>custom.value ? sim.odMatrix.pairs : initialFlows(entries.value))
+const pairs = computed(()=>custom.value ? sim.odMatrix.pairs : initialFlows(entries.value,sim.defaultFlow))
 const values = computed(()=>entry.value?.exits.map(to=>pairs.value.reduce((sum,p)=>
   p.fromNodeId===entry.value.id && p.toNodeId===to ? sum+p.volumePerHour : sum,0)) ?? [])
 const total = computed(()=>values.value.reduce((n,v)=>n+v,0))

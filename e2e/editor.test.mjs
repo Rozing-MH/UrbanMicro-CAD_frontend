@@ -50,6 +50,8 @@ InstancedMesh.prototype.setMatrixAt = function (index, matrix) {
 const router=createRouter({history:createMemoryHistory(),routes:[
   {path:'/:projectId',component:Editor}, {path:'/dashboard',component:{render:()=> '工作台'}},
 ]})
+const {loadSystemCatalog} = await import('/src/services/systemCatalog.ts')
+await loadSystemCatalog()
 await router.push('/sample')
 createApp(App).use(createPinia()).use(router).mount('#app')
 window.navigate = path => router.push(path)
@@ -61,8 +63,8 @@ window.editor=useEditorStateStore()
 window.projectStore=useProjectStore()
 `
 
-const sectionSeed = JSON.parse((await readFile(new URL('../docs/开发设计文档/数据库设计文档.md',import.meta.url),'utf8')).split('$sections$')[1])
-  .map(({id,profile})=>({id,profile,name:profile.name,category:'ROAD_SECTION'}))
+import { profiles, assets, defaults } from '../../Backend/scripts/catalog.mjs'
+const sectionSeed = profiles.map(({id,profile})=>({id,profile,name:profile.name,category:'ROAD_SECTION'}))
 let server, browser
 before(async () => {
   server = await createServer({
@@ -98,6 +100,10 @@ async function openEditor(t, isolated = true, empty = false, templates = []) {
   await page.route(url => url.pathname.startsWith('/api/'), route => {
     const req = route.request()
     const url = new URL(req.url())
+    if (url.pathname.startsWith('/api/templates/')) {
+      const asset = assets.find(t=>url.pathname==='/api/templates/'+t.id)
+      if (asset) return route.fulfill({json:{code:200,data:asset}})
+    }
     if (url.pathname === '/api/templates') {
       if (req.method() === 'POST') {
         const {name, profile} = req.postDataJSON()
@@ -106,6 +112,8 @@ async function openEditor(t, isolated = true, empty = false, templates = []) {
         return route.fulfill({json: {code: 200, data: {...template, profile}}})
       }
       const category = url.searchParams.get('category')
+      if (category==='SYSTEM_CONFIG') return route.fulfill({json:{code:200,data:[{snapshotData:defaults}]}})
+      if (!category) return route.fulfill({json:{code:200,data:[...templates,...assets.filter(a=>a.category==='VIADUCT'||a.category==='BRIDGE_INTERCHANGE')]}})
       if (category==='ROAD_SECTION') return route.fulfill({json:{code:200,data:sectionSeed}})
       return route.fulfill({json: {code: 200, data: templates.filter(t => !category || t.category === category)}})
     }

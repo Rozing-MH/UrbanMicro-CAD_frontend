@@ -11,7 +11,7 @@ await runRuleTest('U66 八一立交地面路网',async(page,{key,ready,save,curr
     const legacy = (await api.get('/templates/cross-sections/bridge-4')).data.data
     return {rows,detail,legacy}
   })
-  assert.equal(sections.rows.length,27)
+  assert.equal(sections.rows.length,49)
   const catalog = new Map(sections.rows.map(t=>[t.profile.id,t.profile]))
   assert.deepEqual(sections.detail.profile,catalog.get('bridge-4'))
   assert.deepEqual(sections.legacy,catalog.get('bridge-4'))

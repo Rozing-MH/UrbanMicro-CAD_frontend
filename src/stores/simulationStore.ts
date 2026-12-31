@@ -16,6 +16,9 @@ import type {
 import type { SimulationWorkerApi } from '@/workers/simulation.worker'
 import {
   emptyWindow,
+  DEFAULT_DURATION,
+  type SimulationOptions,
+  simulationDefaults,
   DEFAULT_IDM,
   DEFAULT_FLOW_PER_HOUR,
   DEFAULT_MOBIL,
@@ -51,7 +54,9 @@ export type SimState = 'IDLE' | 'RUNNING' | 'PAUSED' | 'FINISHED'
 export const useSimulationStore = defineStore('simulation', () => {
   const state = ref<SimState>('IDLE')
   const currentTime = ref(0)
-  const simulatedDuration = ref(3600)
+  const simulatedDuration = ref(DEFAULT_DURATION)
+  const seed = ref(PLAYBACK_SEED)
+  const defaultFlow = ref(DEFAULT_FLOW_PER_HOUR)
   const timeScale = ref(1)
   const vehicleCount = ref(0)
   const flights = shallowRef(new Map<string, FlightTrack>())
@@ -126,9 +131,22 @@ export const useSimulationStore = defineStore('simulation', () => {
     state.value = s
   }
 
+  function options(): SimulationOptions {
+    return { idm:{...idmParams.value},mobil:{...mobilParams.value},duration:simulatedDuration.value,
+      flow:defaultFlow.value,seed:seed.value }
+  }
+
+  function restoreOptions(data:SimulationOptions = simulationDefaults()) {
+    idmParams.value = {...data.idm}
+    mobilParams.value = {...data.mobil}
+    simulatedDuration.value = data.duration
+    defaultFlow.value = data.flow
+    seed.value = data.seed
+  }
+
   function simulationKey(topology: TopologyData, rules: RuleData) {
     return JSON.stringify(
-      { topology, rules, od: odMatrix.value, idm: idmParams.value, mobil: mobilParams.value, mix: vehicleMix.value },
+      { topology, rules, od: odMatrix.value, ...options(), mix: vehicleMix.value },
       (key, value) => key === 'meshData' ? undefined : value,
     )
   }
@@ -160,7 +178,7 @@ export const useSimulationStore = defineStore('simulation', () => {
         clearPlayback()
         const data = JSON.parse(input)
         await withTimeout(
-          worker.init(data.topology, data.rules, data.od, data.idm, data.mobil, data.mix, sharedBuffer, PLAYBACK_SEED),
+          worker.init(data.topology, data.rules, data.od, data.idm, data.mobil, data.mix, sharedBuffer, data.seed, undefined, data.flow),
           WORKER_RPC_TIMEOUT, 'init',
         )
         if (session !== generation) return
@@ -288,7 +306,7 @@ export const useSimulationStore = defineStore('simulation', () => {
 
   function addODPair(): void {
     odMatrix.value = {
-      pairs: [...odMatrix.value.pairs, { fromNodeId: '', toNodeId: '', volumePerHour: DEFAULT_FLOW_PER_HOUR }],
+      pairs: [...odMatrix.value.pairs, { fromNodeId: '', toNodeId: '', volumePerHour: defaultFlow.value }],
     }
   }
 
@@ -348,7 +366,7 @@ export const useSimulationStore = defineStore('simulation', () => {
     odMatrix, idmParams, mobilParams, vehicleMix, stats, signals, laneMetrics, lastLaneMetrics,
     isRunning, progress,
     initSharedBuffer, getSharedBuffer, getVehicleView,
-    start, pause, tick, stop, matchesInput, trajectory,
+    start, pause, tick, stop, matchesInput, trajectory, options, restoreOptions, defaultFlow,
     /** @alias start — per design doc naming */
     startSimulation: start,
     /** @alias pause — per design doc naming */

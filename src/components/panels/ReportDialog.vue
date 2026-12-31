@@ -28,6 +28,7 @@
         · {{ row.networkLOS ? 'LOS '+row.networkLOS+' · '+row.averageDelay?.toFixed(1)+' 秒/车' : '无评级' }}
         <small>{{ new Date(row.createdAt).toLocaleString() }}</small>
       </div>
+      <button v-if="row.trajectoryCount" :disabled="busy" @click="run(() => reopenTrajectory(row))">轨迹 CSV</button>
       <button v-if="row.projectVersion" :disabled="busy" @click="run(() => reopen(row,false))">指标 CSV</button>
       <button :disabled="busy" @click="run(() => reopen(row,true))">下载 PDF</button>
     </div>
@@ -124,12 +125,21 @@ async function save(kind: 'trajectory' | 'metrics' | 'pdf') {
   if (!context.projectVersion || project.isSaving) throw Error('请先保存工程再归档')
   const shot = props.capture()
   if (!shot?.image) throw Error('无法截取热力图')
-  const file = await reportApi.exportReport(context,data,shot.image,shot.legend)
+  const samples = await sim.trajectory(context.windowEnd)
+  if (project.isDirty || project.currentProject?.id!==context.projectId ||
+      project.currentProject?.version!==context.projectVersion) throw Error('工程已变化，请重新运行仿真')
+  const file = await reportApi.exportReport(context,data,shot.image,shot.legend,
+    {samples,stats:sim.stats,options:sim.options()})
   downloadBlob(file,'评估报告'+suffix+'.pdf')
-  notice.value = '报告已归档'
+  notice.value = '报告及本时段仿真结果已归档'
   // 刷新失败时只重读列表，避免重复归档。
   retry = () => refresh(1)
   await refresh(1)
+}
+
+async function reopenTrajectory(row:ReportSummary) {
+  const samples = await reportApi.trajectory(row.id)
+  downloadBlob(trajectoryCsv(row,samples),'车辆轨迹_'+row.id+'.csv')
 }
 
 async function reopen(row: ReportSummary, pdf: boolean) {

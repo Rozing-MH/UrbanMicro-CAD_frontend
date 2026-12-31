@@ -9,8 +9,10 @@ export default defineConfig({
       '@': resolve(__dirname, 'src'),
     },
   },
+  server: { fs: { allow: [__dirname, resolve(__dirname,'../Backend/scripts/catalog')] } },
   test: {
     globals: true,
+    setupFiles: ['./src/__tests__/systemSections.ts'],
     environment: 'happy-dom',
     include: ['src/__tests__/**/*.test.ts'],
     coverage: {

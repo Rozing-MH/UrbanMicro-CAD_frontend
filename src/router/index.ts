@@ -20,7 +20,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/editor/:projectId',
     name: 'Editor',
-    component: () => import('@/views/EditorView.vue'),
+    component: () => import('@/views/EditorGate.vue'),
   },
   {
     path: '/:pathMatch(.*)*',

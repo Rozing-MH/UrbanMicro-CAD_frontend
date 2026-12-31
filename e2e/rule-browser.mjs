@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { runProjectTest } from './project-browser.mjs'
 import { projectChecks } from './project-checks.mjs'
 
-const design = readFileSync(new URL('../../Backend/docs/开发设计文档/数据库设计文档.md',import.meta.url),'utf8')
-const seed = design.match(/-- 6\. 初始化数据([\s\S]*?)-- 建库脚本结束/)?.[1]
-assert.ok(seed && !/INSERT\s+INTO\s+sys_user/i.test(seed))
+import { scenes as seed } from '../../Backend/scripts/schema.mjs'
 
 async function register(page,base,name) {
   await page.goto(base+'login')

@@ -1,3 +1,4 @@
+import type { SimulationOptions, SimulationStats, TrajectorySample } from '@/types/simulation'
 import { isAxiosError } from 'axios'
 import apiClient, { getApiError, isApiSuccess, type ApiResponse, type PageResponse } from './client'
 import type { ReportMetrics, ReportWindow } from '@/services/csvExport'
@@ -7,9 +8,17 @@ export interface ReportSummary extends ReportWindow {
   createdAt: string
   networkLOS: string | null
   averageDelay: number | null
+  trajectoryCount?: number
+}
+
+interface ArchivedWindow {
+  stats:SimulationStats
+  options:SimulationOptions
+  samples:TrajectorySample[]
 }
 
 interface ReportDetail extends Pick<ReportMetrics,'laneMetrics' | 'intersectionLos'> {
+  flightLineData?: ArchivedWindow
   heatmapConfig: Pick<ReportMetrics,'segmentMetrics'>
 }
 
@@ -40,17 +49,25 @@ export const reportApi = {
     return {items,total:data.total}
   },
 
-  exportReport(context: ReportWindow, metrics: ReportMetrics, heatmapImage: string, legend: string) {
+  exportReport(context: ReportWindow, metrics: ReportMetrics, heatmapImage: string, legend: string, result:ArchivedWindow) {
     const { projectId, ...window } = context
     const { laneMetrics, intersectionLos, segmentMetrics } = metrics
     return pdf(apiClient.post('/reports/export', {
       projectId, format:'PDF', laneMetrics, intersectionLos,
+      flightLineData:{version:1,...result},
       heatmapConfig:{ ...window, heatmapImage, legend, segmentMetrics },
     }, {responseType:'blob'}))
   },
 
   downloadPdf(id: string) {
     return pdf(apiClient.get('/reports/' + id + '/download-pdf', {responseType:'blob'}))
+  },
+
+  async trajectory(id:string) {
+    const res = await apiClient.get<ApiResponse<ReportDetail>>('/reports/'+id)
+    const samples = res.data.data?.flightLineData?.samples
+    if (!isApiSuccess(res.data) || !Array.isArray(samples)) throw Error('该归档没有车辆轨迹')
+    return samples
   },
 
   async metrics(id: string): Promise<ReportMetrics> {

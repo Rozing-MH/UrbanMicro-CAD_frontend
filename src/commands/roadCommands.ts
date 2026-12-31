@@ -1,3 +1,4 @@
+import { simulationDefaults } from '@/types/simulation'
 import { checkRampFit, rebaseJunction } from '@/services/junctionGeometry'
 import type { ICommand } from '@/types/commands'
 import type {
@@ -781,10 +782,7 @@ export class SetNodeControlModeCommand implements ICommand {
         steps: [{
           id: `${lightId}:step:0`,
           greenLanes: [],
-          minGreenTime: 10,
-          maxGreenTime: 30,
-          yellowTime: 3,
-          allRedTime: 1,
+          ...simulationDefaults().firstStep,
           sensorBindings: [],
         }],
         sensors: [],

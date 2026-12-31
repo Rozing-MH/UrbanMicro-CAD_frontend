@@ -1,3 +1,4 @@
+import '/src/__tests__/systemSections'
 import {createApp} from 'vue'
 import {createPinia} from 'pinia'
 import {createRouter, createMemoryHistory} from 'vue-router'

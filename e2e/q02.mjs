@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
 import { withCluster } from '../../Backend/scripts/p01.mjs'
-import { init, upgrade } from '../../Backend/scripts/schema.mjs'
+import { upgradeCatalog, upgrade } from '../../Backend/scripts/schema.mjs'
 
-const current = realpathSync(new URL('../dist', import.meta.url))
+const current = realpathSync(process.env.Q02_CURRENT_DIST || new URL('../dist', import.meta.url))
+const previousSql = readFileSync(process.env.Q02_PREVIOUS_SQL,'utf8')
 const previous = realpathSync(process.env.Q02_PREVIOUS_DIST)
 const jarPath = realpathSync(process.env.Q02_PREVIOUS_JAR)
 assert.notEqual(current, previous)
@@ -118,7 +119,7 @@ async function reopen(page, get, login, migrate = false) {
     assert.deepEqual(await get(path + '/snapshots/' + first), historical)
     return
   }
-  assert.equal((await get('/templates')).length, 10)
+  assert.equal((await get('/templates')).length, 13)
   assert.equal((await get('/templates/' + privateId)).name, '个人十字')
   await page.getByTitle('项目资源').click()
   await page.locator('.category-select').selectOption('CUSTOM')
@@ -133,11 +134,12 @@ await withCluster(async ({sql, backup, restore, serve}) => {
     .map(table => sql('SELECT jsonb_agg(t ORDER BY id) FROM ' + table + ' t', db))
   const same = (db, expected) => assert.ok(rows(db).every((value,i) => value === expected[i]), db + ' data changed')
   const old = (db, exercise) => serve(db, url => client(url, previous, exercise), {jarPath})
-  sql(init, 'postgres', true)
+  sql(previousSql, 'postgres', true)
   console.log('PostgreSQL | PostGIS', sql("SELECT current_setting('server_version'), postgis_lib_version()"))
   assert.equal(sql('SELECT count(*) FROM sys_user'), '0')
   await old('postgres', prepare)
 
+  backup('postgres', 'previous.dump')
   // Synthesize the documented V2.6 shape only inside this cluster, before any private templates exist.
   assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '36')
   assert.equal(sql('SELECT count(*) FROM prj_template'), '36')
@@ -147,10 +149,11 @@ await withCluster(async ({sql, backup, restore, serve}) => {
   const legacy = rows('postgres')
   backup('postgres', 'before.dump')
   sql(upgrade, 'postgres', true)
-  assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '36')
+  sql(upgradeCatalog)
+  assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '62')
   await serve('postgres', url => client(url, current, (page,get,login) => reopen(page,get,login,true)))
   privateId = sql(`INSERT INTO prj_template (name,category,snapshot_data,user_id)
-    SELECT '个人十字','CUSTOM',snapshot_data,(SELECT id FROM sys_user WHERE username='q02_owner')
+    SELECT '个人十字','CUSTOM',snapshot_data - 'key',(SELECT id FROM sys_user WHERE username='q02_owner')
     FROM prj_template WHERE name='标准十字路口' RETURNING id`)
   assert.match(privateId, /^[0-9a-f-]{36}$/)
   console.log('Migrated legacy snapshot and saved v' + project.version)
@@ -159,7 +162,14 @@ await withCluster(async ({sql, backup, restore, serve}) => {
   restore('after.dump', 'recovered')
   same('recovered', upgraded)
   await serve('recovered', url => client(url, current, reopen))
-  await old('recovered', reopen)
+  restore('previous.dump','previous_release')
+  await old('previous_release', async (page,get,login) => {
+    await login('q02_owner')
+    await page.locator('.project-card').filter({hasText:name}).click()
+    await page.locator('.project-name').filter({hasText:name}).waitFor()
+    assert.equal((await get('/projects/'+project.id)).version,2)
+    assert.equal((await get('/templates')).length,9)
+  })
   same('recovered', upgraded)
   console.log('Restore and previous release reopen OK')
   await serve('recovered', url => client(url, current, async (page, get, login) => {
@@ -171,7 +181,7 @@ await withCluster(async ({sql, backup, restore, serve}) => {
     await page.locator('.logout-btn').click()
     await page.locator('.login-page').waitFor()
     await login('q02_other', true)
-    assert.equal((await get('/templates')).length, 9)
+    assert.equal((await get('/templates')).length, 12)
     await get('/templates/' + privateId, 404)
     await get('/projects/' + project.id, 404)
     await get('/auth/me')

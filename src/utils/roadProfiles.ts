@@ -1,49 +1,26 @@
 import type { CrossSectionProfile, RoadSegment, TurnDirection } from '@/types/road-network'
 import { pointAtArc, polylineLength } from '@/services/polylineGeometry'
 
-export const DEFAULT_PROFILE: CrossSectionProfile = {
-  id: 'default-2lane',
-  name: '默认双车道',
-  lanes: [
-    { id: 'l1', width: 3.5, type: 'CAR', direction: 'FORWARD' },
-    { id: 'l2', width: 3.5, type: 'CAR', direction: 'BACKWARD' },
-  ],
-  median: { width: 0, type: 'NONE' },
-  sidewalk: { leftWidth: 1.5, rightWidth: 1.5, hasCurb: true },
-  totalWidth: 10,
-}
-
+export let DEFAULT_PROFILE: CrossSectionProfile
 export type MainLaneCount = 2 | 4 | 6
 
-export function mainRoadProfile(count: MainLaneCount): CrossSectionProfile {
-  const profile: CrossSectionProfile = {
-    id: 'main-' + count + 'lane', name: '双向' + count + '车道 · 普通干道',
-    lanes: Array.from({length:count},(_,i)=>({
-      id:'l'+(i+1), width:3.5, type:'CAR', direction:i<count/2 ? 'FORWARD' : 'BACKWARD',
-    })),
-    median:{width:2,type:'CONCRETE'},
-    sidewalk:{leftWidth:2,rightWidth:2,hasCurb:true},
-    totalWidth:0,
-  }
-  profile.totalWidth = sectionWidth(profile)
-  return profile
-}
-
+// 兼容旧快照。新增匝道由系统库的 ramp 属性标识。
 export function isRampProfile(profile?:CrossSectionProfile) {
-  return profile?.id==='ramp-1lane' || profile?.id==='ramp-2lane'
+  return profile?.ramp===true || profile?.id==='ramp-1lane' || profile?.id==='ramp-2lane'
 }
 
-// 与立交样例的匝道一致，沿绘制方向单行，不附带人行道或中央分隔带。
-export function rampProfile(count: 1 | 2): CrossSectionProfile {
-  const profile: CrossSectionProfile = {
-    id:'ramp-' + count + 'lane', name:count===1 ? '单车道匝道' : '双车道匝道',
-    lanes:Array.from({length:count},(_,i)=>({id:'l'+(i+1),width:3.5,type:'CAR',direction:'FORWARD'})),
-    median:{width:0,type:'NONE'},
-    sidewalk:{leftWidth:0,rightWidth:0,hasCurb:false},
-    totalWidth:0,
-  }
-  profile.totalWidth = sectionWidth(profile)
-  return profile
+export function mainRoadProfile(count: MainLaneCount) {
+  return copySystemProfile('main-'+count+'lane')
+}
+
+export function rampProfile(count: 1 | 2) {
+  return copySystemProfile('ramp-'+count+'lane')
+}
+
+function copySystemProfile(id:string) {
+  const p = profileRegistry.get(id)
+  if (!p) throw new Error('缺少系统横断面 '+id)
+  return structuredClone(p)
 }
 
 // 旧工程只存了进口 ID。按当时的进口编号恢复分道，避免套用后来调整的模板。
@@ -108,9 +85,23 @@ export function laneAnchors({ centerLine, profile }: RoadSegment) {
   }))
 }
 
+let system:CrossSectionProfile[] = []
+
+export function installSystemProfiles(profiles:CrossSectionProfile[]) {
+  replaceCrossSectionProfiles(profiles)
+  system = profiles
+}
+
+export function systemProfiles() {
+  return system.slice()
+}
+
 const profileRegistry = new Map<string, CrossSectionProfile>()
 
 export function replaceCrossSectionProfiles(profiles: CrossSectionProfile[]): void {
+  const base = profiles.find(p=>p.id==='default-2lane')
+  if (!base) throw new Error('系统库缺少默认双车道，请检查数据库迁移')
+  DEFAULT_PROFILE = base
   profileRegistry.clear()
   registerCrossSectionProfiles(profiles)
 }

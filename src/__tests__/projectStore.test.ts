@@ -40,6 +40,7 @@ describe('P03 样例加载', () => {
   it('P04-A 系统断面请求失败或缺少引用时保留正在编辑的工程', async () => {
     const store = useProjectStore()
     const before = exported()
+    mockTemplate({variants:{2:{topologyData:{segments:[{profileId:'ramp-1lane'}]}}}})
     const load = vi.spyOn(templateApi, 'listSystemSections')
     load.mockRejectedValueOnce(new Error('连接失败')).mockResolvedValueOnce([DEFAULT_PROFILE])
     await expect(store.loadFromTemplate('builtin:bayi')).rejects.toThrow('连接失败')
