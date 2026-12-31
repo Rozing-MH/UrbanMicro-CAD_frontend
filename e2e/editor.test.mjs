@@ -625,6 +625,91 @@ async function loadInterchange(page,id) {
   assert.equal(await page.evaluate(()=>editor.errorMessage),null)
 }
 
+test('U72: Bayi delay and LOS estimates and lane signs on Yangming',async t=>{
+  const {page,errors}=await drawingFixture(t)
+  await loadInterchange(page,'bayi')
+  const button=title=>page.getByTitle(title,{exact:true}).click()
+  const shot=name=>page.locator('.three-viewport').screenshot({path:'e2e/.cache/u72-'+name+'.png'})
+  await page.evaluate(()=>{
+    window.nowMs=0
+    performance.now=()=>window.nowMs
+    sim.setTimeScale(1)
+  })
+  await button('开始仿真')
+  await page.waitForFunction(()=>sim.state==='RUNNING')
+  await button('延误热力图')
+  assert.match(await page.locator('.viewport-legend').innerText(),/运行仿真满 5 秒/)
+  for (const [seconds,title,pattern,name] of [[100,'延误热力图',/路段延误估算/,'delay'],[210,'服务水平评级',/路段 LOS/,'los']]) {
+    await page.evaluate(time=>{window.nowMs=time*1000},seconds)
+    await page.waitForFunction(t=>sim.currentTime===t,seconds,{timeout:60000})
+    await button(title)
+    await page.waitForSelector('.traffic-labels .metric')
+    assert.match(await page.locator('.legend-title').innerText(),pattern)
+    const count=await page.evaluate(async()=>{
+      const {useEvaluationStore}=await import('/src/stores/evaluationStore.ts')
+      const store=useEvaluationStore()
+      const heat=world.children.filter(m=>m.name==='heatmap')
+      return {heat:heat.length, occupied:[...store.segmentMetrics.values()].filter(m=>m.avgSpeed!==null).length,
+        signal:store.networkLOS, reported:store.reportMetrics().segmentMetrics.some(m=>m.delay!==null||m.los!==null)}
+    })
+    console.log('U72',seconds,count)
+    assert.ok(count.heat>0)
+    assert.equal(count.heat,count.occupied)
+    assert.equal(count.signal,null)
+    assert.equal(count.reported,false)
+    assert.match(await page.locator('.traffic-labels .metric').first().textContent(),seconds===100?/s|停驶/:/^[A-F]$/)
+    await shot(name)
+  }
+  await button('暂停仿真')
+  await page.waitForFunction(()=>sim.state==='PAUSED')
+  await inspectScene(page,'u72-deck',[78,114,75],[78,7,0])
+  await page.mouse.click(...await page.evaluate(()=>project(75,2,7)))
+  const signs=page.locator('.lane-signs [data-lane]')
+  await signs.nth(3).waitFor()
+  assert.equal(await signs.count(),4)
+  assert.deepEqual(await signs.locator('.speed').allTextContents(),['60','60','60','60'])
+  const verifyAnchors=async()=>assert.equal(await page.evaluate(async()=>{
+    const {laneLayout}=await import('/src/utils/roadProfiles.ts')
+    const {centers}=laneLayout(road.getSegment('yangming').profile)
+    const svg=document.querySelector('.lane-signs')
+    const box=svg.getBoundingClientRect()
+    const lines=svg.querySelectorAll(':scope > line')
+    return lines.length===4 && [...lines].every((line,i)=>{
+      const x=box.left+line.x1.baseVal.value,y=box.top+line.y1.baseVal.value
+      const [a,b]=project(0,centers[i],7),[c,d]=project(100,centers[i],7)
+      return Math.abs((x-a)*(d-b)-(y-b)*(c-a))/Math.hypot(c-a,d-b)<1
+    })
+  }),true)
+  await verifyAnchors()
+  const delays=()=>page.evaluate(async()=>{
+    const {useEvaluationStore}=await import('/src/stores/evaluationStore.ts')
+    return [...useEvaluationStore().display.segments.values()].map(m=>m.delay)
+  })
+  const beforeEdit=await delays()
+  await button('几何属性')
+  await page.locator('.rule-row').first().getByLabel('货车').uncheck()
+  await page.getByLabel('限速 km/h',{exact:true}).nth(1).fill('40')
+  await page.getByLabel('限速 km/h',{exact:true}).nth(1).press('Tab')
+  await page.locator('.rule-row').nth(3).getByLabel('公交专用').check()
+  await page.waitForFunction(()=>document.querySelector('.lane-signs')?.textContent.includes('专用'))
+  assert.match(await signs.first().textContent(),/禁货/)
+  assert.equal(await signs.nth(1).locator('.speed').textContent(),'40')
+  assert.deepEqual(await delays(),beforeEdit)
+  await shot('rules')
+  await inspectScene(page,'u72-rotate',[205,104,0],[78,7,0])
+  await verifyAnchors()
+  await shot('rotate')
+  await page.keyboard.press('Control+z')
+  await page.waitForFunction(()=>!document.querySelector('.lane-signs').textContent.includes('专用'))
+  await page.keyboard.press('Control+y')
+  await page.waitForFunction(()=>document.querySelector('.lane-signs').textContent.includes('专用'))
+  await button('隐藏评估视图')
+  assert.equal(await page.locator('.traffic-labels .metric').count(),0)
+  await page.evaluate(()=>road.clearSelection())
+  await signs.first().waitFor({state:'detached'})
+  assert.deepEqual(errors,[])
+})
+
 test('U70: Gan River stays below the Bayi bridge and clear of the riverside streets',async t=>{
   const {page,errors}=await drawingFixture(t)
   const visible=()=>page.evaluate(()=>world.getObjectByName('ground').material.uniforms.showRiver.value)

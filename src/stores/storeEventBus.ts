@@ -3,8 +3,8 @@
 // Per design doc: Store 间通过事件总线解耦，禁止 Store 之间直接引用。
 // ============================================================
 
-import type { CrossSectionProfile, Point3D } from '@/types/road-network'
-import type { TurnDirection } from '@/types/traffic-rule'
+import type { CrossSectionProfile, Point3D, TopologyData } from '@/types/road-network'
+import type { TurnDirection, RuleData } from '@/types/traffic-rule'
 import type { LaneMetricSnapshot, SimulationFrame } from '@/types/simulation'
 
 export interface StoreEventMap {
@@ -26,7 +26,7 @@ export interface StoreEventMap {
   'cross-section:template-saved': { profile: CrossSectionProfile }
   // --- simulation ---
   'simulation:state-changed': { running: boolean }
-  'simulation:started': {}
+  'simulation:started': { topology: TopologyData; rules: RuleData }
   'simulation:paused': {}
   'simulation:stopped': {}
   'simulation:vehicle-spawned': { vehicleId: string }

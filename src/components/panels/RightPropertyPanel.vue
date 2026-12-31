@@ -295,7 +295,8 @@
         </template>
         <template v-else>
           <p class="corner-tip">统计时段 {{ simStore.stats.windowEnd - METRIC_WINDOW_SECONDS }}–{{ simStore.stats.windowEnd }} s · 每 {{ METRIC_WINDOW_SECONDS }} 秒更新</p>
-          <p class="corner-tip">按本窗通过信控口的车辆估计延误，含跨窗等待。无样本显示 —，不评级。</p>
+          <p v-if="evalStore.estimateBySpeed" class="corner-tip">无信控路口。按本窗均速与车道限速估算全段延误，含起步和车型影响。LOS 仅供参考，导出表保留信控口径。</p>
+          <p v-else class="corner-tip">按本窗通过信控口的车辆估计延误，含跨窗等待。无样本显示 —，不评级。</p>
           <template v-if="evalSelectedSegmentMetric">
             <h4 class="sub-title">选中路段 · {{ evalSelectedSegmentMetric.segmentId.slice(-6) }}</h4>
             <div class="prop-row"><label>平均速度</label><span>{{ evalSelectedSegmentMetric.avgSpeed?.toFixed(1) ?? '—' }} m/s</span></div>
@@ -303,9 +304,9 @@
             <div class="prop-row"><label>流量</label><span>{{ evalSelectedSegmentMetric.volume.toFixed(0) }} veh/hr</span></div>
             <div class="prop-row"><label>路段流容比</label><span>{{ evalSelectedSegmentMetric.volumeCapacity.toFixed(2) }}</span></div>
             <div class="prop-row"><label>单道最高流容比</label><span>{{ evalSelectedSegmentMetric.peakLaneRatio.toFixed(2) }}</span></div>
-            <div class="prop-row"><label>信控延误估计</label><span>{{ evalSelectedSegmentMetric.delay?.toFixed(1) ?? '—' }} 秒/车</span></div>
+            <div class="prop-row"><label>{{ evalStore.estimateBySpeed ? '路段延误估算' : '信控延误估计' }}</label><span>{{ delayText(evalSelectedSegmentMetric.delay) }} 秒/车</span></div>
             <div class="prop-row">
-              <label>进口 LOS 参考</label>
+              <label>{{ evalStore.estimateBySpeed ? '路段' : '进口' }} LOS 参考</label>
               <span class="los-grade-inline" :data-grade="evalSelectedSegmentMetric.los">{{ evalSelectedSegmentMetric.los ?? '—' }}</span>
             </div>
             <!-- Per-lane metrics table -->
@@ -325,7 +326,7 @@
                       <td>{{ item.density.toFixed(1) }}</td>
                       <td>{{ item.currentQueueLen }}/{{ item.maxQueueLen }}</td>
                       <td>{{ item.congestionRatio.toFixed(2) }}</td>
-                      <td>{{ item.avgDelay?.toFixed(1) ?? '—' }}</td>
+                      <td>{{ delayText(item.avgDelay) }}</td>
                       <td>{{ item.avgDelay === null ? '—' : delayToLOS(item.avgDelay) }}</td>
                     </tr>
                   </tbody>
@@ -398,6 +399,7 @@ import { useEditorStateStore } from '@/stores/editorStateStore'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { delayToLOS } from '@/types/evaluation'
+import { delayText } from '@/services/segmentDelay'
 import { useEvaluationStore } from '@/stores/evaluationStore'
 import { useSimulationStore } from '@/stores/simulationStore'
 import { METRIC_WINDOW_SECONDS } from '@/types/simulation'
@@ -485,7 +487,7 @@ const simState = computed(() => simStore.state)
 
 const evalSelectedSegmentMetric = computed(() => {
   if (!selectedSegment.value) return null
-  return evalStore.segmentMetrics.get(selectedSegment.value.id) ?? null
+  return evalStore.display.segments.get(selectedSegment.value.id) ?? null
 })
 
 const evalSelectedIntersectionResult = computed(() => {
@@ -497,7 +499,7 @@ const evalSelectedIntersectionResult = computed(() => {
 const evalSelectedLanes = computed(() => {
   if (!selectedSegment.value) return []
   return road.getLanesBySegment(selectedSegment.value.id).flatMap(lane => {
-    const lm = evalStore.laneMetricsMap.get(lane.id)
+    const lm = evalStore.display.lanes.get(lane.id)
     return lm ? [{ ...lm, index: lane.index }] : []
   })
 })

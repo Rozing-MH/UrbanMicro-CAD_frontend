@@ -188,7 +188,7 @@ export const useSimulationStore = defineStore('simulation', () => {
       if (session !== generation) return
       state.value = 'RUNNING'
       lastTickAt = performance.now()
-      storeEventBus.emit('simulation:started', {})
+      storeEventBus.emit('simulation:started', { topology, rules })
       storeEventBus.emit('simulation:state-changed', { running: true })
     } catch (err) {
       if (session !== generation) return

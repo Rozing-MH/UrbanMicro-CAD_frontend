@@ -1,6 +1,7 @@
 <template>
   <div ref="containerRef" class="three-viewport" :style="{ cursor: drawCursorStyle }">
-    <TrafficLabels v-if="editorStore.flowMarkers.length || liveCounts" ref="trafficLabels" :counts="liveCounts" />
+    <TrafficLabels v-if="editorStore.flowMarkers.length || liveCounts || metricLabels"
+      ref="trafficLabels" :counts="liveCounts" :metrics="metricLabels" />
     <div v-if="hint" class="viewport-hint">{{ hint }}</div>
     <div v-if="editorStore.activeTool === 'ROAD_EDIT'" class="parallel-offset marking-brush"
       role="group" aria-label="道路编辑" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
@@ -86,6 +87,8 @@
         </button>
       </template>
     </div>
+    <LaneRuleSigns v-if="editableCurve && !curveEdit && signSections.length >= 2"
+      ref="laneSigns" :segment="editableCurve" :sections="signSections" />
     <svg v-if="curveGuide" class="curve-guide" ref="curveOverlay">
       <polyline fill="none" stroke="#9bdfff" stroke-width="1.5" stroke-dasharray="6 4" />
       <circle r="8" fill="#1767af" stroke="#e6f8ff" stroke-width="2.5"
@@ -127,7 +130,7 @@
         <small>点选路段或节点筛选，点空白看全网</small>
       </div>
       <template v-if="evaluationStore.evalMode !== 'NONE'">
-        <div class="legend-title">{{ scale?.title ?? '进口 LOS · 路口徽章' }}</div>
+        <div class="legend-title">{{ metricTitle }}</div>
         <template v-if="scale">
           <div class="legend-bar" :style="{ background: 'linear-gradient(to right, ' + scale.colors.join(',') + ')' }"></div>
           <div class="legend-labels"><span>{{ scaleMin }}</span><span>{{ (scale.max+scaleMin)/2 }}</span><span>≥{{ scale.max }}</span></div>
@@ -143,6 +146,14 @@
         </template>
         <template v-else>
           <small>每 {{ METRIC_WINDOW_SECONDS }} 秒统计 · {{ windowLabel }} · 无样本保留原路面</small>
+          <template v-if="delayLayer">
+            <small v-if="evaluationStore.estimateBySpeed">无信控路口 · 按均速与限速估算全段延误</small>
+            <small v-if="!simStore.stats.windowEnd">运行仿真满 {{ METRIC_WINDOW_SECONDS }} 秒后显示</small>
+            <small v-else-if="!metricLabels?.size && !evaluationStore.results.size">
+              {{ evaluationStore.estimateBySpeed ? '本时段没有车辆行驶' : '本时段无车辆通过信控路口' }}
+            </small>
+            <small v-if="evaluationStore.evalMode === 'LOS'">A–E 上限依次为 10、20、35、55、80 秒/车</small>
+          </template>
           <small v-if="['VOLUME','CONGESTION'].includes(evaluationStore.evalMode)">按通过量统计。查看排队车辆请切换到「实时车数」。</small>
         </template>
       </template>
@@ -215,13 +226,15 @@ import { useGizmoControls } from '@/composables/useGizmoControls'
 import { useNodeAdjustmentStore } from '@/stores/nodeAdjustmentStore'
 import { connectorGuide, lanePort } from '@/services/connectorGuide'
 import { checkRampFit, clippedSections, junctionLayout, junctionSurface, junctionHandles, matchesLayout, travelSections } from '@/services/junctionGeometry'
-import { heatScales, useHeatmap } from '@/composables/useHeatmap'
+import { heatColor, heatScales, useHeatmap } from '@/composables/useHeatmap'
+import { delayText } from '@/services/segmentDelay'
 import { useFlightLines } from '@/composables/useFlightLines'
 import { LOS_COLORS } from '@/types/evaluation'
 import { METRIC_WINDOW_SECONDS } from '@/types/simulation'
 import { defaultRestriction, markingRule, vehicleLabels } from '@/services/laneRestrictions'
 import { countBySegment, filterFlights } from '@/services/flightLineService'
 import TrafficLabels from './TrafficLabels.vue'
+import LaneRuleSigns from './LaneRuleSigns.vue'
 import { useLOSBadges } from '@/composables/useLOSBadges'
 import { useGroundGrid } from '@/composables/useGroundGrid'
 import { useDecalRenderer } from '@/composables/useDecalRenderer'
@@ -497,9 +510,32 @@ const liveCounts = computed<Map<string,number> | undefined>(previous=>{
 const selectedCount = computed(()=>Array.from(roadStore.selectedSegmentIds)
   .reduce((n,id)=>n+(liveCounts.value?.get(id) ?? 0),0))
 const scaleMin = computed(()=>liveCounts.value ? heatScales.LIVE.min : 0)
+const delayLayer = computed(() => ['DELAY','LOS'].includes(evaluationStore.evalMode))
+const mapMetrics = computed(() => delayLayer.value ? evaluationStore.display.segments : evaluationStore.segmentMetrics)
+const metricLabels = computed(() => {
+  const mode = evaluationStore.evalMode
+  if (mode !== 'DELAY' && (mode !== 'LOS' || !evaluationStore.estimateBySpeed)) return
+  const labels = new Map<string, { text: string; color: string }>()
+  const ranked = [...mapMetrics.value].sort(([a,m],[b,n]) =>
+    Number(roadStore.selectedSegmentIds.has(b))-Number(roadStore.selectedSegmentIds.has(a)) ||
+    (n.delay ?? -1)-(m.delay ?? -1))
+  for (const [id, metric] of ranked) {
+    const color = heatColor(metric, mode)
+    if (!color || metric.delay === null || !metric.los) continue
+    const text = mode === 'LOS' ? metric.los : delayText(metric.delay) + (Number.isFinite(metric.delay) ? ' s' : '')
+    labels.set(id, { text, color: '#' + color.getHexString() })
+  }
+  return labels
+})
 const scale = computed(() => {
   const mode = evaluationStore.evalMode
   return mode === 'NONE' || mode === 'LOS' ? null : heatScales[mode]
+})
+const metricTitle = computed(() => {
+  if (delayLayer.value && evaluationStore.estimateBySpeed) {
+    return evaluationStore.evalMode === 'LOS' ? '路段 LOS · 估算参考' : '路段延误估算 (秒/车)'
+  }
+  return scale.value?.title ?? '进口 LOS · 路口徽章'
 })
 const windowLabel = computed(() => {
   const end = simStore.stats.windowEnd
@@ -987,6 +1023,11 @@ const editableCurve = computed(() => {
   if (!['SELECT','ROAD_EDIT'].includes(editorStore.activeTool) || roadStore.selectedSegmentIds.size !== 1) return null
   const segment = roadStore.getSegment([...roadStore.selectedSegmentIds][0])
   return segment && segment.centerLine.length>=2 ? segment : null
+})
+const laneSigns = shallowRef<InstanceType<typeof LaneRuleSigns>>()
+const signSections = computed(() => {
+  const segment = editableCurve.value
+  return segment ? roadRenderer.getSections(segment) ?? roadSections(segment.centerLine, segment.elevation) : []
 })
 function bendHeight(seg:RoadSegment) {
   return (seg.elevation.startZ+seg.elevation.endZ)/2
@@ -3481,12 +3522,13 @@ function captureHeatmap() {
     if (!ctx || !canvas.width || !canvas.height) throw Error('无法截取热力图')
     ctx.drawImage(source,0,0,canvas.width,canvas.height)
     const image = canvas.toDataURL('image/jpeg',.92).split(',')[1]
-    const legend = mode === 'LOS' ? '服务水平 LOS    绿 A 至红 F'
+    const legend = mode === 'LOS' ? metricTitle.value + '    绿 A 至红 F'
+      : mode === 'DELAY' ? metricTitle.value + '    绿 0 至红 80'
       : heatScales[mode].title + (mode === 'SPEED' ? '    红 0 至绿 20' : '    绿 0 至红 ' + heatScales[mode].max)
     return { image, legend }
   } finally {
     for (const object of hidden) object.visible = true
-    heatmap.sync(previous, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes, liveCounts.value)
+    heatmap.sync(previous, mapMetrics.value, roadRenderer.segmentMeshes, liveCounts.value)
     webgl.render(scene,camera)
   }
 }
@@ -3494,7 +3536,7 @@ defineExpose({captureHeatmap})
 
 function syncEvaluation() {
   const mode = evaluationStore.evalMode
-  heatmap.sync(mode, evaluationStore.segmentMetrics, roadRenderer.segmentMeshes, liveCounts.value)
+  heatmap.sync(mode, mapMetrics.value, roadRenderer.segmentMeshes, liveCounts.value)
   const badges = losBadges.value
   if (!badges) return
   badges.clearLOSBadges()
@@ -3505,7 +3547,7 @@ function syncEvaluation() {
   }
 }
 
-watch([() => evaluationStore.evalMode, () => evaluationStore.segmentMetrics, () => evaluationStore.results, liveCounts], syncEvaluation)
+watch([() => evaluationStore.evalMode, mapMetrics, () => evaluationStore.results, liveCounts], syncEvaluation)
 
 watch(
   [() => roadStore.topologyVersion, () => trafficRuleStore.ruleVersion],
@@ -3680,6 +3722,7 @@ onMounted(() => {
   renderer.startRenderLoop(() => {
     neighborhood.update(cameraRef.value)
     if (trafficLabels.value && cameraRef.value) trafficLabels.value.update(cameraRef.value)
+    if (laneSigns.value && cameraRef.value) laneSigns.value.update(cameraRef.value)
     positionCurveGuide()
     roadTools.project()
     if (simStore.state === 'RUNNING') {

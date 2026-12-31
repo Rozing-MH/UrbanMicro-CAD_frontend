@@ -1,5 +1,11 @@
 # 路网编辑器浏览器回归
 
+## U72 · 八一大桥延误、LOS 和车道规则
+
+在 Frontend 运行 `node --test --test-name-pattern "U72:|E01:|E02:|E03:|U39:|U40:|U44:|S04:" e2e/editor.test.mjs`。检查 100、210 秒两窗的非空路段数和着色数相等，信控报表值仍为空。复测信号口空窗、路面像素、车道表及徽章。单测 `npm.cmd test -- --no-cache segmentDelay` 核对异限速、停车与空样本。
+
+手测时打开八一大桥，运行满 5 秒后点延误和 LOS，拉近查看[秒数](../docs/第二轮开发/U72/delay.png)和[字母](../docs/第二轮开发/U72/los.png)。单选长 257 m 的阳明路，取消 1 道货车准入，2 道改为 40，4 道设公交专用。检查[引线和图标](../docs/第二轮开发/U72/rules.png)，旋转后核对位置，撤销重做后点空白清除。修改规则会暂停仿真，重新开始后使用新规则。
+
 ## U71 · 新世纪大桥与桥下路网
 
 在 Frontend 执行 `node --test --test-name-pattern "U43:|U71 D88|U48: move a new node|U70:|U62:" e2e/editor.test.mjs`。核对八个高架转向、路面间距、38 组可达路线、仿真车头经过回环和全部路段、连续加点及多步撤销重做。截图在 e2e/.cache/g04 下。按 P01 设置 PG_BIN 和 P01_JAR，在工作区根执行 `node Frontend/e2e/u71.mjs`。旧库加载 26 段，升级后旧工程重开保持原样，新载入为 39 段、148 条车道，二次保存后逐版核对。

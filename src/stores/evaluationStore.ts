@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, shallowRef } from 'vue'
 import { delayToLOS, type LOSGrade, type EvaluationResult, type HeatmapMode, type SegmentMetric } from '@/types/evaluation'
 import type { LaneMetricSnapshot, VehicleType } from '@/types/simulation'
 import { computeEvaluation, type BridgeContext } from '@/services/evaluationBridge'
@@ -9,6 +9,7 @@ import type { ReportMetrics } from '@/services/csvExport'
 // tight module-level coupling. Pinia factory functions are safe to import;
 // they only create the store instance when invoked.
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
+import { delayReference, estimateSegmentDelay } from '@/services/segmentDelay'
 
 export const useEvaluationStore = defineStore('evaluation', () => {
   const evalMode = ref<HeatmapMode>('NONE')
@@ -22,6 +23,33 @@ export const useEvaluationStore = defineStore('evaluation', () => {
   // ---- Flight line state ----
   const flightLineVisible = ref(false)
   const flightType = ref<VehicleType | ''>('')
+
+  const reference = shallowRef<ReturnType<typeof delayReference>>(null)
+  storeEventBus.on('simulation:started', input => { reference.value = delayReference(input) })
+  const estimateBySpeed = computed(() => reference.value !== null)
+
+  // 派生展示值与原始信控统计分开，避免写入 CSV、归档和路网评级。
+  const display = computed(() => {
+    const base = reference.value
+    if (!base) return { segments: segmentMetrics.value, lanes: laneMetricsMap.value }
+    const lanes = new Map<string, LaneMetricSnapshot>()
+    const groups = new Map<string, { row: LaneMetricSnapshot; limitKmh: number }[]>()
+    for (const row of laneMetricsMap.value.values()) {
+      const id = base.segments.get(row.laneId)
+      if (!id) continue
+      const sample = { row, limitKmh: base.limits.get(row.laneId) ?? 0 }
+      const group = groups.get(id) ?? []
+      group.push(sample)
+      groups.set(id, group)
+      lanes.set(row.laneId, { ...row, avgDelay: estimateSegmentDelay(base.lengths.get(id) ?? 0, [sample]) })
+    }
+    const segments = new Map<string, SegmentMetric>()
+    for (const [id, metric] of segmentMetrics.value) {
+      const delay = estimateSegmentDelay(base.lengths.get(id) ?? 0, groups.get(id) ?? [])
+      segments.set(id, { ...metric, delay, los: delay === null ? null : delayToLOS(delay) })
+    }
+    return { segments, lanes }
+  })
 
   const networkLOS = computed<LOSGrade | null>(() => {
     if (results.value.size === 0) return null
@@ -83,6 +111,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
   }
 
   function clear(): void {
+    reference.value = null
     results.value.clear()
     segmentMetrics.value.clear()
     laneMetricsMap.value = new Map()
@@ -120,7 +149,7 @@ export const useEvaluationStore = defineStore('evaluation', () => {
   storeEventBus.on('simulation:metrics-updated', onMetricsUpdated)
 
   return {
-    evalMode, results, segmentMetrics, laneMetricsMap, reportId, isComputing,
+    evalMode, results, segmentMetrics, laneMetricsMap, reportId, isComputing, estimateBySpeed, display,
     flightLineVisible, flightType,
     networkLOS, worstIntersectionId,
     setEvalMode, setResult, setSegmentMetric, bulkSetMetrics,
