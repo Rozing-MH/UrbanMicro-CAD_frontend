@@ -1,6 +1,7 @@
 import type { Point2D, RoadNode, RoadSegment } from '@/types/road-network'
 import { distance, projectOnSegment } from './polylineGeometry'
-import { riverInset } from './bayiRiver'
+import { riverInset } from './river'
+import type { River } from './sceneSettings'
 import { cellSize } from './environment'
 import type { EnvironmentRaster } from './environmentRaster'
 
@@ -17,7 +18,7 @@ function sample(x: number, y: number, seed: number) {
   return ((h ^ h >>> 16) >>> 0) / 4294967296
 }
 
-export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegment>, river=false,
+export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegment>, river?:River,
   map?:EnvironmentRaster, autoBuildings=true) {
   const cells = new Map<string,Point2D>()
   const blocked = new Set<string>()
@@ -85,7 +86,7 @@ export function neighborhood(nodes: Iterable<RoadNode>, roads: Iterable<RoadSegm
     if (blocked.has(key) || (!painted && (map?.painted(x,y) || sample(x,y,1)<.13))) continue
     if (map?.nearWater(x,y)) continue
     // 同时留出楼角、接触阴影和滨江步道的宽度。
-    if (river && riverInset({x,y})>-27) {
+    if (river && riverInset(river,{x,y})>-27) {
       // 在样例江面上覆画陆地时，整栋楼都要留在新岸线以内。
       if (!painted || ![-10,10].every(dx=>[-10,10].every(dy=>map?.block(x+dx,y+dy)))) continue
     }

@@ -36,7 +36,7 @@ it('U74 respects streets, water, local erase masks and automatic background swit
   const first = paint(defaultEnvironment,line(100,[0,0]),block)
   const layer = paint(first,line(18,[0,-150],[0,150]),river)
   const map = rasterize(layer.spans,layer)!
-  const lots = neighborhood([],[road],false,map,false)
+  const lots = neighborhood([],[road],undefined,map,false)
   expect(lots.length).toBeGreaterThan(10)
   expect(new Set(lots.map(l=>l.x+','+l.y)).size).toBe(lots.length)
   for (const lot of lots) {
@@ -45,8 +45,8 @@ it('U74 respects streets, water, local erase masks and automatic background swit
     expect(lot.painted).toBe(true)
   }
   const blank = paint(layer,line(110,[0,0]),'ERASE')
-  expect(neighborhood([],[road],false,rasterize(blank.spans,blank)).every(l=>Math.hypot(l.x,l.y)>108)).toBe(true)
-  expect(neighborhood([],[],false,map,false).length).toBeGreaterThan(lots.length)
+  expect(neighborhood([],[road],undefined,rasterize(blank.spans,blank)).every(l=>Math.hypot(l.x,l.y)>108)).toBe(true)
+  expect(neighborhood([],[],undefined,map,false).length).toBeGreaterThan(lots.length)
 })
 
 it('U74 rejects malformed or oversized environment before making a texture',()=>{

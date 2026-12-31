@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
+import type { SceneSettings } from '@/services/sceneSettings'
 import { defaultEnvironment, type Environment } from '@/services/environment'
 import type { TopologyData } from '@/types/road-network'
 import type { RuleData } from '@/types/traffic-rule'
@@ -84,6 +85,7 @@ function readRemote(snapshot: ProjectSnapshot): SceneRebuildResult {
 }
 
 export const useProjectStore = defineStore('project', () => {
+  const sceneSettings = shallowRef<SceneSettings>({})
   const environment = shallowRef(defaultEnvironment)
   function setEnvironment(value:Environment = defaultEnvironment) {
     environment.value = value
@@ -109,7 +111,10 @@ export const useProjectStore = defineStore('project', () => {
 
   function setCurrentProject(meta: ProjectMeta | null): void {
     dismissArrowWarning()
-    if (!meta) setEnvironment()
+    if (!meta) {
+      sceneSettings.value = {}
+      setEnvironment()
+    }
     clearSnapshots()
     projectSession++
     restoreGeneration++
@@ -153,6 +158,7 @@ export const useProjectStore = defineStore('project', () => {
     arrowWarning.value = first
       ? `拓扑与规则箭头冲突（${result.arrowConflicts.length} 处），已采用拓扑箭头。请核对节点 ${first.nodeId}、车道 ${first.laneId}，保存时将同步两处。`
       : ''
+    sceneSettings.value = result.sceneSettings
     setEnvironment(result.environment)
     restoreGeneration++
     const editor = useEditorStateStore()
@@ -217,6 +223,7 @@ export const useProjectStore = defineStore('project', () => {
     const rules = useTrafficRuleStore().serialize(sim.odMatrix, sim.vehicleMix)
     const payload = serializer.serialize(road, rules.ruleSets, sim.odMatrix, sim.vehicleMix)
     payload.ruleData.simulation = sim.options()
+    payload.topologyData.sceneSettings = structuredClone(sceneSettings.value)
     const layer = environment.value
     if (layer.spans.length || !layer.autoBuildings || !layer.autoRiver) payload.topologyData.environment = layer
     return payload
@@ -378,7 +385,7 @@ export const useProjectStore = defineStore('project', () => {
 
   return {
     currentProject, isDirty, isSaving, editRevision, lastSavedAt, projectList, isLoadingList,
-    environment, setEnvironment,
+    sceneSettings, environment, setEnvironment,
     usesLegacyDefaults, arrowWarning, dismissArrowWarning, snapshots, snapshotsTotal, isLoadingSnapshots,
     setCurrentProject, markDirty, markSaved, setProjectList, setLoadingList, updateProjectMeta,
     loadProject, saveProject, saveAs,

@@ -6,7 +6,7 @@
     <SignalMap v-if="mapSignal" :key="mapSignal.light.id" ref="signalMap" :light="mapSignal.light"
       :node="mapSignal.node" :anchor="anchorAt" @focus="focusJunction({nodeId:mapSignal.node.id})" />
     <EnvironmentBrush v-if="editorStore.activeTool==='ENVIRONMENT' && editorStore.showNeighborhood"
-      ref="environmentBrush" :ground="groundGrid" :bayi="hasBayiRiver(roadStore.segments)" />
+      ref="environmentBrush" :ground="groundGrid" />
     <div v-if="editorStore.activeTool === 'ROAD_EDIT'" class="parallel-offset marking-brush"
       role="group" aria-label="道路编辑" @pointerdown.stop @pointerup.stop @pointermove.stop @mousedown.stop @wheel.stop>
       <button type="button" :aria-pressed="!editMode" @click="editMode=null">移动与调弯</button>
@@ -237,7 +237,6 @@ import { useNeighborhood } from '@/composables/useNeighborhood'
 import EnvironmentBrush from './EnvironmentBrush.vue'
 import { useProjectStore } from '@/stores/projectStore'
 import { rasterize } from '@/services/environmentRaster'
-import { hasBayiRiver } from '@/services/bayiRiver'
 import { VEHICLE_COLORS, useVehicleRenderer, type VehicleLane } from '@/composables/useVehicleRenderer'
 import { useCameraControls } from '@/composables/useCameraControls'
 import { useGizmoControls } from '@/composables/useGizmoControls'
@@ -447,11 +446,12 @@ const terrain = computed(()=>{
 })
 function scheduleNeighborhood() {
   const layer = project.environment
-  groundGrid.setRiver(editorStore.showNeighborhood && layer.autoRiver && hasBayiRiver(roadStore.segments))
-  neighborhood.schedule(roadStore.nodes,roadStore.segments,editorStore.showNeighborhood,layer,terrain.value)
+  const river = editorStore.showNeighborhood && layer.autoRiver ? project.sceneSettings.river : undefined
+  groundGrid.setRiver(river)
+  neighborhood.schedule(roadStore.nodes,roadStore.segments,editorStore.showNeighborhood,layer,terrain.value,river)
 }
 watch(terrain,map=>groundGrid.setMask('terrain',map))
-watch([() => roadStore.topologyVersion, () => editorStore.showNeighborhood, () => project.environment],scheduleNeighborhood)
+watch([() => roadStore.topologyVersion, () => editorStore.showNeighborhood, () => project.environment, () => project.sceneSettings],scheduleNeighborhood)
 
 function genId(): string {
   return Math.random().toString(36).slice(2, 11) + Date.now().toString(36)
@@ -3264,12 +3264,13 @@ function fitTemplate({viaduct}: {viaduct?:boolean}): void {
   const radius = sphere.radius + 12
   spherical.set(THREE.MathUtils.clamp(radius / Math.sin(halfFov), 40, 2000), Math.PI / 6, 0)
   // 桥头样例向四周伸出长引道。按投影边界留白，避免近端被底栏截断。
-  if (roadStore.segments.has('gannan') || roadStore.segments.has('bayi')) {
-    const phi=.38, tan=Math.tan(THREE.MathUtils.degToRad(camera.fov/2))
+  const framing = project.sceneSettings.framing
+  if (framing) {
+    const {phi,padding}=framing, tan=Math.tan(THREE.MathUtils.degToRad(camera.fov/2))
     const distance=points.reduce((max,p)=>{
       const x=p.x-target.x,y=p.y-target.y,z=p.z-target.z
       const extent=Math.max(Math.abs(x)/camera.aspect,Math.abs(y*Math.sin(phi)-z*Math.cos(phi)))
-      return Math.max(max,y*Math.cos(phi)+z*Math.sin(phi)+extent*1.12/tan)
+      return Math.max(max,y*Math.cos(phi)+z*Math.sin(phi)+extent*padding/tan)
     },40)
     spherical.set(Math.min(2000,distance),phi,0)
   }

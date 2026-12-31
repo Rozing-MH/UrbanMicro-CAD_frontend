@@ -1,4 +1,5 @@
 import { checkOptions } from '@/types/simulation'
+import { readSceneSettings } from '@/services/sceneSettings'
 import { checkEnvironment } from '@/services/environment'
 import type { RoadNetwork } from '@/types/road-network'
 import type { TrafficRuleSetData } from '@/types/traffic-rule'
@@ -52,6 +53,7 @@ export class SceneSerializer {
 
     return {
       network,
+      sceneSettings: readSceneSettings(payload.topologyData?.sceneSettings, network.segments),
       environment,
       simulation,
       ruleSets,

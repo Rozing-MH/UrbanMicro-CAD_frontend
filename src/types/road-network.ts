@@ -246,6 +246,7 @@ export interface AngleAnnotation {
 // ============================================================
 
 export interface TopologyData {
+  sceneSettings?: import('@/services/sceneSettings').SceneSettings
   environment?: import('@/services/environment').Environment
   version: number
   nodes: RoadNode[]

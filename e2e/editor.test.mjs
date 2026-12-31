@@ -777,7 +777,7 @@ test('U72: Bayi delay and LOS estimates and lane signs on Yangming',async t=>{
 
 test('U70: Gan River stays below the Bayi bridge and clear of the riverside streets',async t=>{
   const {page,errors}=await drawingFixture(t)
-  const visible=()=>page.evaluate(()=>world.getObjectByName('ground').material.uniforms.showRiver.value)
+  const visible=()=>page.evaluate(()=>world.getObjectByName('ground').material.uniforms.riverCount.value>0)
   assert.equal(await visible(),false)
   await loadInterchange(page,'bayi')
   await page.waitForFunction(()=>world.getObjectByName('buildings'))
@@ -802,7 +802,8 @@ test('U70: Gan River stays below the Bayi bridge and clear of the riverside stre
   const water=await sample()
   assert.ok(water>60)
   const issues=await page.evaluate(async()=>{
-    const {riverInset}=await import('/src/services/bayiRiver.ts')
+    const {riverInset:inset}=await import('/src/services/river.ts')
+    const riverInset=p=>inset(projectStore.sceneSettings.river,p)
     const problems=[]
     const buildings=world.getObjectByName('buildings')
     const matrix=buildings.matrix.clone()

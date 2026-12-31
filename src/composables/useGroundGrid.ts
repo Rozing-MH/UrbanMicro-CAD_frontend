@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { type Ref } from 'vue'
-import { riverSections } from '@/services/bayiRiver'
+import { MAX_RIVER_SECTIONS, type River } from '@/services/sceneSettings'
+import { riverAxis } from '@/services/river'
 import { cellSize, type BrushMode } from '@/services/environment'
 import type { EnvironmentRaster } from '@/services/environmentRaster'
 
@@ -56,13 +57,6 @@ function skyMaterial(horizon: THREE.Color, grain: THREE.Texture) {
   })
 }
 
-// 与建筑避让使用相同的分段三次插值。岸线直接画在地面下层，网格仍可覆盖水面。
-const bankOffsets=()=>riverSections.map(([s,near,far],i)=>{
-  if (!i) return `vec2 banks = vec2(${near},${far});`
-  const [prev,a,b]=riverSections[i-1]
-  return `banks += vec2(${near-a},${far-b}) * smoothstep(${prev.toFixed(2)},${s.toFixed(2)},st.x);`
-}).join('\n')
-
 function groundMaterial(horizon: THREE.Color) {
   return new THREE.ShaderMaterial({
     depthWrite:false,
@@ -73,7 +67,9 @@ function groundMaterial(horizon: THREE.Color) {
       light:{value:new THREE.Color(0x41585b)},
       lineColor:{value:new THREE.Color(0x7397b5)},
       showGrid:{value:true},
-      showRiver:{value:false},
+      riverCount:{value:0},
+      riverFrame:{value:new THREE.Vector4(0,0,1,0)},
+      sections:{value:new Float32Array(MAX_RIVER_SECTIONS*3)},
       terrain:{value:null}, terrainBox:{value:new THREE.Vector4()},
       trail:{value:null}, trailBox:{value:new THREE.Vector4()},
       brush:{value:new THREE.Vector3()}, ink:{value:new THREE.Color()},
@@ -92,7 +88,9 @@ function groundMaterial(horizon: THREE.Color) {
       uniform sampler2D grain;
       uniform vec3 dark, light, horizon, lineColor;
       uniform bool showGrid;
-      uniform bool showRiver;
+      uniform int riverCount;
+      uniform vec4 riverFrame;
+      uniform vec3 sections[${MAX_RIVER_SECTIONS}];
       uniform sampler2D terrain, trail;
       uniform vec4 terrainBox, trailBox;
       uniform vec3 brush, ink;
@@ -132,10 +130,18 @@ function groundMaterial(horizon: THREE.Color) {
                    + .18*texture2D(grain,p/530.).r
                    + .12*texture2D(grain,rotate*p/37.).r;
         vec3 base = mix(dark,light,tone);
-        vec2 st = vec2(2.*p.y-p.x,-2.*p.x-p.y-300.) / sqrt(5.);
+        vec2 delta = p-riverFrame.xy;
+        vec2 axis = riverFrame.zw;
+        vec2 st = vec2(dot(delta,axis),dot(delta,vec2(-axis.y,axis.x)));
         vec3 soil = base;
-        if (showRiver) {
-          ${bankOffsets()}
+        if (riverCount>0) {
+          vec2 banks = sections[0].yz;
+          for (int i=1;i<${MAX_RIVER_SECTIONS};i++) {
+            if (i>=riverCount) break;
+            vec3 a=sections[i-1], b=sections[i];
+            banks = mix(a.yz,b.yz,smoothstep(a.x,b.x,st.x));
+            if (st.x<=b.x) break;
+          }
           base = river(st,base,tone,min(st.y-banks.x,banks.y-st.y));
         }
         if (terrainBox.z>0.) {
@@ -252,8 +258,13 @@ export function useGroundGrid(scene: Ref<THREE.Scene | null>) {
   function setAxesVisible(visible: boolean) {
     if (axis) axis.visible = visible
   }
-  function setRiver(visible:boolean) {
-    if (ground) ground.material.uniforms.showRiver.value=visible
+  function setRiver(river?:River) {
+    if (!ground) return
+    const {riverCount,riverFrame,sections} = ground.material.uniforms
+    riverCount.value = river?.sections.length ?? 0
+    if (!river) return void riverFrame.value.set(0,0,1,0)
+    riverFrame.value.set(...river.origin,...riverAxis(river))
+    river.sections.forEach((row,i)=>sections.value.set(row,i*3))
   }
   return { init, setVisible, setAxesVisible, setRiver, setMask, cursor, dispose }
 }

@@ -2,7 +2,8 @@ import * as THREE from 'three'
 import type { Ref } from 'vue'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { districtNames, neighborhood } from '@/services/neighborhood'
-import { hasBayiRiver, riverInset } from '@/services/bayiRiver'
+import { riverInset } from '@/services/river'
+import type { River } from '@/services/sceneSettings'
 import { roadSections } from '@/services/roadElevation'
 import { areaAnchors, type Environment } from '@/services/environment'
 import type { EnvironmentRaster } from '@/services/environmentRaster'
@@ -116,15 +117,15 @@ function buildingShadows(count: number) {
 }
 
 // 按桥面实际宽度和高程投影，主桥和骑行道合批，沿两侧和岸线淡出。
-function bridgeShadows(roads:Iterable<RoadSegment>) {
+function bridgeShadows(roads:Iterable<RoadSegment>,river:River) {
   const positions:number[]=[], colors:number[]=[], indices:number[]=[]
   for (const road of roads) {
-    if (road.elevation?.mode!=='BRIDGE' || !road.centerLine.some(p=>riverInset(p)>0)) continue
+    if (road.elevation?.mode!=='BRIDGE' || !road.centerLine.some(p=>riverInset(river,p)>0)) continue
     const half=road.profile.totalWidth/2
     for (const [i,section] of roadSections(road.centerLine,road.elevation).entries()) {
       const {x,y,nx,ny,z}=section
       const shift=Math.max(0,z)*.5
-      const alpha=THREE.MathUtils.smoothstep(riverInset(section),0,20)*Math.min(.46,shift*.15)
+      const alpha=THREE.MathUtils.smoothstep(riverInset(river,section),0,20)*Math.min(.46,shift*.15)
       const base=positions.length/3
       for (const [j,d] of [half+4,half*.7,-half*.7,-half-4].entries()) {
         positions.push(x-shift+d*nx,0,y-shift+d*ny)
@@ -168,8 +169,7 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
     labels.length = 0
   }
 
-  function populate(nodes: Map<string,RoadNode>, segments: Map<string,RoadSegment>,layer:Environment,map:EnvironmentRaster) {
-    const river = layer.autoRiver && hasBayiRiver(segments)
+  function populate(nodes: Map<string,RoadNode>, segments: Map<string,RoadSegment>,layer:Environment,map:EnvironmentRaster,river?:River) {
     const lots = neighborhood(nodes.values(),segments.values(),river,map,layer.autoBuildings)
     if (!scene.value || (!lots.length && !layer.areas.length && !river)) return
     const anchors = areaAnchors(layer)
@@ -181,7 +181,7 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
       group.add(label)
     }
     scene.value.add(group)
-    const bridge = river && bridgeShadows(segments.values())
+    const bridge = river && bridgeShadows(segments.values(),river)
     if (bridge) group.add(bridge)
     if (!lots.length) return
     const matrix = new THREE.Matrix4()
@@ -208,9 +208,9 @@ export function useNeighborhood(scene: Ref<THREE.Scene|null>) {
     }
   }
 
-  function schedule(nodes:Map<string,RoadNode>,segments:Map<string,RoadSegment>,show:boolean,layer:Environment,map:EnvironmentRaster) {
+  function schedule(nodes:Map<string,RoadNode>,segments:Map<string,RoadSegment>,show:boolean,layer:Environment,map:EnvironmentRaster,river?:River) {
     clear()
-    if (show && (segments.size || map)) timer = setTimeout(()=>populate(nodes,segments,layer,map),180)
+    if (show && (segments.size || map)) timer = setTimeout(()=>populate(nodes,segments,layer,map,river),180)
   }
 
   const projected = new THREE.Vector3()

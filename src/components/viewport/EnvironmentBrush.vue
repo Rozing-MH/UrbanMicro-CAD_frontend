@@ -26,7 +26,7 @@
     </label>
     <div class="options">
       <label><input type="checkbox" :checked="layer.autoBuildings" @change="toggle('autoBuildings')" /> 自动楼群</label>
-      <label v-if="bayi"><input type="checkbox" :checked="layer.autoRiver" @change="toggle('autoRiver')" /> 样例赣江</label>
+      <label v-if="project.sceneSettings.river"><input type="checkbox" :checked="layer.autoRiver" @change="toggle('autoRiver')" /> 样例{{ project.sceneSettings.river.name }}</label>
       <span v-else>{{ layer.areas.length }} 个手绘区域</span>
     </div>
   </section>
@@ -43,7 +43,7 @@ import { useProjectStore } from '@/stores/projectStore'
 import { useEditorStateStore } from '@/stores/editorStateStore'
 import type { Point2D } from '@/types/road-network'
 
-const props = defineProps<{ground: ReturnType<typeof useGroundGrid>; bayi:boolean}>()
+const props = defineProps<{ground: ReturnType<typeof useGroundGrid>}>()
 const editor = useEditorStateStore()
 const project = useProjectStore()
 const layer = computed(()=>project.environment)

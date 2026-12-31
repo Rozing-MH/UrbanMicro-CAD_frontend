@@ -2,7 +2,8 @@ import type { CrossSectionProfile, Point2D, RoadNode, RoadSegment, TopologyData 
 import type { RuleData } from '@/types/traffic-rule'
 import { recalculateBoundary } from '@/services/topologyHealingService'
 import { sectionWidth, type MainLaneCount } from '@/utils/roadProfiles'
-import { riverOutline } from '@/services/bayiRiver'
+import { riverOutline } from '@/services/river'
+import { catalogSettings, type CatalogSettings } from '@/services/sceneSettings'
 import type { SceneSerializer } from './scene-serializer'
 import { readProjectData } from './project-file'
 
@@ -62,6 +63,7 @@ export interface CatalogScene {
   counts: MainLaneCount[]
   viewBox?: string
   river?: boolean
+  sceneSettings?: CatalogSettings
   variants: Record<string,{topologyData:Omit<TopologyData,'segments'> & {
     segments:(Omit<RoadSegment,'profile'> & {profileId:string})[]
   }; ruleData:RuleData}>
@@ -76,12 +78,13 @@ function resolveVariant(data:CatalogScene, count:MainLaneCount, profiles:CrossSe
     if (!profile || 'profile' in segment) throw new Error('样例横断面引用无效：'+profileId)
     return {...segment,profile:structuredClone(profile)}
   })
-  return structuredClone({...variant,topologyData:{...variant.topologyData,segments}})
+  return structuredClone({...variant,topologyData:{...variant.topologyData,segments,sceneSettings:catalogSettings(data)}})
 }
 
 export function catalogPreview(asset:CatalogScene, profiles:CrossSectionProfile[]) {
   const {topologyData} = resolveVariant(asset,asset.counts[0],profiles)
-  return {box:asset.viewBox, river:asset.river ? riverOutline() : undefined,
+  const river = topologyData.sceneSettings.river
+  return {box:asset.viewBox, river:river ? riverOutline(river) : undefined,
     lines:topologyData.segments.map(s=>({id:s.id,main:s.profile.lanes.length>1,
       bike:s.profile.lanes.every(l=>l.type==='BIKE'),
       points:s.centerLine.map(p=>Math.round(p.x)+','+Math.round(p.y)).join(' ')}))}
