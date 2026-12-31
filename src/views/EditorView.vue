@@ -1,6 +1,10 @@
 <template>
-  <div class="editor-page">
+  <div class="editor-page" :inert="sessionLocked" :class="{ locked: sessionLocked }">
     <TopToolbar @save="onSave" @save-as="openCopy" />
+    <div v-if="project.arrowWarning" class="arrow-warning" role="alert">
+      <span>{{ project.arrowWarning }}</span>
+      <button @click="project.dismissArrowWarning">知道了</button>
+    </div>
     <dialog ref="copyDialog" class="copy-dialog" aria-labelledby="copy-title" @keydown.stop
       @cancel="project.isSaving && $event.preventDefault()">
       <form @submit.prevent="submitCopy">
@@ -85,6 +89,7 @@ import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { useSimulationStore } from '@/stores/simulationStore'
 import { historyStack } from '@/commands/HistoryStack'
 import { disposeWorkers } from '@/workers'
+import { sessionLocked } from '@/api/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -226,6 +231,7 @@ async function onSave(): Promise<void> {
 }
 
 function onGlobalKeyDown(event: KeyboardEvent): void {
+  if (sessionLocked.value) return
   if ((event.ctrlKey || event.metaKey) && event.key === 's') {
     event.preventDefault()
     void onSave()
@@ -238,6 +244,12 @@ function backToDashboard(): void {
 </script>
 
 <style scoped>
+.locked, .locked :deep(dialog) { visibility: hidden; }
+.arrow-warning {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  overflow-wrap: anywhere; padding: 6px 12px; background: #433520; color: #ffdc92;
+}
+.arrow-warning button { flex: none; border: none; background: transparent; color: inherit; text-decoration: underline; }
 .copy-dialog {
   margin: auto; padding: 24px; width: min(400px, 92vw); border-radius: 8px;
   background: var(--color-bg-panel); color: var(--color-text-primary); border: 1px solid var(--color-border);

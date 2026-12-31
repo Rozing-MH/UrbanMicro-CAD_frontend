@@ -17,11 +17,6 @@
           <input v-model="username" type="text" required autocomplete="username" :disabled="loading" />
         </label>
 
-        <label v-if="mode === 'register'" class="field">
-          <span class="label">邮箱</span>
-          <input v-model="email" type="email" required autocomplete="email" :disabled="loading" />
-        </label>
-
         <label class="field">
           <span class="label">密码</span>
           <input v-model="password" type="password" required autocomplete="current-password" :disabled="loading" />
@@ -48,7 +43,6 @@ const mode = ref<Mode>('login')
 
 const username = ref('')
 const password = ref('')
-const email = ref('')
 const errorMessage = ref('')
 const loading = ref(false)
 
@@ -56,14 +50,10 @@ async function onSubmit(): Promise<void> {
   errorMessage.value = ''
   loading.value = true
   try {
-    if (mode.value === 'login') {
-      await authApi.login({ username: username.value, password: password.value })
-      location.href = '/dashboard'
-    } else {
-      await authApi.register({ username: username.value, password: password.value, email: email.value })
-      await authApi.login({ username: username.value, password: password.value })
-      location.href = '/dashboard'
-    }
+    const credentials = { username: username.value, password: password.value }
+    if (mode.value === 'register') await authApi.register(credentials)
+    await authApi.login(credentials)
+    location.href = '/dashboard'
   } catch (err) {
     errorMessage.value = err instanceof Error ? err.message : '操作失败'
   } finally {

@@ -29,7 +29,7 @@ Object.assign(window, {road:useRoadNetworkStore(), sim:useSimulationStore(), rul
   }})
 `
 
-export function runProjectTest(exercise, port = 5177) {
+export function runProjectTest(exercise, port = 5177, backendOptions) {
   return withP01Backend(async (target,sql) => {
     const server = await createServer({
       root:fileURLToPath(new URL('../',import.meta.url)),cacheDir:'e2e/.cache/p01',
@@ -49,5 +49,5 @@ export function runProjectTest(exercise, port = 5177) {
       await browser?.close()
       await server.close()
     }
-  })
+  }, backendOptions)
 }

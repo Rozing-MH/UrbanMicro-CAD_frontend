@@ -88,6 +88,7 @@ after(async () => {
 
 async function openEditor(t, isolated = true, empty = false, templates = []) {
   const page = await browser.newPage({ viewport: { width: 1510, height: 910 } })
+  await page.addInitScript(() => localStorage.setItem('urbanmicro_jwt', 'editor-fixture'))
   t.after(() => page.close())
   page.setDefaultTimeout(12000)
   const errors = []

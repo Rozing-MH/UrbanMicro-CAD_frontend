@@ -157,7 +157,6 @@ await runProjectTest(async(page,base,sql)=>{
   await page.goto(base+'login')
   await page.locator('.tab').last().click()
   await page.locator('input[type=text]').fill('manual_flow')
-  await page.locator('input[type=email]').fill('flow@example.invalid')
   await page.locator('input[type=password]').fill(crypto.randomUUID())
   await page.locator('.submit-btn').click()
   await page.getByText('+ 新建项目').click()

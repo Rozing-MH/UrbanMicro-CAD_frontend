@@ -29,6 +29,7 @@ export interface SceneRebuildResult {
   readonly requiresMeshRebuild: boolean
   /** legacy 规则数据中的车道箭头 → 调用方路由到 roadNetworkStore.setLaneArrow() */
   readonly pendingLaneArrows: LaneArrow[]
+  readonly arrowConflicts: LaneArrow[]
 }
 
 /** 当前序列化格式版本号 */

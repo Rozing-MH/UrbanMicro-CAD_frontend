@@ -162,8 +162,12 @@ async function onDeleteProject(id: string, name: string): Promise<void> {
 }
 
 async function onLogout(): Promise<void> {
-  await authApi.logout()
-  await router.push('/login')
+  // 会话切换由 App 统一处理，迟到的退出响应不能把新账号带回登录页。
+  try {
+    await authApi.logout()
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : '退出失败'
+  }
 }
 
 function formatDate(iso: string): string {

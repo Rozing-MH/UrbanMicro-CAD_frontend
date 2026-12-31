@@ -39,6 +39,30 @@ function exported(): ProjectExportData {
 }
 
 describe('U77-B 工程写入', () => {
+  it('旧档按拓扑优先合并，单侧箭头补齐，方向顺序不影响冲突判断', () => {
+    const project = useProjectStore()
+    const file = exported()
+    const topology = { laneId: 's:lane:1', nodeId: 'a', allowedDirections: ['LEFT', 'RIGHT'] as const, isManualOverride: true }
+    const group = file.ruleData.ruleSets.find(set => set.nodeId === 'a')!
+    group.laneArrows = [{ ...topology, allowedDirections: ['RIGHT', 'LEFT'] }]
+    function read() {
+      project.importFromJson(JSON.stringify(file))
+      const result = exported()
+      expect(result.ruleData.ruleSets.flatMap(set => set.laneArrows)).toEqual(result.topologyData.laneArrows)
+      return result.topologyData.laneArrows
+    }
+    expect(read()).toEqual(group.laneArrows)
+    file.topologyData.laneArrows = [{ ...topology, allowedDirections: [...topology.allowedDirections] }]
+    expect(read()).toEqual([topology])
+    expect(project.arrowWarning).toBe('')
+    group.laneArrows[0].isManualOverride = false
+    expect(read()).toEqual([topology])
+    expect(project.arrowWarning).toContain(topology.laneId)
+    group.laneArrows = []
+    expect(read()).toEqual([topology])
+    expect(project.arrowWarning).toBe('')
+  })
+
   it.each([undefined, { id: 'other', version: 4 }, { id: 'p1', version: 3 }, { id: 'p1', version: 5 }])(
     '拒绝没有明确确认本次版本的保存响应 %j', async data => {
       const project = useProjectStore()

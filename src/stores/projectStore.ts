@@ -96,6 +96,8 @@ export const useProjectStore = defineStore('project', () => {
 
   // ---- 快照列表状态 ----
   const usesLegacyDefaults = ref(false)
+  const arrowWarning = ref('')
+  function dismissArrowWarning() { arrowWarning.value = '' }
   const snapshots = ref<SnapshotInfo[]>([])
   const snapshotsTotal = ref(0)
   const isLoadingSnapshots = ref(false)
@@ -106,6 +108,7 @@ export const useProjectStore = defineStore('project', () => {
   let restoreGeneration = 0
 
   function setCurrentProject(meta: ProjectMeta | null): void {
+    dismissArrowWarning()
     if (!meta) setEnvironment()
     clearSnapshots()
     projectSession++
@@ -122,6 +125,7 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function markSaved(): void {
+    dismissArrowWarning()
     isDirty.value = false
     lastSavedAt.value = new Date().toISOString()
   }
@@ -145,6 +149,10 @@ export const useProjectStore = defineStore('project', () => {
    * 提取公共逻辑，避免 3 处重复。
    */
   function applySceneResult(result: SceneRebuildResult): void {
+    const [first] = result.arrowConflicts
+    arrowWarning.value = first
+      ? `拓扑与规则箭头冲突（${result.arrowConflicts.length} 处），已采用拓扑箭头。请核对节点 ${first.nodeId}、车道 ${first.laneId}，保存时将同步两处。`
+      : ''
     setEnvironment(result.environment)
     restoreGeneration++
     const editor = useEditorStateStore()
@@ -371,7 +379,7 @@ export const useProjectStore = defineStore('project', () => {
   return {
     currentProject, isDirty, isSaving, editRevision, lastSavedAt, projectList, isLoadingList,
     environment, setEnvironment,
-    usesLegacyDefaults, snapshots, snapshotsTotal, isLoadingSnapshots,
+    usesLegacyDefaults, arrowWarning, dismissArrowWarning, snapshots, snapshotsTotal, isLoadingSnapshots,
     setCurrentProject, markDirty, markSaved, setProjectList, setLoadingList, updateProjectMeta,
     loadProject, saveProject, saveAs,
     fetchSnapshots, loadSnapshot, clearSnapshots,

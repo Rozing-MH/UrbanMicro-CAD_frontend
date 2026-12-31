@@ -1,4 +1,4 @@
-export { default as apiClient, getToken, setToken, clearToken } from './client'
+export { default as apiClient, getToken } from './client'
 export type { ApiResponse } from './client'
 export { authApi } from './authApi'
 export type { LoginRequest, LoginResponse, RegisterRequest } from './authApi'

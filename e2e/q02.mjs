@@ -39,7 +39,6 @@ async function client(target, dist, exercise) {
       await page.goto(server.resolvedUrls.local[0] + 'login')
       if (register) {
         await page.locator('.tab').last().click()
-        await page.locator('input[type=email]').fill(username + '@example.invalid')
       }
       await page.locator('input[type=text]').fill(username)
       await page.locator('input[type=password]').fill(password)

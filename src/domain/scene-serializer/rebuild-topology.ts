@@ -116,7 +116,7 @@ export function rebuildTopology(topologyData: TopologyData): RoadNetwork {
   const segments = new Map(topologyData.segments.map((s) => [s.id, sanitizeSegment(s, nodes)]))
   const lanes = new Map(topologyData.lanes.map((l) => [l.id, l]))
   const laneArrows = new Map(
-    (topologyData.laneArrows ?? []).map((a) => [laneArrowKey(a), a]),
+    (topologyData.laneArrows ?? []).map((a) => [laneArrowKey(a), { ...a, isManualOverride: a.isManualOverride ?? true }]),
   )
   const halfEdges = new Map(
     (topologyData.halfEdges ?? []).map((e) => [e.id, { ...e, laneIndex: e.laneIndex ?? 0 }]),

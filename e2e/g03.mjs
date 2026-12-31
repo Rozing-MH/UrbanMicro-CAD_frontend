@@ -11,7 +11,6 @@ await runProjectTest(async (page, base) => {
   await page.goto(base + 'login')
   await page.locator('.tab').last().click()
   await page.locator('input[type=text]').fill('g03_demo')
-  await page.locator('input[type=email]').fill('g03@example.invalid')
   await page.locator('input[type=password]').fill(randomUUID())
   await page.locator('.submit-btn').click()
   await page.getByText('+ 新建项目').click()

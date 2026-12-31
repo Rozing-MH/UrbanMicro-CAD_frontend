@@ -39,6 +39,14 @@ export class SceneSerializer {
 
     const network = rebuildTopology(migrated.topologyData)
     const { ruleSets, odMatrix, vehicleMix, pendingLaneArrows } = rebuildRules(migrated.ruleData)
+    const arrowConflicts = pendingLaneArrows.filter(rule => {
+      const arrow = network.laneArrows.get(laneArrowKey(rule))
+      if (!arrow) return false
+      const directions = new Set(arrow.allowedDirections)
+      return (arrow.isManualOverride ?? true) !== rule.isManualOverride ||
+        directions.size !== new Set(rule.allowedDirections).size ||
+        rule.allowedDirections.some(direction => !directions.has(direction))
+    })
 
     const requiresMeshRebuild = migrated.topologyData.segments.length > 0
 
@@ -51,6 +59,7 @@ export class SceneSerializer {
       vehicleMix,
       requiresMeshRebuild,
       // 拓扑里的箭头保留手动标记，仅用旧规则补缺。
+      arrowConflicts,
       pendingLaneArrows: pendingLaneArrows.filter(arrow => !network.laneArrows.has(laneArrowKey(arrow))),
     }
   }
