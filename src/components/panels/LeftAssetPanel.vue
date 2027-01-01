@@ -88,14 +88,16 @@
     </div>
 
     <div v-else-if="activeTab === 'assets'" class="panel-content">
-      <label class="lane-count">
-        双向主线
+      <label v-if="laneOptions.length" class="lane-count">
+        主线车道数
         <select v-model="mainLanes" class="lane-select" aria-label="样例主线车道数">
-          <option v-for="n in [2,4,6]" :key="n" :value="n">{{ n }} 车道（各 {{ n/2 }}）</option>
+          <option v-for="n in laneOptions" :key="n" :value="n">{{ n }} 车道</option>
         </select>
       </label>
-      <p class="lane-hint">适用于标准十字、通用立交和中式高架。桥头立交主线固定，八一大桥预设小客车和自行车，赣州预设小客车。</p>
-      <p v-if="assetsFailed" class="lane-hint">在线样例加载失败。</p>
+      <p v-if="laneOptions.length" class="lane-hint">只切换标有车道数的样例。其余样例使用各自的固定配置。</p>
+      <p v-if="assetsError" class="lane-hint" role="alert">{{ assetsError }}</p>
+      <button v-if="assetsError || assets.some(a=>a.counts?.length===0)" class="toggle-editor-btn"
+        :disabled="loadingAssets" @click="reloadCatalog">刷新目录</button>
       <p v-if="sectionError" class="lane-hint" role="alert">{{ sectionError }}</p>
       <!-- Category filter -->
       <div v-if="assetCategories.length > 1" class="category-filter">
@@ -114,7 +116,7 @@
       </div>
       <ul v-else class="asset-grid">
         <li v-for="a in filteredAssets" :key="a.id" class="asset-card">
-          <button class="asset-load-btn" :title="'加载到当前工程 · ' + a.name" @click="onLoadAsset(a.id, a.name, sampleLanes(a))">
+          <button class="asset-load-btn" :title="'加载到当前工程 · ' + a.name" :disabled="!!optionError(a)" @click="onLoadAsset(a)">
             <svg v-if="previews[a.id]" class="bridge-preview" :viewBox="previews[a.id].box" aria-hidden="true">
               <polygon v-if="previews[a.id].river" :points="previews[a.id].river" fill="#155779" stroke="none" />
               <polyline v-for="line in previews[a.id].lines" :key="line.id" :points="line.points"
@@ -123,9 +125,10 @@
             <span class="asset-card-info">
               <span class="asset-card-name">{{ a.name }}</span>
               <span v-if="a.roads" class="asset-card-meta">{{ a.roads }}</span>
-              <span v-if="a.name !== categoryName(a.category)" class="asset-card-meta">{{ a.detail ?? categoryName(a.category) }}</span>
+              <span v-if="a.detail || a.name !== categoryName(a.category)" class="asset-card-meta">{{ a.detail ?? categoryName(a.category) }}</span>
+              <span v-if="optionError(a)" class="asset-card-meta">{{ optionError(a) }}</span>
             </span>
-            <span v-if="sampleLanes(a)>2" class="lane-badge">{{ sampleLanes(a) }} 车道</span>
+            <span v-if="a.counts && a.counts.length>1 && sampleLanes(a)" class="lane-badge">{{ sampleLanes(a) }} 车道</span>
             <LoaderIcon v-if="pendingAsset === a.id" :size="16" class="spin" />
             <PlusIcon v-else :size="16" />
           </button>
@@ -204,7 +207,8 @@
 
 <script setup lang="ts">
 import { catalogPreview, type CatalogScene } from '@/domain/scene-serializer/template-scene'
-import { skippedSystemSections } from '@/services/systemCatalog'
+import { useCatalogStore } from '@/stores/catalogStore'
+import { sessionGeneration } from '@/api/client'
 import type { AssetSummary } from '@/api/templateApi'
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, type Component } from 'vue'
 import {
@@ -231,7 +235,7 @@ import { useCrossSectionEditorStore } from '@/stores/crossSectionEditorStore'
 import { templateApi } from '@/api/templateApi'
 import { storeEventBus } from '@/stores/storeEventBus'
 import { useProjectStore } from '@/stores/projectStore'
-import { type MainLaneCount, isRampProfile, approachPlan, systemProfiles, replaceCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
+import { DEFAULT_PROFILE, isRampProfile, approachPlan, registerCrossSectionProfiles, getProfileById } from '@/utils/roadProfiles'
 import { turnLabel } from '@/services/laneMovements'
 import type { CrossSectionProfile, LaneDef } from '@/types/road-network'
 import DirectionalFlow from './DirectionalFlow.vue'
@@ -267,15 +271,27 @@ const assets = ref<AssetSummary[]>([])
 const previews = shallowRef<Record<string,ReturnType<typeof catalogPreview>>>({})
 const sectionError = ref('')
 const loadingAssets = ref(false)
-const assetCategories = ref<string[]>([])
-const mainLanes = ref<MainLaneCount>(2)
-function sampleLanes(asset:AssetSummary): MainLaneCount {
-  return asset.counts?.includes(mainLanes.value) ? mainLanes.value : 2
+const catalog = useCatalogStore()
+const assetCategories = computed(()=>[...new Set(assets.value.map(a=>a.category).filter(Boolean))])
+const laneOptions = computed(()=>[...new Set(assets.value.flatMap(a=>
+  a.counts && a.counts.length>1 ? a.counts : []))].sort((a,b)=>a-b))
+const mainLanes = ref<number>()
+watch(laneOptions, options=>{
+  if (options.length && (!mainLanes.value || !options.includes(mainLanes.value))) mainLanes.value = options[0]
+})
+function sampleLanes(asset:AssetSummary) {
+  const counts = asset.counts
+  if (!counts || counts.length<=1) return counts?.[0]
+  return mainLanes.value && counts.includes(mainLanes.value) ? mainLanes.value : undefined
+}
+function optionError(asset:AssetSummary) {
+  if (!asset.counts || sampleLanes(asset)!==undefined) return ''
+  return asset.counts.length ? '可选主线：'+asset.counts.join('、')+' 车道' : '缺少可用的主线选项，请检查样例目录'
 }
 const selectedCategory = ref('')
 const pendingAsset = ref('')
 let assetRequest = 0
-const assetsFailed = ref(false)
+const assetsError = ref('')
 const categories: Record<string, string> = {
   BRIDGE_INTERCHANGE:'桥头立交',
   BASIC_INTERSECTION: '基础路口', ROUNDABOUT: '环岛', CLOVERLEAF: '苜蓿叶立交',
@@ -366,8 +382,11 @@ function onDragStart(ev: DragEvent, id: string): void {
 
 const projectStore = useProjectStore()
 
-async function onLoadAsset(templateId: string, templateName: string, count: MainLaneCount): Promise<void> {
-  if (count>2) templateName += ' · 双向' + count + '车道'
+async function onLoadAsset(asset:AssetSummary): Promise<void> {
+  const templateId = asset.id
+  const count = sampleLanes(asset)
+  if (optionError(asset)) return
+  const templateName = asset.name + (asset.counts && asset.counts.length>1 ? ' · '+count+' 车道' : '')
   if (pendingAsset.value === templateId) return
   const confirmed = window.confirm(`加载模板「${templateName}」将替换当前场景，未保存的修改将丢失。是否继续？`)
   if (!confirmed) return
@@ -445,53 +464,80 @@ function onTemplateSaved({ profile }: { profile: CrossSectionProfile }): void {
   search.value = ''
 }
 
-onMounted(async () => {
-  storeEventBus.on('cross-section:template-saved', onTemplateSaved)
-  loading.value = true
-  const request = assetRequest
-  const defaults = systemProfiles()
-  const skipped = [...skippedSystemSections]
-  const personal = await templateApi.listCustomSections(names => skipped.push(...names)).catch(()=>{
-    sectionError.value = '个人横断面加载失败，请刷新重试'
-    return []
-  })
-  if (request !== assetRequest) return
-  if (skipped.length) {
-    sectionError.value += ' 以下横断面格式无效，未载入：' + skipped.join('、')
-  }
-  const merged = new Map(defaults.map(p => [p.id, p]))
-  for (const p of [...personal, ...profiles.value]) {
-    if (!merged.has(p.id)) merged.set(p.id, p)
-  }
-  profiles.value = [...merged.values()]
-  replaceCrossSectionProfiles([...merged.values()])
-  loading.value = false
+onMounted(() => storeEventBus.on('cross-section:template-saved', onTemplateSaved))
+
+async function reloadCatalog() {
   loadingAssets.value = true
   try {
-    const list = await templateApi.listAssets()
-    const results = await Promise.all(list.filter(a=>a.viewBox).map(async a=>{
-      try {
-        const template = await templateApi.getTemplate(a.id)
-        return [a.id,catalogPreview(template?.snapshotData as CatalogScene,defaults)] as const
-      } catch {
-        sectionError.value ||= '部分样例预览不可用，请检查断面和模板数据'
-        return null
-      }
-    }))
-    if (request !== assetRequest) return
-    previews.value = Object.fromEntries(results.filter(r=>r!==null))
-    assets.value = list
-  } catch {
-    assetsFailed.value = true
-    assets.value = []
-  } finally {
+    await catalog.open()
+  } catch (error) {
+    assetsError.value = error instanceof Error ? error.message : '目录刷新失败'
     loadingAssets.value = false
   }
+}
 
-  // Extract distinct categories from loaded assets
-  const cats = new Set(assets.value.map(a => a.category).filter(Boolean))
-  assetCategories.value = [...cats]
+watch(sessionGeneration, async () => {
+  catalog.close()
+  assets.value = []
+  profiles.value = []
+  previews.value = {}
+  try {
+    await catalog.open()
+  } catch {
+    sectionError.value = assetsError.value = '登录后目录加载失败，请刷新重试'
+  }
 })
+
+watch(()=>catalog.directory, async (dir,previous,onCleanup)=>{
+  if (!dir) return
+  let stale = false
+  onCleanup(()=>{ stale=true })
+  if (!previous || editor.activeProfileId===previous.settings.defaultProfileId ||
+      previous.profiles.some(p=>p.id===editor.activeProfileId) && !dir.profiles.some(p=>p.id===editor.activeProfileId)) {
+    editor.setActiveProfile(DEFAULT_PROFILE.id)
+    road.setActiveCrossSection(DEFAULT_PROFILE.id)
+  }
+  loading.value = loadingAssets.value = true
+  assets.value = []
+  previews.value = {}
+  sectionError.value = assetsError.value = ''
+  profiles.value = []
+  const skipped = [...dir.skipped]
+  const personal = await templateApi.listCustomSections(names=>skipped.push(...names)).catch(()=>{
+    if (!stale) sectionError.value = '个人横断面加载失败，请刷新重试'
+    return []
+  })
+  if (stale) return
+  if (skipped.length) sectionError.value += ' 以下横断面格式无效，未载入：' + skipped.join('、')
+  const merged = new Map(dir.profiles.map(p=>[p.id,p]))
+  for (const p of [...personal,...profiles.value]) {
+    if (merged.has(p.id)) {
+      if (dir.profiles.some(system=>system.id===p.id)) sectionError.value += ' 个人断面标识与系统重复，未载入：'+p.name
+    } else merged.set(p.id,p)
+  }
+  profiles.value = [...merged.values()]
+  registerCrossSectionProfiles(personal)
+  loading.value = false
+  try {
+    const list = await catalog.list(dir)
+    if (stale) return
+    assets.value = list
+    if (!assetCategories.value.includes(selectedCategory.value)) selectedCategory.value = ''
+    loadingAssets.value = false
+    await Promise.all(list.filter(a=>a.viewBox && a.counts?.length).map(async a=>{
+      try {
+        const template = await catalog.detail(dir,a)
+        if (!stale) previews.value = {...previews.value,[a.id]:catalogPreview(template.snapshotData as CatalogScene,dir.profiles)}
+      } catch {
+        if (!stale) assetsError.value = '部分样例预览不可用，请检查断面和模板数据'
+      }
+    }))
+  } catch {
+    if (!stale) assetsError.value = '在线样例加载失败，请刷新目录'
+  } finally {
+    if (!stale) loadingAssets.value = false
+  }
+},{immediate:true})
 
 onBeforeUnmount(() => {
   assetRequest++
@@ -596,6 +642,7 @@ onBeforeUnmount(() => {
 .bridge-preview .main { stroke:#77beff; stroke-width:1.8px; }
 .bridge-preview .bike { stroke:#65dfbd; }
 .asset-load-btn { width: 100%; padding: 9px 10px; border-radius: 5px; background: #262b35; border: 1px solid #343b49; color: #6cb6ff; cursor: pointer; display: flex; align-items: center; text-align: left; gap: 8px; }
+.asset-load-btn:disabled { cursor: not-allowed; opacity: .7; }
 .asset-load-btn:hover, .asset-load-btn:focus-visible { background: #2d3548; border-color: #6cb6ff; }
 .asset-card-info { flex: 1; min-width: 0; }
 .asset-card-name { display: block; color: #e2e8f0; font-size: 13px; overflow-wrap: anywhere; }

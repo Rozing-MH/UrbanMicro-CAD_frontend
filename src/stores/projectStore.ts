@@ -10,7 +10,7 @@ import { readCatalogScene, readTemplateScene, type CatalogScene } from '@/domain
 import { buildSegmentGeometry } from '@/utils/roadGeometry'
 import { useCrossSectionEditorStore } from './crossSectionEditorStore'
 import { projectApi } from '@/api/projectApi'
-import { templateApi } from '@/api/templateApi'
+import { useCatalogStore } from './catalogStore'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { useSimulationStore } from '@/stores/simulationStore'
@@ -352,23 +352,21 @@ export const useProjectStore = defineStore('project', () => {
    * 对齐设计文档 FR5：样例库一键加载
    * 获取模板的 snapshotData，通过 SceneSerializer 反序列化后恢复到各 Store。
    */
-  async function loadFromTemplate(templateId: string, count: MainLaneCount = 2): Promise<boolean> {
+  async function loadFromTemplate(templateId: string, count?: MainLaneCount): Promise<boolean> {
     if (!currentProject.value) throw new Error('未加载工程')
     const gen = ++restoreGeneration
     const revision = editRevision.value
-    const template = await templateApi.getTemplate(templateId)
-    if (gen !== restoreGeneration) return false
-    if (!template) throw new Error('模板不存在')
+    const {template, profiles, current} = await useCatalogStore().sample(templateId,count)
+    if (gen !== restoreGeneration || !current()) return false
     const catalog = template.snapshotData as CatalogScene | undefined
     const result = catalog?.variants
-      ? readCatalogScene(catalog,count,await templateApi.listSystemSections(),serializer)
+      ? readCatalogScene(catalog,count,profiles,serializer)
       : readTemplateScene(template.snapshotData, template.name, serializer)
-    if (gen !== restoreGeneration) return false
     // 先准备完整网格，再一次替换，避免每返回一段都触发全场景重绘。
     await Promise.all(Array.from(result.network.segments.values(), async s => {
       s.meshData = await buildSegmentGeometry(s.centerLine, s.profile, s.elevation)
     }))
-    if (gen !== restoreGeneration) return false
+    if (gen !== restoreGeneration || !current()) return false
     if (revision !== editRevision.value) throw new Error('加载期间工程有新修改，请重新选择模板')
     useCrossSectionEditorStore().reset()
     applySceneResult({ ...result, requiresMeshRebuild: false })

@@ -11,8 +11,11 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, ref } from 'vue'
-import { loadSystemCatalog } from '@/services/systemCatalog'
+import { defineAsyncComponent, ref, onBeforeUnmount } from 'vue'
+import { useCatalogStore } from '@/stores/catalogStore'
+
+const catalog = useCatalogStore()
+onBeforeUnmount(catalog.close)
 
 const EditorView = defineAsyncComponent(()=>import('./EditorView.vue'))
 const ready = ref(false)
@@ -21,7 +24,7 @@ const error = ref('')
 async function load() {
   error.value = ''
   try {
-    await loadSystemCatalog()
+    await catalog.open()
     ready.value = true
   } catch (e) {
     error.value = e instanceof Error ? e.message : '系统模板加载失败'

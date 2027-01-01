@@ -1,3 +1,4 @@
+import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { defineStore } from 'pinia'
 import { ref, computed, shallowRef } from 'vue'
 import type { HistorySessionId } from '@/commands/HistoryStack'
@@ -86,7 +87,7 @@ export const useEditorStateStore = defineStore('editorState', () => {
   const showMeasurements = ref(false)
   const showNodeIds = ref(false)
   const continuousDrawing = ref(true)
-  const activeProfileId = ref('default-2lane')
+  const activeProfileId = ref(DEFAULT_PROFILE?.id ?? '')
   const renderLOD = ref<'HIGH' | 'MEDIUM' | 'LOW'>('HIGH')
 
   const historyPointer = ref(-1)

@@ -69,8 +69,18 @@ export interface CatalogScene {
   }; ruleData:RuleData}>
 }
 
-function resolveVariant(data:CatalogScene, count:MainLaneCount, profiles:CrossSectionProfile[]) {
-  const variant = data.variants[count]
+export function catalogCounts(raw:unknown): number[] {
+  if (!Array.isArray(raw)) return []
+  return [...new Set(raw.filter(n=>Number.isInteger(n) && n>0 && n<=2147483647))]
+}
+
+function resolveVariant(data:CatalogScene, count:MainLaneCount | undefined, profiles:CrossSectionProfile[]) {
+  const counts = catalogCounts(data.counts)
+  if (count!==undefined && !counts.includes(count)) throw new Error('样例没有可用的所选主线车道数，请检查目录')
+  // 详情保留原始声明，摘要可能已剔除没有对应变体的项。
+  const selected = count ?? counts.find(n=>data.variants?.[n])
+  if (selected===undefined) throw new Error('样例缺少可用主线变体')
+  const variant = data.variants?.[selected]
   if (!variant) throw new Error('样例缺少所选主线宽度')
   const byId = new Map(profiles.map(p=>[p.id,p]))
   const segments = variant.topologyData.segments.map(({profileId,...segment})=>{
@@ -82,7 +92,7 @@ function resolveVariant(data:CatalogScene, count:MainLaneCount, profiles:CrossSe
 }
 
 export function catalogPreview(asset:CatalogScene, profiles:CrossSectionProfile[]) {
-  const {topologyData} = resolveVariant(asset,asset.counts[0],profiles)
+  const {topologyData} = resolveVariant(asset,undefined,profiles)
   const river = topologyData.sceneSettings.river
   return {box:asset.viewBox, river:river ? riverOutline(river) : undefined,
     lines:topologyData.segments.map(s=>({id:s.id,main:s.profile.lanes.length>1,
@@ -90,7 +100,7 @@ export function catalogPreview(asset:CatalogScene, profiles:CrossSectionProfile[
       points:s.centerLine.map(p=>Math.round(p.x)+','+Math.round(p.y)).join(' ')}))}
 }
 
-export function readCatalogScene(data:CatalogScene, count:MainLaneCount, profiles:CrossSectionProfile[], serializer:SceneSerializer) {
+export function readCatalogScene(data:CatalogScene, count:MainLaneCount | undefined, profiles:CrossSectionProfile[], serializer:SceneSerializer) {
   return readProjectData(resolveVariant(data,count,profiles),serializer).scene
 }
 

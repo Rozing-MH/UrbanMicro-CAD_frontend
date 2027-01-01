@@ -1,5 +1,13 @@
 # 路网编辑器浏览器回归
 
+## U77-C · D113 目录版本与手绘默认值
+
+按 P01 设置 PG_BIN 和本批 P01_JAR。工作区根运行 node Backend/scripts/p04.mjs，再依次运行 Frontend/e2e 下的 [u77c-catalog.mjs](u77c-catalog.mjs)、[u66.mjs](u66.mjs)、[u71.mjs](u71.mjs)、[u77c.mjs](u77c.mjs)、[u77c-sections.mjs](u77c-sections.mjs)、[p03.mjs](p03.mjs)、[u77b-session.mjs](u77b-session.mjs)。仅使用各脚本的临时库。Frontend 内执行 npm.cmd test -- --no-cache 和 node --test --test-name-pattern "P03:|R05b:|U01-U08:|U20 U21|U70:|U43:|R08:" e2e/editor.test.mjs。
+
+1. 改默认为 bridge-4，仅保留十字 4、6 两个可切换变体，八一声明不存在的 4。手绘保存一段四车道，核对下拉选项、禁用提示及直接调用拒绝后原图一致。
+2. 修复八一并刷新目录，核对库内摘要。统计列表、八一 UUID 详情和 ROAD_SECTION。预览、点击及按旧键加载合计各一次。更新摘要和重新确认登录后，三项分别各多一次。删除默认键后重开，选中旧默认值，八一和前一版手绘保持原文。版本探测为独立的小请求。
+3. U66 在页面打开时移除并恢复骑行断面。另将 P01_JAR 指向 b2c84eb 的隔离构建单独复跑 U66，检查无版本接口时保存与重开，再切回本批 JAR。P04 确认 CUSTOM 中的空白、潮汐、公交三项属于系统。D112 加载 builtin:empty 再手绘，P03 检查两账号私有权限与旧场景。U77-B 验证换号锁定、重登及令牌过期。个人断面、旧高架和历史保护见下两批用例。
+
 ## U77-C · D112 断面换名与高架设施
 
 按 P01 设置 PG_BIN 和本批 P01_JAR。工作区根依次运行 `node Backend/scripts/p04.mjs`、`node Frontend/e2e/u77c-sections.mjs`、`node Frontend/e2e/u77c.mjs`、U75、U76、P03。各脚本独占临时集群，浏览器脚本依次使用 5177。在 Frontend 运行 `npm.cmd test -- --no-cache` 及 `node --test --test-name-pattern "U20 U21|U15 U17|U41:|U42:|U62:|U68:|U75:|U76 D103|U49 U50|U43:" e2e/editor.test.mjs`。

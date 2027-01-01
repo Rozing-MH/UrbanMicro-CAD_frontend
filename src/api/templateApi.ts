@@ -3,7 +3,7 @@ import { isAxiosError } from 'axios'
 import type { CrossSectionProfile } from '@/types/road-network'
 import { readSection } from '@/services/legacySection'
 import { sectionWidth, validSectionCapabilities } from '@/utils/roadProfiles'
-import { sectionFromTemplate } from '@/domain/scene-serializer/template-scene'
+import { catalogCounts, sectionFromTemplate } from '@/domain/scene-serializer/template-scene'
 
 export interface UserTemplatePayload {
   name: string
@@ -70,6 +70,7 @@ export interface AssetSummary {
   category:string
   thumbnail:string
   key?:string
+  system?:boolean
   counts?:number[]
   detail?:string
   roads?:string
@@ -77,6 +78,19 @@ export interface AssetSummary {
 }
 
 export const templateApi = {
+  async catalogVersion(): Promise<string | null> {
+    try {
+      const res = await apiClient.get<ApiResponse<string>>('/templates/catalog/version')
+      if (!isApiSuccess(res.data)) throw new Error('目录版本读取失败')
+      const version = res.data.data
+      return typeof version === 'string' && version ? version : null
+    } catch (error) {
+      // 旧服务没有版本接口。仍按每次加载重新取详情和断面的协议工作。
+      if (isAxiosError(error) && error.response?.status === 404) return null
+      throw error
+    }
+  },
+
   async settings() {
     const res = await apiClient.get<ApiResponse<TemplateDTO[]>>('/templates?category=SYSTEM_CONFIG')
     if (!isApiSuccess(res.data) || res.data.data?.length!==1) throw new Error('系统配置缺失，请检查数据库升级')
@@ -125,15 +139,19 @@ export const templateApi = {
     return res.data.data.flatMap(t => {
       const data = t.snapshotData as (Partial<AssetSummary> & {profile?:unknown}) | undefined
       if (t.profile || data?.profile) return []
+      // 老场景直接内嵌拓扑，不要求提供主线选项。
+      const catalog = data && typeof data==='object' && !('topologyData' in data || 'topology' in data)
+        && ('counts' in data || 'variants' in data || 'key' in data)
       return [{id:t.id,name:t.name,category:t.category,thumbnail:t.thumbnailUrl ?? '',
-        key:data?.key,counts:data?.counts,detail:data?.detail,roads:data?.roads,viewBox:data?.viewBox}]
+        key:data?.key,system:data?.system,counts:catalog ? catalogCounts(data.counts) : undefined,
+        detail:data?.detail,roads:data?.roads,viewBox:data?.viewBox}]
     })
   },
 
   /** Load a full template by ID (includes snapshotData for scene loading) */
   async getTemplate(id: string): Promise<TemplateDTO | null> {
     if (id.startsWith('builtin:')) {
-      const asset = (await templateApi.listAssets()).find(a=>a.key===id)
+      const asset = (await templateApi.listAssets()).find(a=>a.key===id && a.system!==false)
       if (!asset) return null
       id = asset.id
     }

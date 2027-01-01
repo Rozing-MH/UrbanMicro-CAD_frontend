@@ -1,3 +1,4 @@
+import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type {
@@ -53,7 +54,7 @@ export const useRoadNetworkStore = defineStore('roadNetwork', () => {
     currentElevationMode: 'GROUND',
     startElevation: 0,
     endElevation: 0,
-    activeCrossSectionId: 'default-2lane',
+    activeCrossSectionId: DEFAULT_PROFILE?.id ?? '',
   })
 
   const selectedNodeIds = ref<Set<string>>(new Set())

@@ -18,7 +18,7 @@ import type { ODMatrix, VehicleMixConfig } from '@/types/simulation'
 import { DEFAULT_VEHICLE_MIX } from '@/types/simulation'
 import { laneArrowKey, createLanesForSegment, buildHalfEdgesForSegment } from '@/utils/roadGeometry'
 import { readSection } from '@/services/legacySection'
-import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
+import { legacyDefaultProfile } from '@/utils/roadProfiles'
 
 // ============================================================
 // 拓扑重建纯函数 — TopologyData → RoadNetwork (Map 结构)
@@ -66,7 +66,7 @@ function sanitizeSegment(seg: RoadSegment, nodes: Map<string, { id: string; posi
 
   // 2. 修复 profile：缺失时用默认断面，缺少 totalWidth 时从车道+隔离带+人行道补算
   if (!seg.profile) {
-    seg.profile = DEFAULT_PROFILE
+    seg.profile = legacyDefaultProfile()
   } else {
     seg.profile = readSection(seg.profile)
   }
@@ -78,7 +78,7 @@ function sanitizeSegment(seg: RoadSegment, nodes: Map<string, { id: string; posi
     computedWidth += seg.profile.median?.width ?? 0
     computedWidth += seg.profile.sidewalk?.leftWidth ?? 0
     computedWidth += seg.profile.sidewalk?.rightWidth ?? 0
-    seg.profile.totalWidth = computedWidth > 0 ? computedWidth : DEFAULT_PROFILE.totalWidth
+    seg.profile.totalWidth = computedWidth > 0 ? computedWidth : legacyDefaultProfile().totalWidth
   }
 
   // 3. 修复 elevation：缺失时用默认值

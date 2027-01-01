@@ -51,10 +51,11 @@ InstancedMesh.prototype.setMatrixAt = function (index, matrix) {
 const router=createRouter({history:createMemoryHistory(),routes:[
   {path:'/:projectId',component:Editor}, {path:'/dashboard',component:{render:()=> '工作台'}},
 ]})
-const {loadSystemCatalog} = await import('/src/services/systemCatalog.ts')
-await loadSystemCatalog()
+const {useCatalogStore} = await import('/src/stores/catalogStore.ts')
+const pinia = createPinia()
+await useCatalogStore(pinia).open()
 await router.push('/sample')
-createApp(App).use(createPinia()).use(router).mount('#app')
+createApp(App).use(pinia).use(router).mount('#app')
 window.navigate = path => router.push(path)
 window.road=useRoadNetworkStore()
 window.sim=useSimulationStore()

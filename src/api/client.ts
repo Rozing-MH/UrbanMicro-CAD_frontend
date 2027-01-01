@@ -43,6 +43,8 @@ export function getToken(): string | null {
 // 页面只使用打开时的会话。其他标签页的令牌须核对归属后才能接管编辑器。
 let pageToken = getToken()
 let sessionRequests = new WeakSet<InternalAxiosRequestConfig>()
+// 即使重新接受同一令牌，也要丢弃旧会话的目录和在途结果。
+export const sessionGeneration = ref(0)
 export const sessionLocked = ref(false)
 export const hasSharedLogin = ref(Boolean(pageToken))
 
@@ -57,6 +59,7 @@ export function acceptSession(token: string, expected: string | null): void {
   if (token !== expected) localStorage.setItem(TOKEN_KEY, token)
   // 即使切回相同令牌，也不能把解锁前的响应当成新会话的保存确认。
   sessionRequests = new WeakSet()
+  sessionGeneration.value++
   pageToken = token
   hasSharedLogin.value = true
   sessionLocked.value = false

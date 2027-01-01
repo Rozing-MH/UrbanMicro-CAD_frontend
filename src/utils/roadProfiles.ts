@@ -1,8 +1,9 @@
 import type { CrossSectionProfile, RoadSegment } from '@/types/road-network'
 import { pointAtArc, polylineLength } from '@/services/polylineGeometry'
 
+export const LEGACY_DEFAULT_ID = 'default-2lane'
 export let DEFAULT_PROFILE: CrossSectionProfile
-export type MainLaneCount = 2 | 4 | 6
+export type MainLaneCount = number
 
 export function isRampProfile(profile?:CrossSectionProfile) {
   return profile?.ramp===true
@@ -31,7 +32,7 @@ export function rampProfile(count: 1 | 2) {
 }
 
 function copySystemProfile(id:string) {
-  const p = profileRegistry.get(id)
+  const p = system.get(id)
   if (!p) throw new Error('缺少系统横断面 '+id)
   return structuredClone(p)
 }
@@ -85,34 +86,25 @@ export function laneAnchors({ centerLine, profile }: RoadSegment) {
   }))
 }
 
-let system:CrossSectionProfile[] = []
+let system = new Map<string,CrossSectionProfile>()
+const personal = new Map<string,CrossSectionProfile>()
 
-export function installSystemProfiles(profiles:CrossSectionProfile[]) {
-  replaceCrossSectionProfiles(profiles)
-  system = profiles
-}
-
-export function systemProfiles() {
-  return system.slice()
-}
-
-const profileRegistry = new Map<string, CrossSectionProfile>()
-
-export function replaceCrossSectionProfiles(profiles: CrossSectionProfile[]): void {
-  const base = profiles.find(p=>p.id==='default-2lane')
-  if (!base) throw new Error('系统库缺少默认双车道，请检查数据库迁移')
+export function installSystemProfiles(profiles:CrossSectionProfile[], base:CrossSectionProfile) {
   DEFAULT_PROFILE = base
-  profileRegistry.clear()
-  registerCrossSectionProfiles(profiles)
+  system = new Map(profiles.map(p=>[p.id,p]))
+  personal.clear()
+}
+
+// 补读缺失断面的旧拓扑时仍用原协议，不随新工程的手绘默认值改变。
+export function legacyDefaultProfile() {
+  return copySystemProfile(LEGACY_DEFAULT_ID)
 }
 
 export function registerCrossSectionProfiles(profiles: CrossSectionProfile[]): void {
-  for (const profile of profiles) {
-    profileRegistry.set(profile.id, profile)
-  }
+  for (const profile of profiles) personal.set(profile.id,profile)
 }
 
 export function getProfileById(id: string | null | undefined): CrossSectionProfile {
-  return profileRegistry.get(id || DEFAULT_PROFILE.id) ?? profileRegistry.get(DEFAULT_PROFILE.id) ?? DEFAULT_PROFILE
+  return id ? system.get(id) ?? personal.get(id) ?? DEFAULT_PROFILE : DEFAULT_PROFILE
 }
 
