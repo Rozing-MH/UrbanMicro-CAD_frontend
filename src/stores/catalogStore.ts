@@ -69,7 +69,7 @@ export const useCatalogStore = defineStore('catalog', () => {
     assertCurrentSession(dir.session)
     const cached = dir.details.get(asset.id)
     if (cached) return cached
-    const task = templateApi.getTemplate(asset.id).then(template=>{
+    const task = templateApi.getTemplate(asset.id).then(async template=>{
       assertCurrentSession(dir.session)
       if (!template || template.id!==asset.id) throw new Error('模板不存在或标识不匹配')
       const scene = template.snapshotData as CatalogScene | undefined
@@ -77,6 +77,12 @@ export const useCatalogStore = defineStore('catalog', () => {
       if (asset.counts && (!scene?.variants || scene.key!==asset.key ||
         !asset.counts.length || !asset.counts.every(n=>counts.includes(n) && scene.variants[n]))) {
         throw new Error('样例摘要与详情不一致，请检查目录后重试')
+      }
+      // 预览和点击可能共用尚未完成的请求，复查通过后才能交付详情。
+      if (dir.version) {
+        const version = await templateApi.catalogVersion()
+        assertCurrentSession(dir.session)
+        if (version !== dir.version) throw new Error('目录更新中，请重试')
       }
       return template
     }).catch(error=>{
@@ -102,12 +108,7 @@ export const useCatalogStore = defineStore('catalog', () => {
       if (asset.counts && (!asset.counts.length || (count!==undefined && !asset.counts.includes(count)))) {
         throw new Error('样例没有可用的所选主线车道数，请重新选择')
       }
-      const cached = dir.details.has(asset.id)
       const template = await detail(dir,asset)
-      if (!cached && dir.version !== await templateApi.catalogVersion()) {
-        dir.details.delete(asset.id)
-        throw new Error('目录更新中，请重试')
-      }
       return {template, profiles:dir.profiles, current:()=>directory.value===dir && isCurrent(session)}
     }
 

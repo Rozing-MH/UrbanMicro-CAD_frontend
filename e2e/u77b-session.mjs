@@ -26,6 +26,37 @@ await runProjectTest(async (page, base, sql) => {
   }
   const a = await login(owner)
   const b = await login(guest)
+  // U77-C 个人模板只影响所有者的目录，按模板行 UUID 删除。
+  const getData = async (path, token) => {
+    const response = await request(path, token)
+    assert.equal(response.status(), 200)
+    return (await response.json()).data
+  }
+  const catalogVersion = token => getData('templates/catalog/version', token)
+  const initialVersion = await catalogVersion(a)
+  assert.ok(initialVersion)
+  assert.equal(await catalogVersion(b), initialVersion)
+  const sections = await getData('templates?category=ROAD_SECTION', a)
+  const profile = await getData('templates/cross-sections/bridge-4', a)
+  const personal = await request('templates', a, {
+    name: '个人桥面', profile: { ...profile, id: randomUUID() },
+  })
+  assert.equal(personal.status(), 200)
+  const pathToTemplate = 'templates/' + (await personal.json()).data.id
+  const added = await catalogVersion(a)
+  assert.notEqual(added, initialVersion)
+  assert.equal(await catalogVersion(b), initialVersion)
+  assert.equal((await request('templates/' + sections[0].id, a, undefined, 'DELETE')).status(), 403)
+  assert.equal((await request(pathToTemplate, b, undefined, 'DELETE')).status(), 403)
+  assert.equal((await request(pathToTemplate, b)).status(), 404)
+  assert.equal((await request(pathToTemplate, a)).status(), 200)
+  assert.equal(await catalogVersion(a), added)
+  assert.equal((await request(pathToTemplate, a, undefined, 'DELETE')).status(), 200)
+  assert.equal((await request(pathToTemplate, a)).status(), 404)
+  assert.equal(await catalogVersion(a), initialVersion)
+  assert.equal(await catalogVersion(b), initialVersion)
+  console.log('U77-C private template visibility, delete permissions and catalog versions OK')
+
   const create = async name => (await (await request('projects', a, { name })).json()).data.id
   const projectId = await create('权限')
   // 历史行直接放入临时库，不能靠省略版本绕过新归档校验。

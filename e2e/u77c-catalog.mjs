@@ -65,11 +65,35 @@ await runRuleTest('U77-C 目录选项与复用',async(page,{ready,current,key,cl
   assert.equal(await load(),true)
   assert.deepEqual(reads(),[3,3,3])
   sql("UPDATE prj_template SET snapshot_data=snapshot_data-'defaultProfileId'"+config)
-  await page.reload()
+  // D120 暂扣预览，等应用样例通过首次版本检查后再改库、放行详情。
+  const release = Promise.withResolvers()
+  const detailUrl = '**/api/templates/'+id
+  await page.route(detailUrl,async route=>{
+    await release.promise
+    await route.continue()
+  },{times:1})
+  await Promise.all([page.waitForRequest(detailUrl),page.reload()])
   await ready(69)
   assert.equal(await page.evaluate(()=>editor.activeProfileId),'default-2lane')
   assert.deepEqual(await current(),scene(second))
   await history('/'+first.id,first,second)
+  await page.evaluate(v=>projectStore.loadSnapshot(projectStore.currentProject.id,v),first.version)
+  await ready(1)
+  await page.getByTitle('项目资源').click()
+  await page.locator('.bridge-preview').first().waitFor()
+  const probe = page.waitForResponse(r=>r.url().endsWith('/templates/catalog/version'))
+  const blocked = assert.rejects(load(),/目录更新中/)
+  await probe
+  sql(`UPDATE prj_template SET snapshot_data=jsonb_set(snapshot_data,'{detail}','"并发更新"')${bridge}`)
+  release.resolve()
+  await blocked
+  assert.deepEqual(await current(),scene(first))
+  assert.equal(await page.evaluate(()=>projectStore.isDirty),true)
+  assert.equal(await load(),true)
+  await ready(69)
+  await card.getByText('并发更新').waitFor()
+  await history('/'+first.id,first,second)
+  console.log('D120 OK: concurrent catalog update blocked, draft intact, retry and history verified')
   assert.deepEqual(errors,[])
   console.log('D113 OK: dynamic counts, hand drawing, missing variant, one read per version/session, history')
 })

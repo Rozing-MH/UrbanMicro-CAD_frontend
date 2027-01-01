@@ -113,6 +113,32 @@ it('D113 预览在途和重复加载按 UUID 合并，改库与换号失效',asy
   expect(catalog.directory).toBeUndefined()
 })
 
+it('D120 预览与加载共享在途详情时，目录变更必须同时阻止两者并允许重试',async()=>{
+  const catalog = useCatalogStore()
+  const dir = await catalog.open()
+  const pending = Promise.withResolvers<TemplateDTO>()
+  vi.mocked(templateApi.getTemplate).mockReturnValueOnce(pending.promise)
+  const preview = catalog.detail(dir,asset)
+  // 首次应用检查仍为 v1，详情返回时才读到 v2。
+  vi.mocked(templateApi.catalogVersion).mockResolvedValueOnce('v1').mockResolvedValue('v2')
+  const result = Promise.allSettled([preview,catalog.sample(asset.id)])
+  pending.resolve(template)
+  expect((await result).map(r=>r.status==='rejected' ? r.reason.message : '成功'))
+    .toEqual(['目录更新中，请重试','目录更新中，请重试'])
+  expect(templateApi.getTemplate).toHaveBeenCalledTimes(1)
+  await expect(catalog.sample(asset.id)).resolves.toMatchObject({template})
+  expect(templateApi.getTemplate).toHaveBeenCalledTimes(2)
+})
+
+it('D120 详情返回后版本探测失败，重试重新读取详情',async()=>{
+  const catalog = useCatalogStore()
+  await catalog.open()
+  vi.mocked(templateApi.catalogVersion).mockResolvedValueOnce('v1').mockRejectedValueOnce(Error('读版本失败'))
+  await expect(catalog.sample(asset.id)).rejects.toThrow('读版本失败')
+  await expect(catalog.sample(asset.id)).resolves.toMatchObject({template})
+  expect(templateApi.getTemplate).toHaveBeenCalledTimes(2)
+})
+
 it('D113 错配、网络失败和缺项不会缓存为成功结果，版本检查失败不读旧缓存',async()=>{
   const catalog = useCatalogStore()
   await catalog.open()
