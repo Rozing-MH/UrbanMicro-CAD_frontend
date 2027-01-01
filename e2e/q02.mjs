@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
 import { withCluster } from '../../Backend/scripts/p01.mjs'
-import { upgradeCatalog, upgrade } from '../../Backend/scripts/schema.mjs'
+import { upgradeCatalog, upgradeSections, upgrade } from '../../Backend/scripts/schema.mjs'
 
 const current = realpathSync(process.env.Q02_CURRENT_DIST || new URL('../dist', import.meta.url))
 const previousSql = readFileSync(process.env.Q02_PREVIOUS_SQL,'utf8')
@@ -39,6 +39,7 @@ async function client(target, dist, exercise) {
       await page.goto(server.resolvedUrls.local[0] + 'login')
       if (register) {
         await page.locator('.tab').last().click()
+        if (dist === previous) await page.locator('input[type=email]').fill(username+'@example.invalid')
       }
       await page.locator('input[type=text]').fill(username)
       await page.locator('input[type=password]').fill(password)
@@ -148,8 +149,15 @@ await withCluster(async ({sql, backup, restore, serve}) => {
   const legacy = rows('postgres')
   backup('postgres', 'before.dump')
   sql(upgrade, 'postgres', true)
+  assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '36')
+  assert.equal(sql(`SELECT delete_rule FROM information_schema.referential_constraints
+    WHERE constraint_schema='public' AND constraint_name='prj_template_user_id_fkey'`), 'RESTRICT')
   sql(upgradeCatalog)
   assert.equal(sql('SELECT count(*) FROM prj_template WHERE user_id IS NULL'), '62')
+  // Before the first new save, check that migration left the old project and topology/rules intact.
+  const migrated = rows('postgres')
+  assert.equal(migrated[1], legacy[1])
+  assert.equal(migrated[2], legacy[2])
   await serve('postgres', url => client(url, current, (page,get,login) => reopen(page,get,login,true)))
   privateId = sql(`INSERT INTO prj_template (name,category,snapshot_data,user_id)
     SELECT '个人十字','CUSTOM',snapshot_data - 'key',(SELECT id FROM sys_user WHERE username='q02_owner')
@@ -157,6 +165,9 @@ await withCluster(async ({sql, backup, restore, serve}) => {
   assert.match(privateId, /^[0-9a-f-]{36}$/)
   console.log('Migrated legacy snapshot and saved v' + project.version)
   const upgraded = rows('postgres')
+  sql(upgradeSections)
+  same('postgres', upgraded)
+  console.log('Repeated catalog upgrade preserved all five tables including private template and history')
   backup('postgres', 'after.dump')
   restore('after.dump', 'recovered')
   same('recovered', upgraded)

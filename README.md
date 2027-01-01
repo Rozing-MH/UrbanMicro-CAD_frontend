@@ -64,6 +64,8 @@ U71 更新赣州新世纪大桥立交。按后端说明升级样例库后，先�
 
 在双仓父目录用没有运行时凭据、VITE_* 覆盖或私有配置的会话执行。使用一个尚不存在的输出目录。[隔离导出](e2e/stage-q02.ps1)只读取两仓已提交的 HEAD 与指定回退版本，需要两仓本地历史。每组 revisions.txt 记录实际提交。未提交的修改不会进入副本。
 
+当前后端从 [scripts](../Backend/scripts) 独立生成 SQL，两版均需保留两份 Compose 文件与公开配置示例。仅 P04-B 回退包需要随包的旧版数据库设计文档。执行[双版本演练](e2e/README.md)时使用各版本自己的生成器和输入。
+
 ```powershell
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

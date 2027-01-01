@@ -303,7 +303,7 @@
 
 ## U01–U08 路口、行车和街景
 
-在 Frontend 执行 `npm.cmd test -- --no-cache simulationRoutes urbanScene` 和 `node --test --test-name-pattern "U01|G03|G04|S01|S03" e2e/editor.test.mjs`。[浏览器用例](urban-checks.mjs)从数据库设计读取三种立交和标准十字，拦截模板接口后使用真实编辑器和 Worker。检查四个端点之间的 12 个起终点方向、默认路线终点、切口曲面、路缘和灯组。苜蓿叶用一辆小车从北侧主线进入东北直连匝道、驶回东侧反向主线，核对引导帧和到达数。标准十字启停街区背景，运行后暂停，检查 4 个进口各一对灯与当前步阶一致。视口截图在 e2e/.cache/urban。U08 同视角对比 blocks.png，检查四模板密度、透明材质、标签显示、重建数量与 WebGL 错误。U05–U07 在三类立交逐个检查平行切口共边、网格朝上、车头不跨中心线和双向车道左右位置。标准十字给同一车道的两辆车分别指定直行和左转目的地，检查起步相位及停车，再核对暂停后的箭头和圆灯。真实信号步阶存取用 [T03](t03.mjs)，检查整车道与分方向两个历史版本。
+在 Frontend 执行 `npm.cmd test -- --no-cache simulationRoutes urbanScene` 和 `node --test --test-name-pattern "U01|G03|G04|S01|S03" e2e/editor.test.mjs`。[浏览器用例](urban-checks.mjs)从[部署目录](../../Backend/scripts/catalog)读取三种立交和标准十字，拦截模板接口后使用真实编辑器和 Worker。检查四个端点之间的 12 个起终点方向、默认路线终点、切口曲面、路缘和灯组。苜蓿叶用一辆小车从北侧主线进入东北直连匝道、驶回东侧反向主线，核对引导帧和到达数。标准十字启停街区背景，运行后暂停，检查 4 个进口各一对灯与当前步阶一致。视口截图在 e2e/.cache/urban。U08 同视角对比 blocks.png，检查四模板密度、透明材质、标签显示、重建数量与 WebGL 错误。U05–U07 在三类立交逐个检查平行切口共边、网格朝上、车头不跨中心线和双向车道左右位置。标准十字给同一车道的两辆车分别指定直行和左转目的地，检查起步相位及停车，再核对暂停后的箭头和圆灯。真实信号步阶存取用 [T03](t03.mjs)，检查整车道与分方向两个历史版本。
 
 真实模板存取另跑 P03 和 M1-A。性能验证运行 `node e2e/q01.mjs`，等待街区生成后采样。车身观察点使用 vehicleBody，排除轮组、背景与其他实例。
 
@@ -314,6 +314,8 @@
 ```powershell
 $env:PG_BIN = 'D:\DevelopmentTools\PostgreSQL\bin'
 $env:P01_JAR = (Resolve-Path Backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
+node --test Backend/scripts/schema.test.mjs
+node Backend/scripts/p04.mjs
 node previous/Backend/scripts/schema.mjs init previous/previous.sql
 $env:Q02_PREVIOUS_SQL = (Resolve-Path previous/previous.sql).Path
 $env:Q02_PREVIOUS_JAR = (Resolve-Path previous/Backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
@@ -323,7 +325,7 @@ node Frontend/e2e/q02.mjs
 node Frontend/e2e/m1-a.mjs
 ```
 
-[Q02](q02.mjs)在 prod 单实例下依次启动两套实际 jar 和 dist。Chrome 直连同源预览，未挂载开发观察代码。空库按上版 SQL 初始化，旧版注册、加载标准信控十字并保存 v2。在临时库确认有九个共享样例、27 个系统断面，另备份上版库，再构造 V2.6 缺列与 topology/rules 历史。保存升级前自定义格式备份，补列并执行 upgrade-catalog 后用当前版本读历史并保存 v3。增加个人模板、再次备份，恢复到新库，比对五表所有行。当前包登录恢复库并核验历史、版本与模板，旧包在另行还原的上版库打开 v2，使用当前包再保存 v4，检查第三条历史、第二账号的两个 404 和注销前后令牌。升级前备份另还原，核对 V2.6 缺列、v2 和全部原行。必须退出码为 0 且清理成功。
+[Q02](q02.mjs)在 prod 单实例下依次启动两套实际 jar 和 dist。Chrome 直连同源预览，未挂载开发观察代码。空库按上版 SQL 初始化，旧版注册、加载标准信控十字并保存 v2。在临时库确认有九个共享样例、27 个系统断面，另备份上版库，再构造 V2.6 缺列与 topology/rules 历史。保存升级前自定义格式备份，补列后确认 36 行共享、外键删除规则为 RESTRICT。执行 upgrade-catalog 后检查工程与历史原行，再用当前版本读旧历史并保存 v3。增加个人模板，执行旧名 upgrade-sections 并比对五表，再次备份，恢复到新库，比对五表所有行。当前包登录恢复库并核验历史、版本与模板，旧包在另行还原的上版库打开 v2，使用当前包再保存 v4，检查第三条历史、第二账号的两个 404 和注销前后令牌。升级前备份另还原，核对 V2.6 缺列、v2 和全部原行。必须退出码为 0 且清理成功。
 
 这项演练合成旧数据，不连接现有实例。两个应用版本均要求 V2.7，因此只在恢复的 V2.7 库上演练应用回退。回退 V2.6 只验证结构与数据。独立的 M1-A 用开发观察代码检查街区编辑、历史和真实 Worker。强制终止时按下文 P01 说明处理，临时目录还可能包含演练备份。
 
@@ -356,9 +358,9 @@ node Frontend/e2e/g01.mjs
 node Frontend/e2e/g03.mjs
 ```
 
-[浏览器入口](project-browser.mjs)默认使用本机 127.0.0.1:5177，P01 单独使用 5178。各项共用测试缓存，请按顺序运行。沿用 P01_JAR 变量，各项使用同一份已核验的 jar。K01 单独检查 prod 启动、健康响应、API 文档关闭及初始化后零账号和九份模板，无需浏览器。每次启动独立临时库，后端端口由脚本分配。
+[浏览器入口](project-browser.mjs)默认使用本机 127.0.0.1:5177，P01 单独使用 5178。各项共用测试缓存，请按顺序运行。沿用 P01_JAR 变量，各项使用同一份已核验的 jar。K01 单独检查 prod 启动、健康响应、API 文档关闭及初始化后零账号、49 个断面、12 个样例和一份预设，无需浏览器。每次启动独立临时库，后端端口由脚本分配。
 
-[启动脚本](../../Backend/scripts/p01.mjs)用临时目录、随机端口和随机密码独立初始化集群，仅监听 127.0.0.1。执行[数据库设计](../../Backend/docs/开发设计文档/数据库设计文档.md)第 7 节到初始化数据前的 DDL，在独立 schema 演练共享模板补列并回退。无需提供数据库地址或登录信息。正常结束或断言失败后关闭 Chrome、Vite、Java 和临时实例并清理目录。强制终止时仅检查本次系统临时目录下的 urban-p01-* 目录与对应进程，不操作其他实例。
+[启动脚本](../../Backend/scripts/p01.mjs)用临时目录、随机端口和随机密码独立初始化集群，仅监听 127.0.0.1。执行[生成器](../../Backend/scripts/schema.mjs)组合的扩展及建表 SQL，在独立 schema 演练共享模板补列并回退。无需提供数据库地址或登录信息。正常结束或断言失败后关闭 Chrome、Vite、Java 和临时实例并清理目录。强制终止时仅检查本次系统临时目录下的 urban-p01-* 目录与对应进程，不操作其他实例。
 
 [浏览器脚本](p01.mjs)使用真实路由、登录页、工作台和 HTTP。通过测试入口暴露 Three 相机投影及 Store。鼠标绘制 F02 的 AB 和 60 m 接续段，面板设定 30 km/h，Store 补充端点规则、信号、OD 和车型，再用鼠标横穿。对比保存前导出、PUT、历史、当前工程与重开导出，并运行文件引用校验。历史面板加载到本地后检查提示和刷新。另建工程，用快照 UUID 调用持久恢复，再重开、编辑及重复保存。
 

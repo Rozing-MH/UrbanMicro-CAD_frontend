@@ -18,11 +18,11 @@ function Export-Q02Source([string]$Repo, [string]$Ref, [string]$Folder, [string[
 
 $web = @('package.json','package-lock.json','index.html','src','public','tsconfig.json','tsconfig.node.json','vite.config.ts')
 $api = @('pom.xml','src/main/java','src/main/resources/application.yml','src/main/resources/application-prod.yml',
-    'src/test','scripts','docker-compose.yml','application-local.yml.example')
+    'src/test','scripts','docker-compose.yml','docker-compose.fresh.yml','application-local.yml.example')
 Export-Q02Source Frontend HEAD $stage ($web + @('e2e','vitest.config.ts','docs/第二轮开发/M1-A'))
-Export-Q02Source Backend HEAD $stage ($api + @('docs/开发设计文档/数据库设计文档.md','docker-compose.fresh.yml'))
+Export-Q02Source Backend HEAD $stage $api
 
-# Pre-E03 pair with external configuration. Require both repositories' local history.
+# P04-B still reads its own design document to generate the 36-row baseline.
 $previous = (New-Item -ItemType Directory -Path "$stage/previous").FullName
-Export-Q02Source Frontend a5e990080c669946142b76556675d1538ef9fdc3 $previous $web
-Export-Q02Source Backend 4f988f1aa7da26974394caa9b946e3e3d3371cc2 $previous $api
+Export-Q02Source Frontend c62cb69ccfa92ac78a1ff09a7b4354711b420d57 $previous $web
+Export-Q02Source Backend 4ea3124fd5193d886dc2b2a81877b755ddb58416 $previous ($api + @('docs/开发设计文档/数据库设计文档.md'))
