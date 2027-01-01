@@ -36,15 +36,21 @@ let browser
 try {
   browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'chrome'})
   const page = await browser.newPage({viewport})
+  await page.addInitScript(()=>localStorage.setItem('urbanmicro_jwt','q01-fixture'))
   const cdp = await page.context().newCDPSession(page)
   page.on('pageerror',e=>{console.error(e); report.errors.push(e.message)})
   page.on('console',m=>{if(m.type()==='error'){console.error(m.text());report.errors.push(m.text())}})
   let project
   await page.route('**/api/**',async route=>{
     const req = route.request()
-    if (req.method()==='PUT') project = {...project,...req.postDataJSON()}
+    if (req.method()==='PUT') {
+      assert.equal(new URL(req.url()).pathname,'/api/projects/sample/snapshot')
+      const snapshot = req.postDataJSON()
+      assert.equal(snapshot.baseVersion,project.version)
+      project = {...project,...snapshot,version:project.version+1}
+    }
     if (!project && req.url().includes('/projects/'))
-      project = await page.evaluate(()=>({id:'sample',name:'sample',...q.sample}))
+      project = await page.evaluate(()=>({id:'sample',name:'sample',version:1,...q.sample}))
     const data = req.url().includes('/projects/') ? project : []
     await route.fulfill({json:{code:200,data}})
   })
@@ -143,6 +149,7 @@ try {
       }
       await page.evaluate(()=>q.save())
       savedWide = project
+      assert.equal(savedWide.version,2)
       assert.equal(savedWide.topologyData.lanes.length,240)
     }
     if (round===1) await resources('history10')
@@ -155,6 +162,7 @@ try {
   await resources('history50')
   assert.deepEqual(await snapshot(),initial)
   await page.evaluate(()=>q.save())
+  assert.equal(project.version,3)
   assert.equal(project.topologyData.segments.length,115)
   for (let i=1;i<=4;i++) {
     const disposed = await page.evaluate(()=>q.close())

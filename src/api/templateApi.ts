@@ -48,9 +48,10 @@ async function fetchSections(category: 'ROAD_SECTION' | 'CUSTOM', report?: Repor
   for (const template of res.data.data) {
     try {
       const profile = extractCrossSection(template)
-      // CUSTOM 也包含旧版个人场景，不能把合法场景当作缺失的断面。
-      const data = template.snapshotData as { variants?: unknown; topologyData?: unknown; topology?: unknown } | undefined
-      if (!profile && category === 'CUSTOM' && (data?.variants || data?.topologyData || data?.topology)) continue
+      // CUSTOM 也含系统及个人场景。列表只返回 counts，完整变体在详情接口。
+      const data = template.snapshotData as { counts?: unknown; variants?: unknown; topologyData?: unknown; topology?: unknown } | undefined
+      if (!profile && category === 'CUSTOM' &&
+        (Array.isArray(data?.counts) || data?.variants || data?.topologyData || data?.topology)) continue
       if (profile && validSection(profile)) {
         sections.push({ ...profile, name: template.name || profile.name })
         continue

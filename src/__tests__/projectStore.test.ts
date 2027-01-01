@@ -98,10 +98,13 @@ describe('U77-B 工程写入', () => {
     vi.spyOn(client, 'get').mockResolvedValue({ data: { code: 200, data: [
       { name: '缺车道', profile: { lanes: [] } },
       { name: '个人十字', snapshotData: { variants: {} } },
+      { name: '系统场景摘要', snapshotData: { key: 'builtin:empty', system: true, counts: [2] } },
+      { name: '个人场景摘要', snapshotData: { system: false, counts: [] } },
+      { name: '损坏的个人断面', snapshotData: { profile: { lanes: [] }, counts: [2] } },
       { name: '可用', profile: DEFAULT_PROFILE },
     ] } })
     expect(await templateApi.listCustomSections(report)).toEqual([{ ...DEFAULT_PROFILE, name: '可用' }])
-    expect(report).toHaveBeenCalledWith(['缺车道'])
+    expect(report).toHaveBeenCalledWith(['缺车道', '损坏的个人断面'])
   })
 
   it('读取内嵌限速和车型，旧工程回退到库预设且不会继承上一工程', () => {
