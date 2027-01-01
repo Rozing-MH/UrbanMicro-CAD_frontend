@@ -65,7 +65,7 @@ export interface PanelBox { x:number; y:number; w:number; h:number }
 
 // 从各进口沿屏幕投影向路外放置，避开路口中心、顶栏与已有面板。角度相近时向两侧错开。
 export function placeSignalPanel(anchor:{x:number;y:number}, center:{x:number;y:number},
-  w:number, h:number, width:number, height:number, placed:PanelBox[]) {
+  w:number, h:number, width:number, height:number, placed:PanelBox[], ports:{x:number;y:number}[]) {
   const dx = anchor.x-center.x, dy = anchor.y-center.y
   const angle = Math.atan2(dy,dx)
   const clearance = Math.abs(Math.cos(angle))*w/2+Math.abs(Math.sin(angle))*h/2+20
@@ -80,8 +80,8 @@ export function placeSignalPanel(anchor:{x:number;y:number}, center:{x:number;y:
       const cx = x+w/2, cy = y+h/2
       const overlap = placed.some(p=>x<p.x+p.w+6 && x+w+6>p.x && y<p.y+p.h+6 && y+h+6>p.y)
       const blocks = Math.abs(cx-center.x)<w/2+42 && Math.abs(cy-center.y)<h/2+42
-      const coversPin = Math.abs(cx-anchor.x)<w/2+10 && Math.abs(cy-anchor.y)<h/2+10
-      const score = (overlap?10000:0)+(blocks?1500:0)+(coversPin?500:0)+Math.abs(turn)*130+Math.abs(shift)*.5+
+      const coversPort = ports.some(p=>Math.abs(cx-p.x)<w/2+12 && Math.abs(cy-p.y)<h/2+12)
+      const score = (overlap?10000:0)+(blocks?1500:0)+(coversPort?500:0)+Math.abs(turn)*130+Math.abs(shift)*.5+
         Math.hypot(cx-anchor.x,cy-anchor.y)*.25
       if (score<cost) {
         best = {x,y,w,h}

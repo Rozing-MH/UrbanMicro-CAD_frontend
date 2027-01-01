@@ -15,6 +15,12 @@ node Frontend/e2e/u77e.mjs
 4. 从历史加载第一版到本地，检查未保存标记与服务器第二版。以当前版本为基准调用持久恢复，检查工程版本递增且历史列表不变。重新打开改限速并保存，再重开对照归档明细、两份 CSV 和 PDF 文件头。另一账号请求工程、历史列表、版本、报告列表、详情和两种下载应全部为 404。
 5. 分别运行 m1-a、u71、u74、u75、u76、p01、p02、p03 和 e03 的同名 mjs。双版本升级与回退按 Q02 执行。最后在 Frontend 独占运行两次 `node e2e/q01.mjs`。Q01 只模拟当前会话、工程版本和 HTTP，负载与阈值见下方 Q01。以退出码、[验证记录](../docs/第二轮开发/06-维护规则与变更记录.md)和本轮生成的缓存为准。
 
+### U77-E 原工程复核与 D118
+
+在 Frontend 执行 `node --test --test-name-pattern="U75|U76" e2e/editor.test.mjs`。D118 用系统八一复现，无需个人工程。在 1024×768 下俯视 wanyi-west-junction（−83，260），逐一悬停四个进口，以该工程保存的 12 条连接核对 SVG 箭头终点和上层元素。西北、西南、东北三个进口通往东侧 1 道的箭头应全部可见。另用上面的五岔脚本核对切灯、说明、步阶及撤销。
+
+有授权旧工程时，仅在独立副本上比对当前及历史的 topologyData、ruleData。缺 runtime 的老版本先在副本重存，再按第 3、4 步运行。最后恢复到原始版本内容，检查历史条数、旧快照及中途生成的报告。实际旧版写出的无轨迹报告按 Q02 验证。没有用户归档时单列对照结果。
+
 ## U77-C · D114 通用编辑与旧段保护
 
 按 P01 设置 PG_BIN 和本批 P01_JAR。工作区根运行 node Backend/scripts/p04.mjs，再依次运行 Frontend/e2e 下的 [u77c-editing.mjs](u77c-editing.mjs)、[u77c-interactions.mjs](u77c-interactions.mjs)、u74.mjs、u75.mjs、u76.mjs、u77c-sections.mjs、u77c.mjs、u77c-catalog.mjs、u71.mjs 和 p03.mjs。仅使用各脚本创建的隔离库，串行使用 5177。
@@ -323,6 +329,8 @@ node Frontend/e2e/u77e.mjs
 真实模板存取另跑 P03 和 M1-A。性能验证运行 `node e2e/q01.mjs`，等待街区生成后采样。车身观察点使用 vehicleBody，排除轮组、背景与其他实例。
 
 ## Q02 双版本部署与恢复
+
+U77-E 增补旧报告检查。旧版十字 v2 保存后启动仿真，到第 6 秒打开归档，导出首窗 PDF。旧版重下、升级保存 v3、备份恢复及上版库回退时均检查 v2、0–5 秒、指标 CSV 字节和 PDF 文件头。旧版只在本地导出轨迹，历史条目应无轨迹下载。升级及重存不得更改原报告行。
 
 按[根说明](../README.md)导出两仓当前版本和 P04-B 的回退组合（前端 c62cb69、后端 4ea3124）并构建。进入导出目录，保证 127.0.0.1:5177 可用，命令逐条执行，非零即停。PG_BIN 需含 initdb、pg_ctl、psql、createdb、pg_dump 和 pg_restore。路径按本机安装调整。
 

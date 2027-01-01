@@ -171,14 +171,18 @@ function update(camera:PerspectiveCamera) {
     cards.value = []
     return
   }
-  for (const arm of plan.value.arms) {
+  // 相邻进口也可能挡住本车道的去向。先收齐所有进出口，再摆放第一张卡片。
+  const ports:Point[] = []
+  const arms = plan.value.arms.map(arm=>{
     const items:Lamp[] = arm.lanes.map(item=>{
       const from = props.anchor(item.lane,node.id)
       const entry = project(from.point.x,from.point.y,from.elevation)
+      ports.push(entry)
       const ahead = project(from.point.x-from.outward.x,from.point.y-from.outward.y,from.elevation)
       const angle = Math.atan2(ahead.y-entry.y,ahead.x-entry.x)*180/Math.PI
       const paths = item.exits.map(exit=>{
         const to = props.anchor(exit.lane,node.id)
+        ports.push(project(to.point.x,to.point.y,to.elevation))
         const guide = connectorGuide(node,from,to)
         const points = Array.from({length:25},(_,i)=>{
           const s = guide.sample(i/24)
@@ -190,6 +194,9 @@ function update(camera:PerspectiveCamera) {
       const turns = [...new Set(item.exits.filter(e=>e.matches || !item.enabled).map(e=>e.direction))]
       return {...item,entry,angle,paths,turns}
     })
+    return {arm,items}
+  })
+  for (const {arm,items} of arms) {
     const pin = items.reduce((p,l)=>({x:p.x+l.entry.x/items.length,y:p.y+l.entry.y/items.length}),{x:0,y:0})
     const angle = items[Math.floor(items.length/2)].angle
     // 俯视时按屏幕从左到右、从上到下排列。反向绘制或相机绕行后同样对应实际车道。
@@ -198,7 +205,7 @@ function update(camera:PerspectiveCamera) {
     const ids = items.filter(l=>l.enabled || !l.exits.length).map(l=>l.lane.id)
     const all = !!ids.length && ids.every(id=>step.value.greenLanes.includes(id))
     const w = Math.max(136,Math.min(6,items.length)*39+12)
-    const box = placeSignalPanel(pin,center,w,37+Math.ceil(items.length/6)*55,width,height,placed)
+    const box = placeSignalPanel(pin,center,w,37+Math.ceil(items.length/6)*55,width,height,placed,ports)
     placed.push({...box,segmentId:arm.segmentId,side:arm.side,pin,angle,items,ids,all})
   }
   cards.value = placed

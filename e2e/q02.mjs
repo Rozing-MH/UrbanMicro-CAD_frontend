@@ -15,7 +15,7 @@ assert.notEqual(current, previous)
 assert.notEqual(realpathSync(process.env.P01_JAR), jarPath)
 const password = randomUUID()
 const name = 'Q02 路口'
-let project, privateId
+let project, privateId, previousMetrics
 
 // Serve unmodified build outputs. No source imports, injected stores or mocked requests.
 async function client(target, dist, exercise) {
@@ -72,6 +72,38 @@ async function save(page) {
   return (await response.json()).data
 }
 
+// U77-E: use the rollback release's own writer. It kept trajectories local.
+async function checkReport(page, create = false) {
+  const panel = page.getByRole('dialog', {name:'评估导出与归档'})
+  const entry = panel.locator('.entry')
+  async function download(scope, name) {
+    const [file] = await Promise.all([
+      page.waitForEvent('download'),
+      scope.getByRole('button', {name, exact:true}).click(),
+    ])
+    return readFileSync(await file.path())
+  }
+  if (create) {
+    await page.getByTitle('开始仿真', {exact:true}).click()
+    await page.getByText(/^00:00:0[6-9]$/).first().waitFor()
+  }
+  await page.getByTitle('导出与归档').click()
+  if (create) {
+    const pdf = await download(panel, '导出 PDF 并归档')
+    assert.equal(pdf.subarray(0,5).toString(), '%PDF-')
+  }
+  await entry.waitFor()
+  assert.match(await entry.innerText(), /v2 · 0–5 秒/)
+  assert.equal(await entry.getByText('轨迹 CSV', {exact:true}).count(), 0)
+  const csv = await download(entry, '指标 CSV')
+  assert.match(csv.toString(), /车道,/)
+  if (create) previousMetrics = csv
+  else assert.deepEqual(csv, previousMetrics)
+  const pdf = await download(entry, '下载 PDF')
+  assert.equal(pdf.subarray(0,5).toString(), '%PDF-')
+  await panel.getByRole('button', {name:'关闭'}).click()
+}
+
 async function prepare(page, get, login) {
   await login('q02_owner', true)
   assert.equal((await get('/templates')).length, 9)
@@ -87,6 +119,7 @@ async function prepare(page, get, login) {
   project = await save(page)
   assert.equal(project.topologyData.segments.length, 4)
   assert.ok(project.ruleData.ruleSets.some(r => r.trafficLight))
+  await checkReport(page, true)
   console.log('Previous release created project v' + project.version)
 }
 
@@ -117,8 +150,10 @@ async function reopen(page, get, login, migrate = false) {
     assert.equal(project.topologyData.segments.length, 4)
     assert.ok(project.ruleData.ruleSets.some(r => r.trafficLight))
     assert.deepEqual(await get(path + '/snapshots/' + first), historical)
+    await checkReport(page)
     return
   }
+  await checkReport(page)
   assert.equal((await get('/templates')).length, 13)
   assert.equal((await get('/templates/' + privateId)).name, '个人十字')
   await page.getByTitle('项目资源').click()
@@ -158,7 +193,9 @@ await withCluster(async ({sql, backup, restore, serve}) => {
   const migrated = rows('postgres')
   assert.equal(migrated[1], legacy[1])
   assert.equal(migrated[2], legacy[2])
+  assert.equal(migrated[4], legacy[4])
   await serve('postgres', url => client(url, current, (page,get,login) => reopen(page,get,login,true)))
+  assert.equal(rows('postgres')[4], legacy[4])
   privateId = sql(`INSERT INTO prj_template (name,category,snapshot_data,user_id)
     SELECT '个人十字','CUSTOM',snapshot_data - 'key',(SELECT id FROM sys_user WHERE username='q02_owner')
     FROM prj_template WHERE name='标准十字路口' RETURNING id`)
@@ -179,6 +216,7 @@ await withCluster(async ({sql, backup, restore, serve}) => {
     await page.locator('.project-name').filter({hasText:name}).waitFor()
     assert.equal((await get('/projects/'+project.id)).version,2)
     assert.equal((await get('/templates')).length,9)
+    await checkReport(page)
   })
   same('recovered', upgraded)
   console.log('Restore and previous release reopen OK')

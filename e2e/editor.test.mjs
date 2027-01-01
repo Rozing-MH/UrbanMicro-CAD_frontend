@@ -6191,6 +6191,37 @@ test('U75: edit a hand-drawn T junction by lane and step, replay, rotate and reo
   assert.deepEqual(errors,[])
 })
 
+test('U75 D118: narrow Bayi signal cards leave all twelve exit arrows visible',async t=>{
+  const {page,click,key,errors}=await drawingFixture(t)
+  await loadInterchange(page,'bayi')
+  await key('t')
+  await page.evaluate(()=>{
+    viewCamera.position.set(-83,100,260.01)
+    viewCamera.lookAt(-83,0,260)
+  })
+  await click(-83,260)
+  const map=page.locator('.signal-map')
+  await page.setViewportSize({width:1024,height:768})
+  await map.getByText('俯视路口').click()
+  const links=await page.evaluate(()=>JSON.parse(projectStore.exportToJson()).ruleData.ruleSets
+    .find(s=>s.nodeId==='wanyi-west-junction').laneConnectors)
+  assert.equal(links.length,12)
+  assert.equal(await map.locator('.lamp').count(),4)
+  for (const from of new Set(links.map(c=>c.fromLaneId))) {
+    await map.locator('.lamp[data-lane="'+from+'"]').hover()
+    for (const {toLaneId:to} of links.filter(c=>c.fromLaneId===from)) {
+      const arrow=map.locator('g[data-from="'+from+'"][data-to="'+to+'"] path[marker-end]')
+      assert.ok(await arrow.evaluate(path=>{
+        const tip=path.getPointAtLength(path.getTotalLength()).matrixTransform(path.getScreenCTM())
+        const bounds=path.closest('.signal-map').getBoundingClientRect()
+        return tip.x>bounds.left && tip.x<bounds.right && tip.y>bounds.top && tip.y<bounds.bottom &&
+          !document.elementFromPoint(tip.x,tip.y)?.closest('.signal-arm,.phase-bar')
+      }),from+' → '+to)
+    }
+  }
+  assert.deepEqual(errors,[])
+})
+
 test('U75: signal icons and routes match a multilevel junction and ignore the deck',async t=>{
   const {page,click,key,errors}=await drawingFixture(t)
   await page.setViewportSize({width:1660,height:930})
