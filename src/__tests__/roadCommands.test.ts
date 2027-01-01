@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { HistoryStack } from '@/commands/HistoryStack'
 import { JoinRampCommand } from '@/commands/JoinRampCommand'
 import { InsertRoadNodeCommand } from '@/commands/InsertRoadNodeCommand'
+import { readSection } from '@/services/legacySection'
 import { approachPlan, laneLayout, mainRoadProfile, rampProfile, sectionWidth } from '@/utils/roadProfiles'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { roadSections } from '@/services/roadElevation'
@@ -26,6 +27,7 @@ import {
   RemoveSignalStepCommand,
   UpgradeSegmentCommand,
 } from '@/commands/roadCommands'
+import { useCrossSectionEditorStore } from '@/stores/crossSectionEditorStore'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { useSimulationStore } from '@/stores/simulationStore'
@@ -133,6 +135,23 @@ describe('road commands', () => {
     setActivePinia(createPinia())
   })
 
+  it('U77-C 断面副本调宽保留导向序号，增删和反向后清除失效配对',()=>{
+    const base=BUILT_IN_PROFILES.find(p=>p.id==='viaduct-approach')!
+    const editor=useCrossSectionEditorStore()
+    editor.startEditing(base)
+    editor.updateLane(3,{width:3.6})
+    expect(editor.buildProfile()?.junctionGuides).toEqual({atStart:true,dividers:[0,2]})
+    editor.removeLane(3)
+    expect(editor.buildProfile()?.junctionGuides).toBeUndefined()
+    editor.startEditing(base)
+    editor.addLane()
+    expect(editor.buildProfile()?.junctionGuides).toBeUndefined()
+    editor.startEditing(base)
+    editor.updateLane(3,{direction:'FORWARD'})
+    expect(editor.buildProfile()?.junctionGuides).toBeUndefined()
+    expect(base.junctionGuides).toEqual({atStart:true,dividers:[0,2]})
+  })
+
   it('U45 在曲线采样点加节点，按里程切标线，端点箭头只留在相邻子段',async()=>{
     const {road,rules}=seedNetwork(rampProfile(2))
     const line=[{x:0,y:0},{x:25,y:8},{x:50,y:10},{x:75,y:8},{x:100,y:0}]
@@ -161,7 +180,7 @@ describe('road commands', () => {
 
   it.each(BUILT_IN_PROFILES.filter(p=>approachPlan(p)))('U42 $id 偏心方向、进口分道和禁转',profile=>{
     const plan=approachPlan(profile)!
-    const old = approachPlan({...profile,approach:undefined})
+    const old = approachPlan(readSection({...profile,approach:undefined}))
     expect(old?.turns).toEqual(plan.turns)
     expect(old?.atStart).toBe(plan.atStart)
     const {road,rules}=seedNetwork(profile)

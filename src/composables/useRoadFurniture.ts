@@ -196,7 +196,7 @@ export function useRoadFurniture() {
       mesh.name = band.name
       group.add(mesh)
     }
-    const viaduct = (seg.furniture==='VIADUCT' || seg.profile.id?.startsWith('viaduct-deck-')) && seg.elevation.mode==='BRIDGE'
+    const viaduct = (seg.furniture ?? seg.profile.furniture)==='VIADUCT' && seg.elevation.mode==='BRIDGE'
     const length = sections.at(-1)!.arc
     if (viaduct && length>35) {
       for (const id of [seg.startNodeId,seg.endNodeId]) {

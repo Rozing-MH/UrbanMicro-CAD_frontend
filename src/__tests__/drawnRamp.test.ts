@@ -148,7 +148,7 @@ describe('U62 端头向前分合流',()=>{
     const one=add('one',rampProfile(1),[origin,point(-90,18)],6)
     const two=add('two',rampProfile(1),[origin,point(-90,6)],6)
     const oldRoads=new Map(roads)
-    for (const r of [one,two]) oldRoads.set(r.id,{...r,profile:{...r.profile,id:'legacy'}})
+    for (const r of [one,two]) oldRoads.set(r.id,{...r,profile:{...r.profile,id:'legacy',ramp:undefined}})
     const old=junctionLayout(node,oldRoads)!
     node.polygonVertices=structuredClone(old.vertices)
     node.polygonVertices[2].y+=.15
@@ -414,7 +414,7 @@ describe('U34 短匝道、急弯与手调边界',()=>{
     const {node,roads,ramp,origin,point}=fixture(6,true,1,false)
     ramp.centerLine=[origin,point(70,75)]
     ramp.length=polylineLength(ramp.centerLine)
-    const ordinary=new Map(roads).set(ramp.id,{...ramp,profile:{...ramp.profile,id:'old'}})
+    const ordinary=new Map(roads).set(ramp.id,{...ramp,profile:{...ramp.profile,id:'old',ramp:undefined}})
     const old=junctionLayout(node,ordinary)!
     node.polygonVertices=structuredClone(old.vertices)
     node.polygonVertices[5].x+=.5

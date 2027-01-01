@@ -103,7 +103,12 @@ export interface SidewalkConfig {
 /** @deprecated Use SidewalkConfig */
 export type SidewalkDef = SidewalkConfig
 
+export type RoadFurniture = 'VIADUCT' | 'NONE'
+
 export interface CrossSectionProfile {
+  furniture?: RoadFurniture
+  /** 进口从内到外的分界序号，从 0 开始。只控制导向线，不派生转向规则。 */
+  junctionGuides?: { atStart: boolean; dividers: number[] }
   ramp?: boolean
   approach?: { atStart: boolean; turns: TurnDirection[][] }
   id: string
@@ -142,7 +147,7 @@ export interface RoadNode {
 }
 
 export interface RoadSegment {
-  furniture?: 'VIADUCT'
+  furniture?: RoadFurniture
   id: string
   startNodeId: string
   endNodeId: string

@@ -3,6 +3,7 @@ import type { LaneArrowRule } from '@/types/traffic-rule'
 import { VEHICLE_SPECS } from '@/types/simulation'
 import type { ProjectPayload, SceneRebuildResult } from './types'
 import type { SceneSerializer } from './scene-serializer'
+import { validFurniture, validSectionCapabilities } from '@/utils/roadProfiles'
 import { laneArrowKey } from '@/utils/roadGeometry'
 
 export const EXPORT_FORMAT_VERSION = 1
@@ -93,6 +94,7 @@ function checkNetwork(network: RoadNetwork): void {
     check(Number.isFinite(p.totalWidth) && p.totalWidth > 0 && Array.isArray(p.lanes) && p.lanes.length &&
       p.lanes.every((l, i) => laneSlots.has(s.id + ':' + i) && Number.isFinite(l.width) && l.width > 0 &&
         ['FORWARD','BACKWARD','BOTH'].includes(l.direction) && ['CAR','BUS','BIKE','TRAM'].includes(l.type)), '道路断面')
+    check(validFurniture(s.furniture) && validSectionCapabilities(p), '断面匝道、设施或路口导向线')
   }
   for (const edge of halfEdges.values()) {
     const twin = halfEdges.get(edge.twinId)

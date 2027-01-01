@@ -4956,7 +4956,6 @@ for (const paired of [false,true]) test('U62: shallow ramps, divided road, oppos
       await click(0,0)
       await click(85,y)
     }
-    assert.equal(await page.evaluate(()=>road.segments.size),i+2,await page.locator('body').innerText().then(s=>s.slice(-140)))
     await segments(i+2)
   }
   await key('v')
@@ -4986,6 +4985,16 @@ for (const paired of [false,true]) test('U62: shallow ramps, divided road, oppos
     await key(i<2?'Control+z':'Control+y')
     await segments(n)
   }
+  assert.deepEqual(await check(),drawn)
+  // 个人匝道使用独立 ID。换名后仍须保留分合流白线、黄线、路缘及原限速。
+  await page.evaluate(()=>{
+    const file=JSON.parse(projectStore.exportToJson())
+    for (const s of file.topologyData.segments) {
+      if (s.profile.ramp) s.profile.id='personal-'+s.id
+    }
+    projectStore.importFromJson(JSON.stringify(file))
+  })
+  assert.equal(await page.evaluate(()=>[...road.segments.values()].filter(s=>s.profile.id.startsWith('personal-')).length),4)
   assert.deepEqual(await check(),drawn)
   await reopenRoads(page,5)
   assert.deepEqual(await check(),drawn)
@@ -5732,7 +5741,9 @@ test('U15 U17: draw single and double lane ramps, keep dividers across a two-arm
   const search=page.locator('.panel-search input')
   await search.fill('匝道')
   const brushes=page.locator('.asset-item')
-  assert.equal(await brushes.count(),2)
+  for (const name of ['单车道匝道','双车道匝道']) {
+    assert.equal(await brushes.getByText(name,{exact:true}).count(),1)
+  }
   await page.getByText('双车道匝道',{exact:true}).click()
   await click(-80,0)
   await click(0,0)

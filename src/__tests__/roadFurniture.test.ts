@@ -6,7 +6,8 @@ import { cutAt, roadSections } from '@/services/roadElevation'
 import { clippedSections, junctionLayout, junctionSurface } from '@/services/junctionGeometry'
 import type { RoadNode, RoadSegment } from '@/types/road-network'
 import { BUILT_IN_PROFILES } from './systemSections'
-import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
+import { readSection } from '@/services/legacySection'
+import { DEFAULT_PROFILE, isRampProfile, validSectionCapabilities } from '@/utils/roadProfiles'
 import { pierStations, sectionBands, sweepBand } from '@/utils/roadFurniture'
 import { junctionDividers, medianShift, stopLine } from '@/utils/junctionMarkings'
 import { buildMarkingGeometries } from '@/utils/roadMarkings'
@@ -15,6 +16,8 @@ import deck2 from '../../../Backend/scripts/catalog/viaduct-2.json?raw'
 import deck4 from '../../../Backend/scripts/catalog/viaduct-4.json?raw'
 import deck6 from '../../../Backend/scripts/catalog/viaduct-6.json?raw'
 import { SceneSerializer } from '@/domain/scene-serializer'
+
+afterEach(() => { vi.restoreAllMocks() })
 
 function sample(): RoadSegment {
   return {
@@ -25,6 +28,99 @@ function sample(): RoadSegment {
 }
 
 describe('G04 道路断面与构件', () => {
+  it('U77-C 旧断面只在读取副本时补缺，显式关闭优先',()=>{
+    for (const id of ['ramp-1lane','ramp-2lane']) {
+      const old={...DEFAULT_PROFILE,id}
+      expect(isRampProfile(old)).toBe(false)
+      expect(isRampProfile(readSection(old))).toBe(true)
+      expect(isRampProfile(readSection({...old,ramp:false}))).toBe(false)
+      expect(old.ramp).toBeUndefined()
+    }
+    for (const id of ['viaduct-deck-2','viaduct-deck-4','viaduct-deck-6']) {
+      expect(readSection({...DEFAULT_PROFILE,id}).furniture).toBe('VIADUCT')
+      expect(readSection({...DEFAULT_PROFILE,id,furniture:'NONE'}).furniture).toBe('NONE')
+    }
+    expect(readSection({...DEFAULT_PROFILE,id:'viaduct-deck-personal'}).furniture).toBeUndefined()
+    const profile=BUILT_IN_PROFILES.find(p=>p.id==='viaduct-approach')!
+    const old={...profile,junctionGuides:undefined}
+    expect(readSection(old)).toEqual(profile)
+    expect(old.junctionGuides).toBeUndefined()
+    for (const dividers of [[-1],[4],[1,0],[1,1],[1.5]]) {
+      expect(validSectionCapabilities({...profile,junctionGuides:{atStart:true,dividers}})).toBe(false)
+    }
+  })
+
+  it('U77-C 等宽同材质分隔带换名仍顺接，异材质不相连',()=>{
+    const a=sample(), b=sample()
+    a.profile.median=b.profile.median={type:'GRASS',width:1.5}
+    b.id='next'
+    b.profile.id='personal'
+    b.startNodeId='b'
+    b.endNodeId='c'
+    b.centerLine=[{x:90,y:0},{x:180,y:0}]
+    b.elevation={startZ:8,endZ:14,mode:'BRIDGE'}
+    const roads=new Map([[a.id,a],[b.id,b]])
+    const node:RoadNode={id:'b',position:{x:90,y:0},elevation:8,controlMode:'NONE',
+      connectedSegmentIds:[a.id,b.id],polygonVertices:[]}
+    const layout=junctionLayout(node,roads)!
+    expect(medianShift(layout,roads)?.shift).toBeCloseTo(0)
+    b.profile.median={type:'CONCRETE',width:1.5}
+    expect(medianShift(layout,roads)).toBeUndefined()
+  })
+
+  it('U77-C 同形路口沿用断面配置，个人副本换名不改变导向线',()=>{
+    const {nodes,segments}=readCatalogScene({key:'viaduct',counts:[4],variants:{4:JSON.parse(deck4)}},
+      4,BUILT_IN_PROFILES,new SceneSerializer()).network
+    const node=nodes.get('n1')!
+    const layout=junctionLayout(node,segments)!
+    const mesh=junctionSurface(node,layout)!
+    const surface=new THREE.BufferGeometry()
+    surface.setAttribute('position',new THREE.BufferAttribute(mesh.positions,3))
+    surface.setIndex(new THREE.BufferAttribute(mesh.indices,1))
+    const guides=()=>{
+      const {white}=junctionDividers(layout,surface,segments,()=>undefined)
+      const points=white!.getAttribute('position').array
+      white!.dispose()
+      return points
+    }
+    const original=guides()
+    expect(original.length).toBeGreaterThan(0)
+    for (const id of ['under_e','under_w']) {
+      const road=segments.get(id)!
+      road.profile={...road.profile,id:'personal-'+id}
+    }
+    const copy=guides()
+    expect(copy.length).toBe(original.length)
+    expect(copy).toEqual(original)
+    const west=segments.get('under_w')!.profile
+    west.junctionGuides={atStart:true,dividers:[]}
+    expect(guides().length).toBeLessThan(original.length)
+    west.id='viaduct-approach'
+    expect(readSection(west).junctionGuides?.dividers).toEqual([])
+    surface.dispose()
+  })
+
+  it('U77-C 同形桥面换名后按设施配置保留盖梁',()=>{
+    vi.spyOn(GLTFLoader.prototype,'loadAsync').mockResolvedValue({scene:new THREE.Group()} as GLTF)
+    const scene=new THREE.Scene(), furniture=useRoadFurniture()
+    const deck=sample()
+    deck.elevation.startZ=8
+    const caps=(id:string)=>{
+      deck.profile={...deck.profile,id,furniture:'VIADUCT'}
+      furniture.rebuild(scene,deck,roadSections(deck.centerLine,deck.elevation),new Map())
+      return scene.getObjectByName('section:s')!.children.filter(o=>o.name==='pier-cap').length
+    }
+    const original=caps('viaduct-deck-4')
+    expect(original).toBeGreaterThan(0)
+    expect(caps('personal-deck')).toBe(original)
+    deck.furniture='NONE'
+    expect(caps('viaduct-deck-4')).toBe(0)
+    deck.furniture='VIADUCT'
+    deck.elevation.mode='GROUND'
+    expect(caps('personal-deck')).toBe(0)
+    furniture.dispose()
+  })
+
   it.each([2,4,6] as const)('U20 U23 %i 车道高架两侧五进三出，匝道避开主梁，跨越辅路时保留高差', count=>{
     const {nodes,segments} = readCatalogScene({key:'viaduct',counts:[count],
       variants:{[count]:JSON.parse(({2:deck2,4:deck4,6:deck6})[count])}},count,BUILT_IN_PROFILES,new SceneSerializer()).network
@@ -225,7 +321,6 @@ describe('G04 道路断面与构件', () => {
 })
 
 describe('G04 桥墩资产生命周期', () => {
-  afterEach(() => { vi.restoreAllMocks() })
 
   function mount() {
     const furniture = useRoadFurniture()

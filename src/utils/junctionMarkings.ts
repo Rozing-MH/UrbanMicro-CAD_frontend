@@ -104,7 +104,7 @@ export function medianShift(layout:JunctionLayout, roads:Map<string,RoadSegment>
   const start = center(a), end = center(b)
   if (!start?.width || start.width!==end?.width) return
   const shift = end.offset-start.offset
-  if (shift ? p.z!==q.z : roads.get(a.id)!.profile.id!==roads.get(b.id)!.profile.id) return
+  if (shift && p.z!==q.z) return
   return {nx,ny,length,start:start.offset,shift,at:(t:number)=>shift*t*t*(3-2*t)}
 }
 
@@ -132,11 +132,17 @@ function approachPairs(a:Arm,b:Arm,from:Boundary[],to:Boundary[],roads:Map<strin
   const pairs=new Map<Boundary,Boundary>()
   function dividers(arm:Arm,lines:Boundary[],forward:boolean,incoming:boolean) {
     const {profile}=roads.get(arm.id)!
-    const plan=approachPlan(profile)
+    const direction=arm.start!==incoming?'FORWARD':'BACKWARD'
     const sorted=lines.filter(l=>l.kind==='WHITE_DASHED' && l.laneIndex!==undefined &&
-      (profile.lanes[l.laneIndex].direction==='FORWARD')===(arm.start!==incoming))
+      profile.lanes[l.laneIndex].direction===direction)
       .sort((p,q)=>forward?p.offset-q.offset:q.offset-p.offset)
-    if (!incoming || !plan || arm.start!==plan.atStart) return sorted
+    if (!incoming) return sorted
+    const guides=profile.junctionGuides
+    if (guides?.atStart===arm.start && Array.isArray(guides.dividers)) {
+      return sorted.filter((_,i)=>guides.dividers.includes(i))
+    }
+    const plan=approachPlan(profile)
+    if (!plan || arm.start!==plan.atStart) return sorted
     return sorted.filter((_,i)=>plan.turns[i]?.includes('STRAIGHT') && plan.turns[i+1]?.includes('STRAIGHT'))
   }
   for (const forward of [true,false]) {
@@ -389,26 +395,23 @@ export function junctionDividers(layout:JunctionLayout, surface:THREE.BufferGeom
     if (!fork && !bend && Math.cos(a.heading-b.heading) > (crossing ? -.94 : -.65)) continue
     const from = boundaries(a,true,roads.get(a.id)!,overrides)
     const to = boundaries(b,false,roads.get(b.id)!,overrides)
-    // 五进三出的进口 1、2、4 道直行，依次衔接对面三道。两条虚线绕过中间左转道。
-    // 断面序号从出口最外侧起，出口分界 0、1 对应进口分界 5、3。
-    const fiveToThree = crossing && [a,b].every(arm=>{
-      const profile = roads.get(arm.id)!.profile
-      return arm.start && profile.id==='viaduct-approach' && profile.lanes.length===8
-    })
     const p=a.section, q=b.section
     const length=bend?.length ?? drawn?.spine?.at(-1)?.arc ?? Math.hypot(p.x-q.x,p.y-q.y)
     if (length<.3) continue
     const sa=a.start ? -1 : 1, sb=b.start ? 1 : -1
-    const offsetCrossing=crossing && [a,b].some(arm=>approachPlan(roads.get(arm.id)!.profile))
+    const offsetCrossing=crossing && [a,b].some(arm=>{
+      const {profile}=roads.get(arm.id)!
+      return profile.junctionGuides?.atStart===arm.start || approachPlan(profile)
+    })
     const pairs=offsetCrossing ? approachPairs(a,b,from,to,roads) : drawn && taperPairs(from,to,diverted)
-    for (const line of pairs?.keys() ?? from) {
+    // 只有渐变区可能在原切口之外补出分界。路口维持断面原顺序。
+    for (const line of drawn && pairs ? pairs.keys() : from) {
       // 渐变区已有黄线、外缘与分岔线，横向路口保留原有中心导向线。
       if ((fork || crossing) && line.kind!=='WHITE_DASHED') continue
       if (line.kind==='WHITE_SOLID' && Math.abs(line.offset)+MARKING_WIDTH/2>=a.width-1e-5) continue
       const shift = line.kind==='WHITE_SOLID' ? undefined : taper
-      const target = fiveToThree ? [5,3,-1,1,-1,0][line.laneIndex ?? -1] : undefined
-      const other=pairs ? pairs.get(line) : to.find(r=>r.kind===line.kind && (fiveToThree ? r.laneIndex===target :
-        Math.abs(r.offset-line.offset-(shift?.shift ?? 0))<.001))
+      const other=pairs ? pairs.get(line) : to.find(r=>r.kind===line.kind &&
+        Math.abs(r.offset-line.offset-(shift?.shift ?? 0))<.001)
       if (!other) continue
       const point=(s:number,d:number)=>{
         const t=s/length, u=1-t

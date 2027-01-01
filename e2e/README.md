@@ -1,5 +1,13 @@
 # 路网编辑器浏览器回归
 
+## U77-C · D112 断面换名与高架设施
+
+按 P01 设置 PG_BIN 和本批 P01_JAR。工作区根依次运行 `node Backend/scripts/p04.mjs`、`node Frontend/e2e/u77c-sections.mjs`、`node Frontend/e2e/u77c.mjs`、U75、U76、P03。各脚本独占临时集群，浏览器脚本依次使用 5177。在 Frontend 运行 `npm.cmd test -- --no-cache` 及 `node --test --test-name-pattern "U20 U21|U15 U17|U41:|U42:|U62:|U68:|U75:|U76 D103|U49 U50|U43:" e2e/editor.test.mjs`。
+
+1. 加载中式高架，保存桥面、桥下进口及下匝道三个个人副本。构造未存能力的旧版工程，连续升级两次。比对数据库个人行、工程及历史原文，重开核对路口白线顶点、盖梁位置、两处出口牌及规则。
+2. 以个人断面换名保存，拒绝越界分界。改系统导向线后重开，旧版与当前版本独立，重新载入样例才应用新值。另从空白手绘四臂，换用相同配置的系统断面，比较全部白线坐标。
+3. U62 手绘四支匝道，分别检查同向与对向组合，核对限速、路径、分界和路缘，撤销重做后改断面 ID 再保存重开。U76 删灯保留道路，撤销还原完整配时。
+
 ## U77-C · D108 两桥配置
 
 按 P01 设置 PG_BIN 与本批 P01_JAR。在工作区根依次执行 `node Backend/scripts/p04.mjs`、`node Frontend/e2e/u77c.mjs`、U71、U74 和 P03 脚本。仅使用脚本创建的临时集群。另在 Frontend 运行 `npm.cmd test -- --no-cache`、`node --test --test-name-pattern "U70:|U43:|R08:" e2e/editor.test.mjs`。

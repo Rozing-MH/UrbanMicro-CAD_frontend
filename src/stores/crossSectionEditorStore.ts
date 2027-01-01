@@ -60,6 +60,10 @@ export const useCrossSectionEditorStore = defineStore('crossSectionEditor', () =
       median: { ...DEFAULT_PROFILE.median, ...base.median },
       sidewalk: { ...DEFAULT_PROFILE.sidewalk, ...base.sidewalk },
     }
+    if (segmentId) {
+      const segment = useRoadNetworkStore().getSegment(segmentId)
+      if (segment?.furniture && segment.profile === initialProfile) profile.value.furniture = segment.furniture
+    }
     laneSequence = base.lanes.length
     profileName.value = initialProfile?.name ?? ''
     oneWay.value = forwardLaneCount.value === 0 || backwardLaneCount.value === 0
@@ -202,7 +206,12 @@ export const useCrossSectionEditorStore = defineStore('crossSectionEditor', () =
 
   function updateLanes(lanes: LaneDef[]): void {
     if (!profile.value) return
-    profile.value = { ...profile.value, lanes }
+    const previous = profile.value
+    // 改宽度、名称保留配对。增删或反向后，旧序号可能指向另一条分界。
+    const changed = lanes.length !== previous.lanes.length ||
+      lanes.some((lane,i) => lane.direction !== previous.lanes[i].direction)
+    profile.value = { ...previous, lanes }
+    if (changed) delete profile.value.junctionGuides
     previewDirty.value = true
     recalcTotalWidth()
   }

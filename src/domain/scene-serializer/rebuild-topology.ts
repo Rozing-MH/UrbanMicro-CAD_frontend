@@ -17,6 +17,7 @@ import type {
 import type { ODMatrix, VehicleMixConfig } from '@/types/simulation'
 import { DEFAULT_VEHICLE_MIX } from '@/types/simulation'
 import { laneArrowKey, createLanesForSegment, buildHalfEdgesForSegment } from '@/utils/roadGeometry'
+import { readSection } from '@/services/legacySection'
 import { DEFAULT_PROFILE } from '@/utils/roadProfiles'
 
 // ============================================================
@@ -66,7 +67,10 @@ function sanitizeSegment(seg: RoadSegment, nodes: Map<string, { id: string; posi
   // 2. 修复 profile：缺失时用默认断面，缺少 totalWidth 时从车道+隔离带+人行道补算
   if (!seg.profile) {
     seg.profile = DEFAULT_PROFILE
-  } else if (!seg.profile.totalWidth || seg.profile.totalWidth <= 0) {
+  } else {
+    seg.profile = readSection(seg.profile)
+  }
+  if (!seg.profile.totalWidth || seg.profile.totalWidth <= 0) {
     let computedWidth = 0
     for (const lane of (seg.profile.lanes ?? [])) {
       computedWidth += lane.width ?? 0
@@ -113,7 +117,7 @@ function sanitizeSegment(seg: RoadSegment, nodes: Map<string, { id: string; posi
 /** 重建路网 Map 结构（含 auto-heal 缺失车道和半边） */
 export function rebuildTopology(topologyData: TopologyData): RoadNetwork {
   const nodes = new Map(topologyData.nodes.map((n) => [n.id, n]))
-  const segments = new Map(topologyData.segments.map((s) => [s.id, sanitizeSegment(s, nodes)]))
+  const segments = new Map(topologyData.segments.map((s) => [s.id, sanitizeSegment({...s}, nodes)]))
   const lanes = new Map(topologyData.lanes.map((l) => [l.id, l]))
   const laneArrows = new Map(
     (topologyData.laneArrows ?? []).map((a) => [laneArrowKey(a), { ...a, isManualOverride: a.isManualOverride ?? true }]),

@@ -1,12 +1,25 @@
-import type { CrossSectionProfile, RoadSegment, TurnDirection } from '@/types/road-network'
+import type { CrossSectionProfile, RoadSegment } from '@/types/road-network'
 import { pointAtArc, polylineLength } from '@/services/polylineGeometry'
 
 export let DEFAULT_PROFILE: CrossSectionProfile
 export type MainLaneCount = 2 | 4 | 6
 
-// 兼容旧快照。新增匝道由系统库的 ramp 属性标识。
 export function isRampProfile(profile?:CrossSectionProfile) {
-  return profile?.ramp===true || profile?.id==='ramp-1lane' || profile?.id==='ramp-2lane'
+  return profile?.ramp===true
+}
+
+export function validFurniture(value:unknown) {
+  return value===undefined || value==='NONE' || value==='VIADUCT'
+}
+
+export function validSectionCapabilities(p:CrossSectionProfile) {
+  if (!validFurniture(p.furniture) || (p.ramp!==undefined && typeof p.ramp!=='boolean')) return false
+  const guides=p.junctionGuides
+  if (guides===undefined) return true
+  if (typeof guides?.atStart!=='boolean' || !Array.isArray(guides.dividers)) return false
+  const incoming=guides.atStart?'BACKWARD':'FORWARD'
+  const count=p.lanes.filter((lane,i)=>lane.direction===incoming && p.lanes[i+1]?.direction===incoming).length
+  return guides.dividers.every((n,i,all)=>Number.isInteger(n) && n>=0 && n<count && (!i || n>all[i-1]))
 }
 
 export function mainRoadProfile(count: MainLaneCount) {
@@ -23,21 +36,8 @@ function copySystemProfile(id:string) {
   return structuredClone(p)
 }
 
-// 旧工程只存了进口 ID。按当时的进口编号恢复分道，避免套用后来调整的模板。
-function legacyApproach(id:string) {
-  const match = /^approach-(\d+)-(\d+)-(start|end)$/.exec(id)
-  if (!match) return
-  const count = Number(match[1]), out = Number(match[2])
-  if (!['2-1','3-2','4-2','4-3','5-3','6-3'].includes(count+'-'+out)) return
-  const turns:TurnDirection[][] = Array.from({length:count},(_,i) =>
-    i < (count >= 5 ? 2 : 1) ? ['LEFT'] :
-    i < count-1 ? ['STRAIGHT'] :
-    (count===4 && out===2) || count===6 ? ['RIGHT'] : ['STRAIGHT','RIGHT'])
-  return {atStart:match[3]==='start',turns}
-}
-
 export function approachPlan(profile: CrossSectionProfile) {
-  const plan = profile.approach ?? legacyApproach(profile.id)
+  const plan = profile.approach
   if (!plan) return
   const forward = plan.atStart ? profile.lanes.length-plan.turns.length : plan.turns.length
   if (forward>0 && forward<profile.lanes.length && profile.lanes.every((lane,i)=>

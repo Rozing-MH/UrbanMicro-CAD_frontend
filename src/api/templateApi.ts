@@ -1,7 +1,8 @@
 import apiClient, { getApiError, isApiSuccess, type ApiResponse } from './client'
 import { isAxiosError } from 'axios'
 import type { CrossSectionProfile } from '@/types/road-network'
-import { sectionWidth } from '@/utils/roadProfiles'
+import { readSection } from '@/services/legacySection'
+import { sectionWidth, validSectionCapabilities } from '@/utils/roadProfiles'
 import { sectionFromTemplate } from '@/domain/scene-serializer/template-scene'
 
 export interface UserTemplatePayload {
@@ -20,16 +21,16 @@ export interface TemplateDTO {
 }
 
 function extractCrossSection(template: TemplateDTO): CrossSectionProfile | null {
-  if (template.profile) return template.profile
   const snapshot = template.snapshotData as { profile?: CrossSectionProfile } | undefined
-  return snapshot?.profile ?? sectionFromTemplate(snapshot, template.id, template.name)
+  const profile = template.profile ?? snapshot?.profile ?? sectionFromTemplate(snapshot, template.id, template.name)
+  return profile ? readSection(profile) : null
 }
 
 function validSection(p:CrossSectionProfile): boolean {
   return !!p?.id && Array.isArray(p.lanes) && p.lanes.length > 0 &&
     p.lanes.every(l => l?.id && Number.isFinite(l.width) && l.width>0 &&
       ['CAR','BUS','BIKE','TRAM'].includes(l.type) && ['FORWARD','BACKWARD','BOTH'].includes(l.direction)) &&
-    new Set(p.lanes.map(l=>l.id)).size===p.lanes.length &&
+    validSectionCapabilities(p) && new Set(p.lanes.map(l=>l.id)).size===p.lanes.length &&
     !!p.median && ['NONE','PAINTED','CONCRETE','GRASS','BARRIER'].includes(p.median.type) &&
     !!p.sidewalk && [p.median.width,p.sidewalk.leftWidth,p.sidewalk.rightWidth].every(w=>Number.isFinite(w) && w>=0) &&
     Number.isFinite(p.totalWidth) && Math.abs(sectionWidth(p)-p.totalWidth)<1e-5 &&
@@ -100,7 +101,7 @@ export const templateApi = {
       return res.data.data ? extractCrossSection(res.data.data) : null
     } catch {
       const res = await apiClient.get<ApiResponse<CrossSectionProfile>>(`/templates/cross-sections/${id}`)
-      return res.data.data ?? null
+      return res.data.data ? readSection(res.data.data) : null
     }
   },
 
