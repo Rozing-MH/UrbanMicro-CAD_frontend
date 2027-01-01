@@ -14,6 +14,24 @@ it('keeps zero delay distinct from a missing sample', async () => {
   expect(await blob.text()).toContain('demo,2,5,10,路口,cross,,720,,,0,A,,,,0,,,1')
 })
 
+it('D107 derives signal grades from delay without rewriting historical details', async () => {
+  const node = { nodeId:'cross', sampleCount:2, averageDelay:12, grade:'A' as const,
+    throughput:1440, queueLength:0, approachDelays:[], updatedAt:0 }
+  const road = { segmentId:'road', avgSpeed:5, density:1, volume:1440, volumeCapacity:.8,
+    peakLaneRatio:.8, delay:12, los:'A' as const, updatedAt:0 }
+  const blob = metricsCsv({projectId:'demo', projectVersion:2, windowEnd:5}, {
+    segmentMetrics:[road,{...road,segmentId:'empty',delay:null}], laneMetrics:[],
+    intersectionLos:[node,{...node,nodeId:'none',sampleCount:0}],
+  })
+  const csv = await blob.text()
+  expect(csv).toContain('路口,cross,,1440,,,12,B,')
+  expect(csv).toContain('路段,road,5,1440,,1,12,B,')
+  expect(csv).not.toContain(',A,')
+  expect(csv).not.toContain('路口,none,,1440,,,12')
+  expect(node.grade).toBe('A')
+  expect(road.los).toBe('A')
+})
+
 describe('escapeCsv', () => {
   it('returns plain string unchanged', () => {
     expect(escapeCsv('hello')).toBe('hello')

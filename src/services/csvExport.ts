@@ -1,5 +1,5 @@
 import { METRIC_WINDOW_SECONDS, type LaneMetricSnapshot, type TrajectorySample } from '@/types/simulation'
-import type { SegmentMetric, EvaluationResult } from '@/types/evaluation'
+import { delayToLOS, type SegmentMetric, type EvaluationResult } from '@/types/evaluation'
 
 export interface ReportWindow {
   projectId: string
@@ -37,14 +37,24 @@ export function trajectoryCsv(context: ReportWindow, samples: TrajectorySample[]
     p.reverse ? '反向' : '正向',p.x,p.y,p.z,p.speed,p.arrived ? '到达' : '在途']))
 }
 
+function signalGrade(delay: number | null | undefined) {
+  return typeof delay === 'number' && Number.isFinite(delay) && delay >= 0 ? delayToLOS(delay) : null
+}
+
 export function metricsCsv(context: ReportWindow, data: ReportMetrics) {
   const rows: unknown[][] = []
   for (const s of data.segmentMetrics) rows.push(['路段',s.segmentId,s.avgSpeed,s.volume,null,s.density,
-    s.delay,s.los,s.volumeCapacity,s.peakLaneRatio,null,null,null,null,null])
+    s.delay,signalGrade(s.delay),s.volumeCapacity,s.peakLaneRatio,null,null,null,null,null])
   for (const l of data.laneMetrics) rows.push(['车道',l.laneId,l.avgSpeed,l.throughput,l.pcuPerHour,l.density,
     l.avgDelay,null,l.congestionRatio,null,l.maxQueueLen,l.currentQueueLen,l.vehicleCount,l.vehicleSeconds,null])
-  for (const n of data.intersectionLos) rows.push(['路口',n.nodeId,null,n.throughput,null,null,
-    n.averageDelay,n.grade,null,null,null,n.queueLength,null,null,n.sampleCount])
+  for (const n of data.intersectionLos) {
+    // 旧档可能只有均值或使用旧字段名。保留原文，只在生成 CSV 时派生等级。
+    const legacy = n as EvaluationResult & { controlDelay?: number; delay?: number }
+    const delay = n.averageDelay ?? legacy.controlDelay ?? legacy.delay
+    const sampled = n.sampleCount === undefined || n.sampleCount > 0
+    rows.push(['路口',n.nodeId,null,n.throughput,null,null,
+      sampled ? delay : null,sampled ? signalGrade(delay) : null,null,null,null,n.queueLength,null,null,n.sampleCount])
+  }
   return csv(context, ['对象','ID','速度 (m/s)','流量 (辆/h)','折算流量 (pcu/h)','密度 (辆/km)',
     '信控延误 (秒/车)','LOS','流容比','单道最高流容比','峰值队列 (辆)','窗末队列 (辆)',
     '窗末在途 (辆)','车秒','信控样本 (车次)'], rows)

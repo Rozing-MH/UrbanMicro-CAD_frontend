@@ -28,7 +28,15 @@ await runProjectTest(async (page, base, sql) => {
   const b = await login(guest)
   const create = async name => (await (await request('projects', a, { name })).json()).data.id
   const projectId = await create('权限')
-  const report = (await (await request('reports/generate', a, { projectId })).json()).data
+  // 历史行直接放入临时库，不能靠省略版本绕过新归档校验。
+  const report = { id: sql(`INSERT INTO rpt_evaluation_report(project_id,user_id,intersection_los)
+    SELECT id,user_id,'{"old":{"controlDelay":12},"other":{"delay":16}}' FROM prj_project
+    WHERE id='${projectId}' RETURNING id`) }
+  assert.equal((await request('reports/generate', a, { projectId })).status(),400)
+  const legacy = (await (await request('reports/' + report.id, a)).json()).data
+  assert.equal(legacy.averageDelay,14)
+  assert.equal(legacy.networkLOS,'B')
+  assert.deepEqual(legacy.intersectionLos, {old:{controlDelay:12},other:{delay:16}})
   const endpoints = ['reports?projectId=' + projectId, ...['','/download','/download-pdf'].map(s => 'reports/' + report.id + s)]
   const statuses = token => Promise.all(endpoints.map(async path => (await request(path, token)).status()))
   assert.deepEqual(await statuses(a), [200,200,200,200])

@@ -387,14 +387,18 @@ node Frontend/e2e/g03.mjs
 ```powershell
 $env:P01_JAR = (Resolve-Path .local/verify/e03/backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
 node Frontend/e2e/e03.mjs
+node Frontend/e2e/u77b-session.mjs
 Set-Location Frontend
-node --test --test-name-pattern "E01|E02|E03" e2e/editor.test.mjs
+node --test --test-name-pattern "E01:|E02:|E03:|U72:|U73:" e2e/editor.test.mjs
 ```
 
-1. [真实联调](e03.mjs)在 30 m 进口、40 m 出口、首相位放行、36 辆/h、种子 1972 的转弯样例保存 v2。运行至 6 秒开导出面板，自动暂停。下载的轨迹 50 点，末点为 5 秒。指标 2 段、4 道、1 路口，进口 720 pcu/h、7.43 m/s、24.57 辆/km，路口 1 车次、0 秒/车、A。
+1. [真实联调](e03.mjs)在 30 m 进口、40 m 出口、首相位放行、36 辆/h、种子 1972 的转弯样例保存 v2。运行至 6 秒开导出面板，自动暂停。下载的轨迹 50 点，末点为 5 秒。指标 2 段、4 道、1 路口，进口 720 pcu/h、约 7.57 m/s、26.12 辆/km，路口 1 车次、0 秒/车、A。
 2. 拦截请求分别改版本、窗末、截图。预期显示对应原因，重试后列表只有 1 条。重置、保存 v3、重开，下载 v2 指标应与首份完全相同。再跑到 10 秒验证 (5,10] 归档无信控通行样本。未开启热力图时截图默认流量/容量。
 3. 本地结果在 Frontend/e2e/.cache/e03。用 Poppler `pdftoppm -r 90 -png first.pdf first` 渲染，同法处理 again 和 empty。首份与重开页 PNG 一致。用 pypdf 读取文字和图片，三份各 1 页 1 图。目检中文、路口表、车道表与单位。empty 显示未评级，出口流量 720 pcu/h。
 4. [模拟接口与真实 Worker](editor.test.mjs)另测 10 秒时的已到达车。两种缓冲在[红灯样例](e01-checks.mjs)均保留 0.1 至 5 秒的 50 个静止点。[单测](../src/__tests__/csvExport.test.ts)直接导入生产 CSV 函数，验证特殊字符、公式前缀、负数和零延误。
+
+5. U77-D / D107 追加错向、错段、未知车道、左端点、缺版本、改运行预设、错误进口、超限、第二账号及破图，逐次查临时库无残留。错误等级 F 的零延误重试归档应为 A。构造无轨迹、错误等级 F 的历史行，重下 CSV 和 PDF 后库内仍为 F。另用[会话脚本](u77b-session.mjs)验证无版本对象式旧行等权、下载和软删。
+6. 独立构造两车次、合计 24 秒的采样，上传 A，检查库内路段和路口、列表、pair.csv、pair.pdf 均为 B。用 OpenPDF PdfTextExtractor 检查路网与路口行 12.00 秒/车。移除信号后重跑，确认地图路段估算不进入归档。设 OD 为 0 再存 v5，空轨迹仍可导出 idle.pdf，均速为空且无评级。多进口和双向引用见[服务测试](../../Backend/src/test/java/com/urbanmicrocad/report/ReportWindowTest.java)。
 
 ### E02 路面色标和在途轨迹
 
