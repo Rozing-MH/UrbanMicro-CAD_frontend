@@ -29,8 +29,13 @@ Object.assign(window, {road:useRoadNetworkStore(), sim:useSimulationStore(), rul
   }})
 `
 
-export function runProjectTest(exercise, port = 5177, backendOptions) {
-  return withP01Backend(async (target,sql) => {
+export function runProjectTest(exercise, port, backendOptions) {
+  return withP01Backend(projectBrowser(exercise, port), backendOptions)
+}
+
+// A caller managing its own cluster can start a fresh browser for each app process.
+export function projectBrowser(exercise, port = 5177) {
+  return async (target,sql) => {
     const server = await createServer({
       root:fileURLToPath(new URL('../',import.meta.url)),cacheDir:'e2e/.cache/p01',
       server:{host:'127.0.0.1',port,strictPort:true,hmr:false,watch:null,proxy:{'/api':{target,changeOrigin:true}}},
@@ -49,5 +54,5 @@ export function runProjectTest(exercise, port = 5177, backendOptions) {
       await browser?.close()
       await server.close()
     }
-  }, backendOptions)
+  }
 }
