@@ -1,6 +1,9 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { HistoryStack } from '@/commands/HistoryStack'
+import { installRoadEditing, readRoadEditing, roadEditing } from '@/services/roadEditing'
+import { straightJunctionPreview } from '@/services/topologyHealingService'
+import { planInsertNode } from '@/commands/roadDrawTopology'
 import { DeleteSegmentCommand, DrawRoadCommand, SetLaneRestrictionCommand, UpdateSegmentCommand } from '@/commands/roadCommands'
 import { buildQuadraticCenterLine, approximateCurveLength } from '@/adapters/BezierJsAdapter'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
@@ -96,6 +99,32 @@ function crossCommand(height = 0) {
 }
 
 describe('split road regressions', () => {
+  it('D114 自定义打断间距、坡度和路臂上限在预览及命令生效，旧路口换段不增加路臂', () => {
+    const original = roadEditing
+    const road = seedHostRoad()
+    const a = makeNode('a',50,-50), b = makeNode('b',50,50)
+    const path = makeSegment('p',a.id,b.id,[a.position,b.position])
+    try {
+      installRoadEditing(readRoadEditing({...original,minSegmentLength:12,maxJunctionArms:3}))
+      expect(straightJunctionPreview(path,road).warning).toMatch(/3 条/)
+      expect(()=>crossCommand().execute()).toThrow(/3 条/)
+      expect(()=>planInsertNode(road,'s1',{x:11,y:0},'x',()=> 'unused')).toThrow(/12m/)
+      expect(road.segments.size).toBe(1)
+      installRoadEditing(original)
+      crossCommand().execute()
+      const host = [...road.segments.values()].find(s=>s.startNodeId==='n1')!
+      let id=0
+      installRoadEditing(readRoadEditing({...original,maxJunctionArms:3,slopeLimits:{...original.slopeLimits,GROUND:2}}))
+      expect(planInsertNode(road,host.id,{x:20,y:0},'x',()=> 'child'+id++).network.segments.size).toBe(5)
+      const start = makeNode('s',200), end = {...makeNode('e',300),elevation:3}
+      const steep = makeSegment('steep',start.id,end.id,[start.position,end.position])
+      steep.elevation.endZ=3
+      expect(()=>new DrawRoadCommand(steep,start,end,true,true).execute()).toThrow(/坡度超限/)
+      expect(road.segments.size).toBe(4)
+    } finally {
+      installRoadEditing(original)
+    }
+  })
   it('U29 clips a stroke to each child road and replays the original range', () => {
     const road = useRoadNetworkStore()
     const rules = useTrafficRuleStore()

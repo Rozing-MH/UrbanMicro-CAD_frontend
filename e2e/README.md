@@ -1,5 +1,14 @@
 # 路网编辑器浏览器回归
 
+## U77-C · D114 通用编辑与旧段保护
+
+按 P01 设置 PG_BIN 和本批 P01_JAR。工作区根运行 node Backend/scripts/p04.mjs，再依次运行 Frontend/e2e 下的 [u77c-editing.mjs](u77c-editing.mjs)、[u77c-interactions.mjs](u77c-interactions.mjs)、u74.mjs、u75.mjs、u76.mjs、u77c-sections.mjs、u77c.mjs、u77c-catalog.mjs、u71.mjs 和 p03.mjs。仅使用各脚本创建的隔离库，串行使用 5177。
+
+1. 设置新建下限 30 m、单价 7 元和高架步进下限 6 m。检查起笔切层、20 m 拒绝和双车道 100 m 估算 1400 元。连续手绘并调高程，保存 v2。把下限调到 120 m 再升级，确认自定义值保留，重开仍可将共用节点从 1 m 调至 2 m 并撤销重做。
+2. 加载赣州，将 west-up 终点 19 m 分两步降至 18.8 m，尝试回调 19 m 应拦截。核对两次撤销和重做，保存 v3。移除 roadEditing，重开再降 0.1 m 后撤销，核对两个检查规则入口和两版历史。
+3. 从中心向外画四段各 100 m 的 painted-2lane，按 T 加灯。另载入同断面双车道十字。每种来源在保存前、重开后均按 Delete 和退格，核对四盏进口灯、删灯不弹道路确认、撤销恢复配时、重做、删除手绘街区与撤销。核对两版历史。U62 和 U68 另查匝道分合流。
+4. Frontend 内执行 `npm.cmd test -- --no-cache` 和 `node --test --test-name-pattern "R01|R03:|R06:|G02|U20 U21|U15 U17|U41:|U42:|U62:|U68:|U75:|U76 D103|U49 U50|U43:|U48:|U70:|R05b:|T01:" e2e/editor.test.mjs`。
+
 ## U77-C · D113 目录版本与手绘默认值
 
 按 P01 设置 PG_BIN 和本批 P01_JAR。工作区根运行 node Backend/scripts/p04.mjs，再依次运行 Frontend/e2e 下的 [u77c-catalog.mjs](u77c-catalog.mjs)、[u66.mjs](u66.mjs)、[u71.mjs](u71.mjs)、[u77c.mjs](u77c.mjs)、[u77c-sections.mjs](u77c-sections.mjs)、[p03.mjs](p03.mjs)、[u77b-session.mjs](u77b-session.mjs)。仅使用各脚本的临时库。Frontend 内执行 npm.cmd test -- --no-cache 和 node --test --test-name-pattern "P03:|R05b:|U01-U08:|U20 U21|U70:|U43:|R08:" e2e/editor.test.mjs。

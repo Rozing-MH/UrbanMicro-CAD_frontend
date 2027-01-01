@@ -7,6 +7,3 @@ export class RoadDrawTopologyError extends Error {
     this.name = 'RoadDrawTopologyError'
   }
 }
-
-export const MAX_JUNCTION_ARMS = 6
-export const JUNCTION_LIMIT_MESSAGE = `路口过于复杂，单个节点最多连接 ${MAX_JUNCTION_ARMS} 条路段`

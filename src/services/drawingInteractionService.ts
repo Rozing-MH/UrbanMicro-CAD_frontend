@@ -1,6 +1,8 @@
+import { roadEditing, slopeLimit } from './roadEditing'
 import type {
   CrossSectionProfile,
   ElevationMode,
+  ElevationProfile,
   Point2D,
   RoadNode,
   RoadSegment,
@@ -21,18 +23,6 @@ export const CLICK_MAX_DURATION_MS = 350
 export const SNAP_ENTER_PX = 12
 /** 吸附释放半径（像素，滞回避免抖动） */
 export const SNAP_RELEASE_PX = 18
-/** 过短路段阈值（米） */
-export const MIN_SEGMENT_LENGTH = 5
-/** 成本估算单价：元 /（米 · 车道） */
-export const COST_PER_LANE_METER = 1200
-
-/** 地面路段允许的高程偏移（米） */
-export const GROUND_MAX_OFFSET = 1.5
-/** 高架最小净空（米） */
-export const BRIDGE_MIN_CLEARANCE = 4.5
-/** 隧道最小覆土厚度（米） */
-export const TUNNEL_MIN_COVER = 2
-
 /** PageUp/PageDown 粗调步进（米） */
 export const ELEVATION_STEP_COARSE = 1
 /** Shift + PageUp/PageDown 精调步进（米） */
@@ -243,27 +233,27 @@ function overlapsPiece(path: RoadPath, start: Point2D, end: Point2D, other: Road
 // ============================================================
 
 /** 从地面接入高架或隧道时使用对应的纵坡限制，不改变工具的落笔平面。 */
-export function rampElevationMode(mode: ElevationMode, start: number, end: number): ElevationMode {
+export function rampElevationMode(mode: ElevationMode, start: number, end: number, settings = roadEditing): ElevationMode {
   if (mode !== 'GROUND') return mode
-  if (Math.max(start,end) >= BRIDGE_MIN_CLEARANCE) return 'BRIDGE'
-  if (Math.min(start,end) <= -TUNNEL_MIN_COVER) return 'TUNNEL'
+  if (Math.max(start,end) >= settings.bridgeMinClearance) return 'BRIDGE'
+  if (Math.min(start,end) <= -settings.tunnelMinCover) return 'TUNNEL'
   return mode
 }
 
 /**
  * 调整终点高程并夹紧到该模式的允许范围：
- * GROUND 仅允许 ±1.5m 微调；BRIDGE 不低于最小净空；TUNNEL 不浅于覆土厚度。
+ * GROUND 仅允许在预设范围内微调；BRIDGE 不低于最小净空；TUNNEL 不浅于覆土厚度。
  */
 export function adjustElevation(current: number, mode: ElevationMode, delta: number): number {
   // 连续 0.1 m / 0.05 m 步进不把浮点尾差写入工程。
   const next = Number((current + delta).toFixed(9))
   switch (mode) {
     case 'GROUND':
-      return clamp(next, -GROUND_MAX_OFFSET, GROUND_MAX_OFFSET)
+      return clamp(next, -roadEditing.groundMaxOffset, roadEditing.groundMaxOffset)
     case 'BRIDGE':
-      return Math.max(BRIDGE_MIN_CLEARANCE, next)
+      return Math.max(roadEditing.bridgeMinClearance, next)
     case 'TUNNEL':
-      return Math.min(-TUNNEL_MIN_COVER, next)
+      return Math.min(-roadEditing.tunnelMinCover, next)
     case 'ANARCHY':
       return next
     default:
@@ -306,8 +296,11 @@ export interface SegmentValidation {
  * 只有绘制折线**自身**非相邻线段相交（如 8 字形手绘）才拒绝。
  */
 export function validateSegment(input: SegmentValidationInput): SegmentValidation {
-  if (input.length < MIN_SEGMENT_LENGTH - 1e-6) {
-    return { valid: false, reason: `过短（需 ≥ ${MIN_SEGMENT_LENGTH}m）` }
+  if (input.centerLine.length < 2 || !Number.isFinite(input.length) || !Number.isFinite(input.slopePct)) {
+    return { valid: false, reason: '道路长度或高程无效' }
+  }
+  if (input.length < roadEditing.minSegmentLength - 1e-6) {
+    return { valid: false, reason: `过短（需 ≥ ${roadEditing.minSegmentLength}m）` }
   }
   const warning = slopeWarning(input.slopePct, input.slopeLimit)
   if (!input.allowSteep && warning) return { valid: false, reason: warning }
@@ -315,6 +308,17 @@ export function validateSegment(input: SegmentValidationInput): SegmentValidatio
     return { valid: false, reason: '自相交：路段不能与自身交叉' }
   }
   return { valid: true, reason: null }
+}
+
+/** 画路预览、直接提交和连接工具按相同的实际中心线判断，不能使用缓存长度。 */
+export function inspectDrawPath(centerLine: Point2D[], { startZ, endZ, mode }: ElevationProfile) {
+  const length = polylineLength(centerLine)
+  const slope = slopePercent(startZ, endZ, length)
+  const limit = slopeLimit(mode)
+  const validation = validateSegment({
+    centerLine, length, slopePct: slope, slopeLimit: limit, allowSteep: mode === 'ANARCHY',
+  })
+  return { length, slope, limit, reason: validation.reason }
 }
 
 /** 非相邻段相交、相触，以及相邻段沿原路折返都会产生无效路面。 */
@@ -357,7 +361,7 @@ function segmentsCross(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): bool
 /** 预计成本（元）：按车道·米估算，仅用于 HUD 展示 */
 export function estimateRoadCost(length: number, profile: CrossSectionProfile): number {
   const laneCount = Math.max(1, profile.lanes.length)
-  return Math.round(length * laneCount * COST_PER_LANE_METER)
+  return Math.round(length * laneCount * roadEditing.costPerLaneMeter)
 }
 
 // ============================================================

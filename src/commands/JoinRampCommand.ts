@@ -1,3 +1,4 @@
+import { roadEditing } from '@/services/roadEditing'
 import type { ICommand } from '@/types/commands'
 import type { RoadNetwork, RoadNode, RoadSegment } from '@/types/road-network'
 import type { LaneConnector } from '@/types/traffic-rule'
@@ -46,6 +47,7 @@ function checkReferences(source: RoadNode, road: RoadNetwork) {
 }
 
 export class JoinRampCommand implements ICommand {
+  private readonly settings = roadEditing
   readonly timestamp = Date.now()
   private before?: { network: RoadNetwork; links: LaneConnector[] }
 
@@ -68,14 +70,14 @@ export class JoinRampCommand implements ICommand {
     const { nodes, segments, halfEdges } = network
     const next = start ? reshapeSegment(ramp,target,far) : reshapeSegment(ramp,far,target)
     const { mode, startZ, endZ } = next.elevation
-    next.elevation.mode = rampElevationMode(mode,startZ,endZ)
+    next.elevation.mode = rampElevationMode(mode,startZ,endZ,this.settings)
     segments.set(next.id,next)
     nodes.delete(source.id)
     nodes.set(target.id,{ ...target, connectedSegmentIds: [...target.connectedSegmentIds,ramp.id] })
     for (const [id,edge] of halfEdges) {
       if (edge.originNodeId === source.id) halfEdges.set(id,{ ...edge, originNodeId: target.id })
     }
-    const warning = reshapeWarning(next,next.centerLine,segments)
+    const warning = reshapeWarning(next,next.centerLine,segments,undefined,this.settings)
     if (warning) throw new Error(warning)
     for (const original of [target,far]) {
       const node = rebaseJunction(original,nodes.get(original.id)!,road.segments,segments)

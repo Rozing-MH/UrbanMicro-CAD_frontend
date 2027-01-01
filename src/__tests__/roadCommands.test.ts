@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { HistoryStack } from '@/commands/HistoryStack'
+import { installRoadEditing, readRoadEditing, roadEditing } from '@/services/roadEditing'
 import { JoinRampCommand } from '@/commands/JoinRampCommand'
 import { InsertRoadNodeCommand } from '@/commands/InsertRoadNodeCommand'
 import { readSection } from '@/services/legacySection'
@@ -298,6 +299,33 @@ describe('road commands', () => {
     expect(road.halfEdges.get('s1:he:backward')?.originNodeId).toBe('n2')
     await stack.redo(session)
     expect(rules.laneRestrictions.get('s1:lane:0')?.speedLimit).toBe(35)
+  })
+
+  it('D114 既有 4m 短段按实际中心线比较，可手调和延长，禁止缩短，换预设后仍能重做',async()=>{
+    const {road,rules}=seedNetwork()
+    road.updateNode('n2',{position:{x:4,y:0}})
+    road.updateSegment('s1',{centerLine:[{x:0,y:0},{x:4,y:0}],length:4})
+    rules.setLaneRestriction(makeRestriction('s1:lane:0',35))
+    const stack=new HistoryStack(), session=stack.startSession()
+    const move=(x:number)=>new MoveNodeCommand('n2',{x:4,y:0,z:.16},{x,y:0,z:.16})
+    await stack.execute(new UpdateNodeCommand('n2',{elevation:.16}),session)
+    await expect(stack.execute(move(3.9),session)).rejects.toThrow(/缩短/)
+    await stack.execute(move(4.5),session)
+    await stack.undo(session)
+    await stack.undo(session)
+    expect(road.getNode('n2')!.elevation).toBe(0)
+    const original=roadEditing
+    try {
+      installRoadEditing(readRoadEditing({...original,slopeLimits:{...original.slopeLimits,GROUND:2}}))
+      await stack.redo(session)
+      await stack.redo(session)
+      expect(road.getSegment('s1')).toMatchObject({length:4.5,elevation:{endZ:.16}})
+      expect(rules.laneRestrictions.get('s1:lane:0')?.speedLimit).toBe(35)
+      await expect(stack.execute(new UpdateNodeCommand('n2',{elevation:.17}),session)).rejects.toThrow(/坡度超限/)
+      await expect(stack.execute(new UpdateNodeCommand('n2',{elevation:-.16}),session)).rejects.toThrow(/坡度超限/)
+    } finally {
+      installRoadEditing(original)
+    }
   })
 
   it('G02 updates a shared summit atomically, validates both slopes and restores mesh and rules', async () => {

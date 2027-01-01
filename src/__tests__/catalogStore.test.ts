@@ -4,6 +4,8 @@ import { acceptSession } from '@/api/client'
 import { templateApi, type TemplateDTO } from '@/api/templateApi'
 import { useCatalogStore } from '@/stores/catalogStore'
 import { installSystemCatalog } from '@/services/systemCatalog'
+import { roadEditing, slopeLimit } from '@/services/roadEditing'
+import { adjustElevation, estimateRoadCost, rampElevationMode } from '@/services/drawingInteractionService'
 import { DEFAULT_PROFILE, getProfileById, registerCrossSectionProfiles } from '@/utils/roadProfiles'
 import { catalogCounts, readCatalogScene, type CatalogScene } from '@/domain/scene-serializer/template-scene'
 import { rebuildTopology } from '@/domain/scene-serializer/rebuild-topology'
@@ -31,6 +33,27 @@ afterEach(()=>{
   localStorage.removeItem('urbanmicro_jwt')
   installSystemCatalog(BUILT_IN_PROFILES,settings)
   vi.restoreAllMocks()
+})
+
+it('D114 编辑预设按整组切换，损坏时不替换目录，缺字段的旧目录复原旧工具行为',()=>{
+  const road = {...settings.roadEditing, costPerLaneMeter:10, minSegmentLength:12, maxJunctionArms:4,
+    groundMaxOffset:2.5, bridgeMinClearance:6, tunnelMinCover:3, slopeLimits:{GROUND:3,BRIDGE:7,TUNNEL:4}}
+  installSystemCatalog(BUILT_IN_PROFILES,{...settings,roadEditing:road})
+  expect(estimateRoadCost(10,DEFAULT_PROFILE)).toBe(200)
+  expect(adjustElevation(2,'GROUND',1)).toBe(2.5)
+  expect(adjustElevation(0,'BRIDGE',0)).toBe(6)
+  expect(adjustElevation(0,'TUNNEL',0)).toBe(-3)
+  expect(rampElevationMode('GROUND',5,-2)).toBe('GROUND')
+  expect(slopeLimit('ANARCHY')).toBe(Infinity)
+  for (const roadEditing of [null,{}, {...road,maxJunctionArms:3.2}, {...road,minSegmentLength:0},
+    {...road,groundMaxOffset:NaN}, {...road,costPerLaneMeter:-1}, {...road,slopeLimits:{GROUND:3}}]) {
+    expect(()=>installSystemCatalog(BUILT_IN_PROFILES,{...settings,defaultProfileId:'bridge-4',roadEditing})).toThrow(/道路编辑/)
+    expect(DEFAULT_PROFILE.id).toBe('default-2lane')
+    expect(slopeLimit('BRIDGE')).toBe(7)
+  }
+  installSystemCatalog(BUILT_IN_PROFILES,{...settings,roadEditing:undefined})
+  expect(roadEditing.minSegmentLength).toBe(5)
+  expect(slopeLimit('BRIDGE')).toBe(8)
 })
 
 it('D113 只在缺少默认键时读旧协议，个人同名标识不覆盖系统断面',()=>{

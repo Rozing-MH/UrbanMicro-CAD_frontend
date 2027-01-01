@@ -1,6 +1,5 @@
 import type { ICommand } from '@/types/commands'
 import type { RoadNetwork, RoadNode, RoadSegment } from '@/types/road-network'
-import { SLOPE_LIMITS } from '@/types/road-network'
 import type { SegmentRules } from '@/types/traffic-rule'
 import { useRoadNetworkStore } from '@/stores/roadNetworkStore'
 import { useSimulationStore } from '@/stores/simulationStore'
@@ -8,7 +7,7 @@ import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { laneAnchors } from '@/utils/roadProfiles'
 import { connectionPaths, outward, type ConnectionMode } from '@/services/roadConnections'
 import { polylineLength } from '@/services/polylineGeometry'
-import { rampElevationMode, slopePercent, slopeWarning } from '@/services/drawingInteractionService'
+import { rampElevationMode } from '@/services/drawingInteractionService'
 import { arrangeRoadNodes, type ArrangeMode } from './arrangeRoadNodes'
 import { removeRoadNode } from './removeRoadNode'
 import { captureRoadNetwork, planDrawRoadTopology } from './roadDrawTopology'
@@ -51,8 +50,6 @@ function connect({network:base,rules}:Snapshot,mode:ConnectionMode,nodes:RoadNod
   let reason='两端方向或间距不适合此线形，请调整参数或切换连接方式'
   for (const centerLine of paths) {
     const length=polylineLength(centerLine)
-    const warning=slopeWarning(slopePercent(startZ,endZ,length),SLOPE_LIMITS[elevation.mode])
-    if (warning) { reason=warning; continue }
     const segment:RoadSegment={id:genId(),profile,centerLine,length,elevation,
       startNodeId:a.id,endNodeId:b.id,isCurved:true}
     try {

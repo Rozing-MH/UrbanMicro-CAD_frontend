@@ -439,7 +439,7 @@ const editor = useEditorStateStore()
 const road = useRoadNetworkStore()
 const rules = useTrafficRuleStore()
 const simStore = useSimulationStore()
-const { lastResult: valResult, runValidation } = useRuleValidation()
+const { lastResult: valResult, runValidation, validateAndNotify: onRunValidation } = useRuleValidation()
 
 interface TabDef { id: string; icon: Component; label: string; title: string }
 const tabs: TabDef[] = [
@@ -852,20 +852,6 @@ const valSortedIssues = computed(() =>
   }),
 )
 
-function onRunValidation(): void {
-  const result = runValidation()
-  if (result.issues.length === 0) {
-    editor.showNotification({ type: 'success', message: '所有规则验证通过', durationMs: 3000 })
-  } else {
-    const e = result.issues.filter(i => i.severity === 'error').length
-    const w = result.issues.filter(i => i.severity === 'warning').length
-    editor.showNotification({
-      type: e > 0 ? 'error' : 'warning',
-      message: `发现 ${e} 个错误，${w} 个警告`,
-      durationMs: 4000,
-    })
-  }
-}
 </script>
 
 <style scoped>

@@ -53,13 +53,6 @@ export interface SlopeConstraint {
   maxSlope: number
 }
 
-export const SLOPE_LIMITS: Record<ElevationMode, number> = {
-  GROUND: 5,
-  BRIDGE: 8,
-  TUNNEL: 6,
-  ANARCHY: Infinity,
-}
-
 export interface RampTransition {
   startNodeId: string
   endNodeId: string

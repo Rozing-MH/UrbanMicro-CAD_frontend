@@ -1,3 +1,4 @@
+import { roadEditing } from '@/services/roadEditing'
 import { useTrafficRuleStore } from '@/stores/trafficRuleStore'
 import { laneAnchors } from '@/utils/roadProfiles'
 import type { LaneConnector } from '@/types/traffic-rule'
@@ -66,7 +67,7 @@ export function movedConnectors(segments: Map<string, RoadSegment>) {
   return links
 }
 
-function planMove(node: RoadNode, from: Point3D, to: Point3D): NodeChanges {
+function planMove(node: RoadNode, from: Point3D, to: Point3D, settings: typeof roadEditing): NodeChanges {
   const store = useRoadNetworkStore()
   const { x, y, z } = to
   if (![x,y,z].every(Number.isFinite) || node.position.x !== from.x || node.position.y !== from.y || node.elevation !== from.z) {
@@ -88,7 +89,7 @@ function planMove(node: RoadNode, from: Point3D, to: Point3D): NodeChanges {
     affected.add(b.id)
   }
   for (const seg of changes.segments.values()) {
-    const warning = reshapeWarning(seg, seg.centerLine, segments)
+    const warning = reshapeWarning(seg, seg.centerLine, segments, store.getSegment(seg.id), settings)
     if (warning) throw new Error(warning)
   }
   for (const id of affected) {
@@ -105,6 +106,7 @@ function planMove(node: RoadNode, from: Point3D, to: Point3D): NodeChanges {
 
 /** 拖动只绘制 plan 的结果。松开时重新校验并一次性写入受影响的节点、路段。 */
 export class AdjustNodeCommand implements ICommand {
+  private readonly settings = roadEditing
   readonly timestamp = Date.now()
   private before?: NodeChanges
   private previousLinks: LaneConnector[] = []
@@ -116,7 +118,7 @@ export class AdjustNodeCommand implements ICommand {
     const source = store.getNode(this.nodeId)
     if (!source) throw new Error('目标节点不存在')
     const edit = this.edit
-    if (edit.kind === 'move') return planMove(source, edit.from, edit.to)
+    if (edit.kind === 'move') return planMove(source, edit.from, edit.to, this.settings)
     const layout = junctionLayout(source, store.segments)
     if (!layout) throw new Error('相邻道路没有足够的路口调整空间')
     const node = { ...(layout.adaptedNode ?? source) }

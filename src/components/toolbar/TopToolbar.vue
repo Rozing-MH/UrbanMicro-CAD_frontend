@@ -176,7 +176,7 @@ const editor = useEditorStateStore()
 const project = useProjectStore()
 const roadStore = useRoadNetworkStore()
 const nodeAdjustStore = useNodeAdjustmentStore()
-const { runValidation } = useRuleValidation()
+const { validateAndNotify } = useRuleValidation()
 
 const emit = defineEmits<{ save: []; saveAs: [] }>()
 const showSnapshotDialog = ref(false)
@@ -245,18 +245,7 @@ async function onRedo(): Promise<void> {
 
 function onValidateRules(): void {
   editor.setPanelState({ rightPanelOpen: true, propertiesTab: 'validation' })
-  const result = runValidation()
-  if (result.issues.length === 0) {
-    editor.showNotification({ type: 'success', message: '所有规则验证通过', durationMs: 3000 })
-  } else {
-    const e = result.issues.filter(i => i.severity === 'error').length
-    const w = result.issues.filter(i => i.severity === 'warning').length
-    editor.showNotification({
-      type: e > 0 ? 'error' : 'warning',
-      message: `发现 ${e} 个错误，${w} 个警告`,
-      durationMs: 4000,
-    })
-  }
+  validateAndNotify()
 }
 
 

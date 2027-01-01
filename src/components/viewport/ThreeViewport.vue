@@ -229,6 +229,9 @@
 </template>
 
 <script setup lang="ts">
+import { junctionLimitMessage, slopeLimit } from '@/services/roadEditing'
+import { useViewportDelete } from '@/composables/useViewportDelete'
+import { modeLabel, useDrawFeedback, type DrawHudState } from '@/composables/useDrawFeedback'
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, type Ref } from 'vue'
 import * as THREE from 'three'
 import { useThreeRenderer } from '@/composables/useThreeRenderer'
@@ -297,39 +300,31 @@ import { buildMarkingSpecs } from '@/utils/roadMarkings'
 import { buildQuadraticCenterLine } from '@/adapters/BezierJsAdapter'
 import { bendHandle, bendRoad } from '@/services/roadBend'
 import {
-  snapAngle, drawAnchorAngles, smallestJunctionAngle,
+  snapAngle, drawAnchorAngles,
   type SnapResult, type GuideLine,
 } from '@/services/snapService'
-import { legacyBoundary, sectionBoundary, planSegmentNode, reshapeWarning, straightJunctionPreview } from '@/services/topologyHealingService'
+import { legacyBoundary, sectionBoundary, reshapeWarning } from '@/services/topologyHealingService'
 import { triangulateRibbon } from '@/adapters/DelaunayTriangulator'
 import { sameElevation, roadSections, cutAt, type RoadSection } from '@/services/roadElevation'
-import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS } from '@/services/roadTopologyError'
 import {
   adjustElevation,
-  BRIDGE_MIN_CLEARANCE,
   distance,
   classifyPointerGesture,
   CLICK_MAX_MOVE_PX,
-  overlapsRoad,
-  estimateRoadCost,
-  headingDegrees,
   polylineLength,
   resolveDrawSnap,
   rampElevationMode,
   slopePercent,
-  validateSegment,
   ELEVATION_STEP_COARSE,
   ELEVATION_STEP_FINE,
   ELEVATION_WHEEL_COARSE,
   ELEVATION_WHEEL_FINE,
-  MIN_SEGMENT_LENGTH,
   SNAP_KIND_LABEL,
   type DrawSnapTarget,
   type PointerSample,
 } from '@/services/drawingInteractionService'
 import LaneArrowPicker from '@/components/panels/LaneArrowPicker.vue'
 import type { Lane, LaneConnector, Point2D, RoadSegment, RoadNode, CrossSectionProfile, ElevationProfile, TurnDirection, ElevationMode, DrawingMode, AngleAnnotation } from '@/types'
-import { SLOPE_LIMITS } from '@/types/road-network'
 import { calculateAngleAnnotation, segmentDirectionAtNode } from '@/services/angleAnnotationService'
 import { MeasurementCommand } from '@/commands/MeasurementCommand'
 import type { MeasurementResult } from '@/commands/MeasurementCommand'
@@ -419,7 +414,6 @@ const vehiclePaths = computed(() => {
   }
   return { paths, ids: Array.from(roadStore.lanes.keys()) }
 })
-const modeLabel: Record<ElevationMode, string> = { GROUND: '地面', BRIDGE: '高架', TUNNEL: '隧道', ANARCHY: '例外' }
 let previousMode: ElevationMode = 'GROUND'
 const cameraControls = useCameraControls(cameraRef, containerRef, event => {
   if (editorStore.activeTool !== 'ROAD_DRAW' || roadStore.drawingContext.mode === 'FREE') return
@@ -687,13 +681,7 @@ function clearSnapVisuals(): void {
 // 吸附优先级：节点 → 分段 → 网格 → 自由地形（12px 进入 / 18px 释放）
 // ============================================================
 
-interface DrawHudState {
-  snapLabel: string
-  metrics: string
-  reason: string | null
-  invalid: boolean
-}
-
+const { resolveSegmentPlacement, junctionFull, buildDrawHud } = useDrawFeedback()
 const drawHud = ref<DrawHudState | null>(null)
 const hudShake = ref(false)
 const drawCursor = ref<'crosshair' | 'copy' | 'not-allowed'>('crosshair')
@@ -774,19 +762,6 @@ type DrawNodeResolution =
   }
   | { ok: false; error: string }
 
-/** 解析 SEGMENT 吸附目标的打断计划（纯查询）；失败时返回提示文案 */
-function resolveSegmentPlacement(
-  target: DrawSnapTarget,
-): { plan: NonNullable<ReturnType<typeof planSegmentNode>> } | { error: string } {
-  const seg = target.segmentId ? roadStore.getSegment(target.segmentId) : undefined
-  if (!seg) return { error: '该路段已变化，请重新选择' }
-  const plan = planSegmentNode(seg, target.point)
-  if (!plan || Math.min(plan.arc, plan.length - plan.arc) < MIN_SEGMENT_LENGTH - 1e-6) {
-    return { error: `距路口过近，接入后两侧各需 ≥ ${MIN_SEGMENT_LENGTH}m` }
-  }
-  return { plan }
-}
-
 /**
  * 把吸附目标解析成节点。
  * 所有解析都不落地：节点由 DrawRoadCommand 统一写入/撤销，
@@ -833,79 +808,6 @@ function materializeDrawNode(target: DrawSnapTarget, elevation: number): DrawNod
       controlMode: 'NONE', connectedSegmentIds: [], polygonVertices: [],
     },
   }
-}
-
-/** 统计当前预览的 HUD 数据（长度 / 角度 / 坡度 / 成本 / 无效原因） */
-function buildDrawHud(target: DrawSnapTarget, profile: CrossSectionProfile, centerLine: Point2D[], elevation: ElevationProfile): DrawHudState {
-  const ctx = roadStore.drawingContext
-  const hud: DrawHudState = {
-    snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
-    metrics: '',
-    reason: null,
-    invalid: false,
-  }
-  if (ctx.state === 'IDLE' || !ctx.startPoint) return hud
-  const length = polylineLength(centerLine)
-  const { startZ, endZ, mode } = elevation
-  const slope = slopePercent(startZ, endZ, length)
-  const cost = estimateRoadCost(length, profile)
-  const relativeHeight = endZ - startZ
-  const heading = headingDegrees(ctx.startPoint, centerLine[1])
-  const angle = length > 0 ? smallestJunctionAngle(heading, pendingAngles) : null
-  const parts = [
-    `${length.toFixed(1)}m`,
-    `宽 ${profile.totalWidth}m`,
-    `方向 ${heading.toFixed(0)}°`,
-    ...(angle === null ? [] : [`最小夹角 ${angle.toFixed(0)}°`]),
-    `${modeLabel[mode]} ${slope.toFixed(1)}%`,
-    `¥${cost.toLocaleString()}`,
-  ]
-  if (mode !== 'GROUND' || endZ || relativeHeight) {
-    parts.push(`终点 ${endZ.toFixed(2)}m · 高差 ${relativeHeight.toFixed(2)}m`)
-  }
-  hud.metrics = parts.join(' · ')
-  const validation = validateSegment({
-    centerLine,
-    length,
-    slopePct: slope,
-    slopeLimit: SLOPE_LIMITS[mode],
-    allowSteep: mode === 'ANARCHY',
-  })
-  if (!validation.valid) {
-    hud.invalid = true
-    hud.reason = validation.reason
-    if (isRampProfile(profile) && length >= MIN_SEGMENT_LENGTH && slope > SLOPE_LIMITS[mode] + 1e-6) {
-      hud.reason += `，请将匝道延长至至少 ${Math.ceil(Math.abs(relativeHeight)*100/SLOPE_LIMITS[mode])} m 或减小高差`
-    }
-    return hud
-  }
-  if (junctionFull(target)) return { ...hud, invalid: true, reason: JUNCTION_LIMIT_MESSAGE }
-  const path = { centerLine, elevation }
-  if (overlapsRoad(path, roadStore.segments.values())) {
-    return { ...hud, invalid: true, reason: '与已有道路重叠，请换个方向' }
-  }
-  if (ctx.mode === 'STRAIGHT') {
-    const { warning, minGap } = straightJunctionPreview(path, roadStore)
-    if (warning) return { ...hud, invalid: true, reason: warning }
-    if (minGap !== undefined) {
-      hud.metrics += ` · 跨层不连通，最小高差 ${minGap.toFixed(2)}m`
-      if (minGap < BRIDGE_MIN_CLEARANCE) hud.metrics += '，请核对净空'
-    }
-  }
-  if (target.kind === 'SEGMENT') {
-    const placement = resolveSegmentPlacement(target)
-    if ('error' in placement) {
-      hud.invalid = true
-      hud.reason = placement.error
-    } else if (pendingStart?.kind === 'SEGMENT') {
-      const startPlacement = resolveSegmentPlacement(pendingStart)
-      if ('error' in startPlacement) {
-        hud.invalid = true
-        hud.reason = `起点不可用：${startPlacement.error}`
-      }
-    }
-  }
-  return hud
 }
 
 function clearDrawHud(): void {
@@ -960,16 +862,12 @@ function playConfirmTone(): void {
   }
 }
 
-function junctionFull(target: DrawSnapTarget): boolean {
-  return !!target.nodeId && (roadStore.getNode(target.nodeId)?.connectedSegmentIds.length ?? 0) >= MAX_JUNCTION_ARMS
-}
-
 /** 起点确认：记录吸附目标并进入绘制状态，不立即落地节点 */
 function beginDrawAt(target: DrawSnapTarget, continuedProfile?: CrossSectionProfile): void {
   const ctx = roadStore.drawingContext
   if (junctionFull(target)) {
     if (!continuedProfile) {
-      editorStore.showNotification({ type: 'warning', message: JUNCTION_LIMIT_MESSAGE, durationMs: 2500 })
+      editorStore.showNotification({ type: 'warning', message: junctionLimitMessage(), durationMs: 2500 })
     }
     return
   }
@@ -1127,7 +1025,7 @@ function previewCurveEdit(raw: Point2D): void {
   curveEdit.value = { ...edit, point }
   const seg = edit.source
   const line = bendRoad(seg,point).centerLine
-  let reason = reshapeWarning(seg, line, roadStore.segments)
+  let reason = reshapeWarning(seg, line, roadStore.segments, seg)
   let preview: RoadSection[] | undefined
   const ends = [seg.startNodeId,seg.endNodeId].map(id=>roadStore.getNode(id)!)
   if (!reason && ends.some(n=>n.connectedSegmentIds.some(id=>isRampProfile(roadStore.getSegment(id)?.profile)))) {
@@ -1707,9 +1605,9 @@ function drawPreviewRoad(pts: Point2D[], profile: CrossSectionProfile, elevation
   const halfWidth = profile.totalWidth / 2
   const sections = rows ?? roadSections(pts, elevation)
   const slopePct = slopePercent(elevation.startZ, elevation.endZ, length)
-  const slopeLimit = SLOPE_LIMITS[elevation.mode]
+  const limit = slopeLimit(elevation.mode)
   const surfaceMat = drawHud.value?.invalid ? previewSurfaceOverLimitMaterial
-    : slopePct >= slopeLimit * 0.8 ? previewNearLimitMaterial : previewSurfaceMaterial
+    : slopePct >= limit * 0.8 ? previewNearLimitMaterial : previewSurfaceMaterial
   const group = new THREE.Group()
   group.name = 'road-preview'
   const ribbon = triangulateRibbon(sections, halfWidth, 0, 0.15)
@@ -1960,7 +1858,7 @@ function toSnapResult(target: DrawSnapTarget, guide: GuideLine | null): SnapResu
 /** 悬停态：显示吸附标签与高亮，不生成任何几何 */
 function updateHoverFeedback(target: DrawSnapTarget): void {
   const placement = target.kind === 'SEGMENT' ? resolveSegmentPlacement(target) : null
-  const reason = junctionFull(target) ? JUNCTION_LIMIT_MESSAGE : placement && 'error' in placement ? placement.error : null
+  const reason = junctionFull(target) ? junctionLimitMessage() : placement && 'error' in placement ? placement.error : null
   drawHud.value = {
     snapLabel: `吸附：${SNAP_KIND_LABEL[target.kind]}`,
     metrics: `${modeLabel[roadStore.drawingContext.currentElevationMode]} · 起点高程 ${(target.elevation ?? roadStore.drawingContext.endElevation).toFixed(2)}m · F1/F2/F3 换层 · Ctrl+Shift+A 切换例外`,
@@ -2009,7 +1907,7 @@ function updateDrawFeedback(path: DrawPath) {
   const elevation = { startZ, endZ, mode }
   roadStore.updatePreview(target.point, control ?? null)
   updateSnapVisuals(toSnapResult(target, guide ?? null), endZ)
-  const hud = buildDrawHud(target, profile, line, elevation)
+  const hud = buildDrawHud(target, profile, line, elevation, pendingStart, pendingAngles)
   if (control) hud.snapLabel = `控制点 (${control.x.toFixed(1)}, ${control.y.toFixed(1)}) · 终点已锁定`
   if (guide) hud.snapLabel = '约束：' + ({ PARALLEL: '平行', PERPENDICULAR: '垂直', ANGLE: '15° 倍数' })[guide.type]
   drawHud.value = hud
@@ -3404,24 +3302,27 @@ function cancelOrExitDrawing(): void {
   if (idle) editorStore.setActiveTool('SELECT')
 }
 
+const handleDelete = useViewportDelete({
+  signal() {
+    if (mapSignal.value) void signalMap.value?.removeSignal()
+  },
+  environment() {
+    if (!environmentBrush.value?.clearPreview()) environmentBrush.value?.remove()
+  },
+  stepBack() {
+    if (freehandCapturing.value) popFreehandPoint()
+  },
+  roadBlocked: () => !!boxSelectStart.value || toolRings.value.length > 0,
+  requestRoadDelete: targets => emit('request-delete', targets),
+})
+
 function onKeyDown(event: KeyboardEvent): void {
-  if (isEditableTarget(event)) return
-  // 删除后节点仍选中。连续按键和仿真期间也不能回落到删除路口及相连道路。
-  if (editorStore.activeTool==='TRAFFIC_LIGHT' && (event.key==='Delete' || event.key==='Backspace')) {
-    event.preventDefault()
-    if (!event.repeat && mapSignal.value) void signalMap.value?.removeSignal()
-    return
-  }
+  if (isEditableTarget(event) || handleDelete(event)) return
   if (event.key==='Escape' && mapSignal.value) {
     editorStore.setActiveTool('SELECT')
     return
   }
   if (editorStore.activeTool==='ENVIRONMENT') {
-    if (event.key==='Delete' || event.key==='Backspace') {
-      event.preventDefault()
-      if (!event.repeat && !environmentBrush.value?.clearPreview()) environmentBrush.value?.remove()
-      return
-    }
     if (event.key==='Escape') {
       if (!environmentBrush.value?.clearPreview()) editorStore.setActiveTool('SELECT')
       return
@@ -3542,17 +3443,6 @@ function onKeyDown(event: KeyboardEvent): void {
     event.preventDefault()
     const nextMode: Record<DrawingMode, DrawingMode> = { STRAIGHT: 'CURVE', CURVE: 'FREE', FREE: 'STRAIGHT' }
     roadStore.setDrawingMode(nextMode[roadStore.drawingContext.mode])
-  } else if (event.key === 'Backspace' && editorStore.activeTool === 'ROAD_DRAW') {
-    // 画路：Backspace 仅用于自由手绘回退临时控制点
-    event.preventDefault()
-    if (freehandCapturing.value) popFreehandPoint()
-    return
-  } else if ((event.key === 'Delete' || event.key === 'Backspace') && !isEditableTarget(event)) {
-    event.preventDefault()
-    if (event.repeat || boxSelectStart.value || toolRings.value.length) return
-    emit('request-delete', {
-      segmentIds: [...roadStore.selectedSegmentIds], nodeIds: [...roadStore.selectedNodeIds],
-    })
   } else if (editorStore.activeTool === 'NODE_ADJUST' && ['w','e','r'].includes(event.key.toLowerCase()) && !event.ctrlKey && !event.metaKey && !event.altKey && !isEditableTarget(event)) {
     // W/E/R Gizmo mode shortcuts (only in NODE_ADJUST tool)
     const gizmoKey = event.key.toLowerCase()

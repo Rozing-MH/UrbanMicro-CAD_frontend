@@ -75,7 +75,7 @@ export function arrangeRoadNodes(base:RoadNetwork,mode:ArrangeMode,nodes:RoadNod
   }
   // 全部端点就位后再校验，避免中间状态产生假交叉。
   for (const s of preview) {
-    const warning=reshapeWarning(s,s.centerLine,network.segments)
+    const warning=reshapeWarning(s,s.centerLine,network.segments,base.segments.get(s.id))
     if (warning) throw new Error(warning)
   }
   finishTopology(base,network,affected,new Map(),[])

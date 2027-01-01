@@ -1,14 +1,11 @@
+import { roadEditing } from '@/services/roadEditing'
 import { describe, it, expect } from 'vitest'
 import {
   adjustElevation,
-  BRIDGE_MIN_CLEARANCE,
   classifyPointerGesture,
   estimateRoadCost,
-  GROUND_MAX_OFFSET,
-  MIN_SEGMENT_LENGTH,
   projectOnPolyline,
   resolveDrawSnap,
-  TUNNEL_MIN_COVER,
   validateSegment,
 } from '@/services/drawingInteractionService'
 import type { DrawSnapTarget } from '@/services/drawingInteractionService'
@@ -230,16 +227,16 @@ describe('projectOnPolyline', () => {
 
 describe('adjustElevation', () => {
   it('地面模式夹紧在允许偏移内', () => {
-    expect(adjustElevation(GROUND_MAX_OFFSET - 0.1, 'GROUND', 1)).toBeCloseTo(GROUND_MAX_OFFSET)
-    expect(adjustElevation(-GROUND_MAX_OFFSET + 0.1, 'GROUND', -1)).toBeCloseTo(-GROUND_MAX_OFFSET)
+    expect(adjustElevation(roadEditing.groundMaxOffset - 0.1, 'GROUND', 1)).toBeCloseTo(roadEditing.groundMaxOffset)
+    expect(adjustElevation(-roadEditing.groundMaxOffset + 0.1, 'GROUND', -1)).toBeCloseTo(-roadEditing.groundMaxOffset)
   })
 
   it('高架模式不低于最小净空', () => {
-    expect(adjustElevation(0, 'BRIDGE', 0.5)).toBeCloseTo(BRIDGE_MIN_CLEARANCE)
+    expect(adjustElevation(0, 'BRIDGE', 0.5)).toBeCloseTo(roadEditing.bridgeMinClearance)
   })
 
   it('隧道模式不浅于覆土厚度', () => {
-    expect(adjustElevation(0, 'TUNNEL', -0.5)).toBeCloseTo(-TUNNEL_MIN_COVER)
+    expect(adjustElevation(0, 'TUNNEL', -0.5)).toBeCloseTo(-roadEditing.tunnelMinCover)
   })
 
   it('自由模式不做夹紧', () => {
@@ -275,7 +272,7 @@ describe('validateSegment', () => {
   })
 
   it('过短路段无效', () => {
-    const result = validateSegment({ ...validBase, centerLine: [{ x: 0, y: 0 }, { x: 1, y: 0 }], length: MIN_SEGMENT_LENGTH - 0.5 })
+    const result = validateSegment({ ...validBase, centerLine: [{ x: 0, y: 0 }, { x: 1, y: 0 }], length: roadEditing.minSegmentLength - 0.5 })
     expect(result.valid).toBe(false)
     expect(result.reason).toContain('过短')
   })

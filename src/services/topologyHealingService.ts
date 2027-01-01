@@ -1,9 +1,9 @@
+import { roadEditing, junctionLimitMessage, shortPieceMessage, slopeLimit } from '@/services/roadEditing'
 import { junctionLayout, rebaseJunction } from './junctionGeometry'
 import type { Point2D, RoadNode, RoadSegment, RoadNetwork } from '@/types/road-network'
 import { buildRoadPolygon, unionPolygons } from '@/adapters/Clipper2DAdapter'
-import { SLOPE_LIMITS } from '@/types/road-network'
-import { MIN_SEGMENT_LENGTH, overlapsRoad, polylineSelfIntersects, slopePercent, slopeWarning } from '@/services/drawingInteractionService'
-import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS, RoadDrawTopologyError } from '@/services/roadTopologyError'
+import { overlapsRoad, polylineSelfIntersects, slopePercent, slopeWarning } from '@/services/drawingInteractionService'
+import { RoadDrawTopologyError } from '@/services/roadTopologyError'
 import { elevationAtArc, elevationAtPoint, sameElevation, type RoadPath } from './roadElevation'
 import {
   distance,
@@ -145,13 +145,21 @@ function createEmptyAddHealResult(): AddHealResult {
 
 /** 只用米制小容差消除浮点误差，最短路段由切分校验单独处理。 */
 const POINT_EPS = 1e-6
-const SHORT_PIECE_MESSAGE = `距路口过近，打断后每段至少需要 ${MIN_SEGMENT_LENGTH}m`
 
 /** 原位调整只改变形状。产生新路口需要走建段流程，不能留下视觉相交但拓扑断开的道路。 */
 export function reshapeWarning(
   source: RoadSegment, line: Point2D[], segments: Map<string, RoadSegment>,
+  previous?: RoadSegment, settings = roadEditing,
 ): string | null {
-  if (line.length < 2 || polylineLength(line) < MIN_SEGMENT_LENGTH - POINT_EPS) return SHORT_PIECE_MESSAGE
+  const length = polylineLength(line)
+  if (line.length < 2 || !Number.isFinite(length) || length <= POINT_EPS) return '道路长度无效'
+  // 只有同一段原位编辑可延续既有偏差。合并、换端接合与新建没有此基准。
+  const original = previous?.id === source.id && previous.startNodeId === source.startNodeId &&
+    previous.endNodeId === source.endNodeId ? previous : undefined
+  const oldLength = original ? polylineLength(original.centerLine) : 0
+  if (length < settings.minSegmentLength - POINT_EPS && (!original || length < oldLength - POINT_EPS)) {
+    return `路段不能短于 ${settings.minSegmentLength}m，已有短段不能再缩短`
+  }
   if (polylineSelfIntersects(line)) return '控制点使道路自相交或折返'
   const path = { centerLine: line, elevation: source.elevation }
   for (const other of segments.values()) {
@@ -165,7 +173,12 @@ export function reshapeWarning(
     }
   }
   const { startZ, endZ, mode } = source.elevation
-  return slopeWarning(slopePercent(startZ, endZ, polylineLength(line)), SLOPE_LIMITS[mode])
+  const slope = slopePercent(startZ, endZ, length)
+  const warning = slopeWarning(slope, slopeLimit(mode, settings))
+  const before = original?.elevation
+  if (warning && before?.mode === mode && (before.endZ - before.startZ) * (endZ - startZ) > 0 &&
+    slope <= slopePercent(before.startZ, before.endZ, oldLength) + POINT_EPS) return null
+  return warning
 }
 
 /** 直线预览只计算交点和间距，不创建实体或消耗正式 ID。提交时另校验完整拓扑。 */
@@ -190,11 +203,12 @@ export function straightJunctionPreview(
       const nodeId = findEndpointNodeWithin(seg, point, POINT_EPS)
       if (nodeId) {
         const degree = network.nodes.get(nodeId)?.connectedSegmentIds.length ?? 0
-        if (degree + (atEnd ? 1 : 2) > MAX_JUNCTION_ARMS) return { warning: JUNCTION_LIMIT_MESSAGE }
+        if (degree + (atEnd ? 1 : 2) > roadEditing.maxJunctionArms) return { warning: junctionLimitMessage() }
       } else {
+        if (!atEnd && roadEditing.maxJunctionArms < 4) return { warning: junctionLimitMessage() }
         const hostArc = projectArcOnPolyline(point, seg.centerLine)
         if (hostArc !== null && Math.min(hostArc, polylineLength(seg.centerLine) - hostArc)
-          < MIN_SEGMENT_LENGTH - POINT_EPS) return { warning: SHORT_PIECE_MESSAGE }
+          < roadEditing.minSegmentLength - POINT_EPS) return { warning: shortPieceMessage() }
       }
       if (!atEnd) cuts.push(arc)
     }
@@ -202,7 +216,7 @@ export function straightJunctionPreview(
   cuts.sort((a, b) => a - b)
   for (let i = 1; i < cuts.length; i++) {
     const gap = cuts[i] - cuts[i - 1]
-    if (gap > POINT_EPS && gap < MIN_SEGMENT_LENGTH - POINT_EPS) return { warning: SHORT_PIECE_MESSAGE }
+    if (gap > POINT_EPS && gap < roadEditing.minSegmentLength - POINT_EPS) return { warning: shortPieceMessage() }
   }
   return { minGap }
 }
@@ -270,8 +284,8 @@ function createCrossingPlanner(network: RoadNetwork, genId: () => string) {
       for (const { point, elevation, segments, endpointId } of bucket) {
         if (!segments.size) continue
         const degree = endpointId ? network.nodes.get(endpointId)?.connectedSegmentIds.length ?? 0 : 0
-        if (degree + 2 * segments.size > MAX_JUNCTION_ARMS) {
-          throw new RoadDrawTopologyError('JUNCTION_LIMIT', JUNCTION_LIMIT_MESSAGE)
+        if (degree + 2 * segments.size > roadEditing.maxJunctionArms) {
+          throw new RoadDrawTopologyError('JUNCTION_LIMIT', junctionLimitMessage())
         }
         const nodeId = endpointId ?? genId()
         if (!endpointId) {
@@ -347,8 +361,8 @@ function checkedSplit(
   const result = splitSegmentAtPoints(segment, splits, nodes, genId)
   if (splits.length && (result.appliedSplits.length !== splits.length ||
       result.segments.length !== splits.length + 1 ||
-      result.segments.some(piece => piece.length < MIN_SEGMENT_LENGTH - POINT_EPS))) {
-    throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', SHORT_PIECE_MESSAGE)
+      result.segments.some(piece => piece.length < roadEditing.minSegmentLength - POINT_EPS))) {
+    throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', shortPieceMessage())
   }
   return result
 }

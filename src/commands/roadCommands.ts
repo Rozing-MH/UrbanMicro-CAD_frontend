@@ -22,6 +22,7 @@ import { captureRoadNetwork, planDrawRoadTopology, type SegmentSplitPlacement } 
 import { planSectionRules } from './sectionRules'
 import { migrateSplitRules } from './splitRoadRules'
 import { sectionBoundary, recalculateBoundary, reshapeWarning } from '@/services/topologyHealingService'
+import { roadEditing } from '@/services/roadEditing'
 import type { SegmentRules } from '@/types/traffic-rule'
 
 export { RoadDrawTopologyError } from './roadDrawTopology'
@@ -255,6 +256,7 @@ export class SetCrossSectionCommand extends UpgradeSegmentCommand {
 }
 
 export class UpdateSegmentCommand implements ICommand {
+  private readonly settings = roadEditing
   readonly timestamp = Date.now()
   private beforeSegment: RoadSegment | null = null
   private boundaries = new Map<string, RoadNode>()
@@ -271,7 +273,7 @@ export class UpdateSegmentCommand implements ICommand {
     const changes = new Map<string, RoadNode>()
     if (this.patch.centerLine) {
       const segments = new Map(store.segments).set(segment.id, { ...segment, ...this.patch })
-      const warning = reshapeWarning(segment, this.patch.centerLine, store.segments)
+      const warning = reshapeWarning(segments.get(segment.id)!, this.patch.centerLine, store.segments, segment, this.settings)
       if (warning) throw new Error(warning)
       for (const id of [segment.startNodeId, segment.endNodeId]) {
         const node = store.getNode(id)
@@ -303,6 +305,7 @@ export class UpdateSegmentCommand implements ICommand {
 
 /** 先用整批候选高程检查相邻坡度与交叉，再一起写入。撤销只恢复涉及的高程和缓存。 */
 class ElevationChange {
+  private readonly settings = roadEditing
   private nodes = new Map<string, RoadNode>()
   private segments = new Map<string, Pick<RoadSegment, 'elevation' | 'meshData'>>()
 
@@ -325,7 +328,7 @@ class ElevationChange {
       changed.push(next)
     }
     for (const seg of changed) {
-      const warning = reshapeWarning(seg, seg.centerLine, candidates)
+      const warning = reshapeWarning(seg, seg.centerLine, candidates, store.getSegment(seg.id), this.settings)
       if (warning) throw new Error(`无法设置高程：路段 ${seg.id} ${warning}`)
     }
     for (const seg of changed) {

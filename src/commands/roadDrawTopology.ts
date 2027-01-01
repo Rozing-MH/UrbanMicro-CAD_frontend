@@ -1,9 +1,10 @@
+import { roadEditing, junctionLimitMessage, shortPieceMessage } from '@/services/roadEditing'
 import { checkRampFit, rebaseJunction } from '@/services/junctionGeometry'
 import type { Point2D, RoadNetwork, RoadNode, RoadSegment } from '@/types/road-network'
 import { buildHalfEdgesForSegment, createLanesForSegment, laneArrowKey } from '@/utils/roadGeometry'
 import { healOnSegmentAdd, planSegmentNode, recalculateBoundary, splitSegmentAtPoints } from '@/services/topologyHealingService'
-import { MIN_SEGMENT_LENGTH, overlapsRoad, polylineLength, polylineSelfIntersects } from '@/services/drawingInteractionService'
-import { JUNCTION_LIMIT_MESSAGE, MAX_JUNCTION_ARMS, RoadDrawTopologyError } from '@/services/roadTopologyError'
+import { inspectDrawPath, overlapsRoad, polylineLength } from '@/services/drawingInteractionService'
+import { RoadDrawTopologyError } from '@/services/roadTopologyError'
 import { elevationAtPoint, sameElevation } from '@/services/roadElevation'
 
 /**
@@ -64,9 +65,9 @@ export function planDrawRoadTopology(
 ): DrawRoadTopologyResult {
   const planned = captureRoadNetwork(base)
   const affected = new Set<string>()
-  const line = input.segment.centerLine
-  if (line.length < 2 || polylineSelfIntersects(line)) {
-    throw new RoadDrawTopologyError('TOPOLOGY_INVALID', '道路自相交或折返，请调整路径')
+  const { reason, length } = inspectDrawPath(input.segment.centerLine, input.segment.elevation)
+  if (reason) {
+    throw new RoadDrawTopologyError(length < roadEditing.minSegmentLength - 1e-6 ? 'SPLIT_TOO_CLOSE' : 'TOPOLOGY_INVALID', reason)
   }
   if (overlapsRoad(input.segment, base.segments.values())) {
     throw new RoadDrawTopologyError('TOPOLOGY_INVALID', '与已有道路重叠，请换个方向')
@@ -98,8 +99,8 @@ export function planInsertNode(base: RoadNetwork, hostId: string, point: Point2D
   const host = network.segments.get(hostId)
   if (!host || network.nodes.has(nodeId)) throw new RoadDrawTopologyError('HOST_CHANGED', '该路段已变化，请重新选择')
   const plan = planSegmentNode(host, point)
-  if (!plan || Math.min(plan.arc, plan.length - plan.arc) < MIN_SEGMENT_LENGTH - 1e-6) {
-    throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', '距路口过近，打断后每段至少需要 5m')
+  if (!plan || Math.min(plan.arc, plan.length - plan.arc) < roadEditing.minSegmentLength - 1e-6) {
+    throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', shortPieceMessage())
   }
   const split = splitSegmentAtPoints(host, [{ point: plan.projection, nodeId }], network.nodes, genId)
   if (split.segments.length !== 2 || split.createdNodes.length !== 1) {
@@ -117,11 +118,11 @@ export function finishTopology(base: RoadNetwork, planned: RoadNetwork, affected
   splitHosts: Map<string, RoadSegment[]>, mergedNodeIds: string[]) {
   for (const piece of planned.segments.values()) {
     if (base.segments.has(piece.id)) continue
-    if (polylineLength(piece.centerLine) < MIN_SEGMENT_LENGTH - 1e-6) {
-      throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', '新建或打断后的路段不能短于 5m')
+    if (polylineLength(piece.centerLine) < roadEditing.minSegmentLength - 1e-6) {
+      throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', `新建或打断后的路段不能短于 ${roadEditing.minSegmentLength}m`)
     }
   }
-  finalizeConnectivity(planned, mergedNodeIds, affected)
+  finalizeConnectivity(base, planned, mergedNodeIds, affected)
   // 首次落地和重做都使用同一份铺面，不依赖视口点击后的额外处理。
   for (const id of affected) {
     const node = planned.nodes.get(id)
@@ -179,7 +180,7 @@ function applySegmentSplits(
       genId,
     )
     if (split.segments.length !== list.length + 1 || split.appliedSplits.length !== list.length) {
-      throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', '距路口过近，打断后每段至少需要 5m')
+      throw new RoadDrawTopologyError('SPLIT_TOO_CLOSE', shortPieceMessage())
     }
 
     affected.add(host.startNodeId)
@@ -242,6 +243,7 @@ function applyHealResult(
 
 /** 由最终路段表重建节点连接；被并入且不再被引用的端点节点删除 */
 function finalizeConnectivity(
+  base: RoadNetwork,
   network: RoadNetwork,
   mergedNodeIds: string[],
   affected: Set<string>,
@@ -265,8 +267,9 @@ function finalizeConnectivity(
   for (const [nodeId, node] of network.nodes) {
     const segmentIds = connected.get(nodeId) ?? []
     // 以最终路段表为准。横穿路口一次会新增两臂，旧路网中无关节点不影响本次规划。
-    if (affected.has(nodeId) && segmentIds.length > MAX_JUNCTION_ARMS) {
-      throw new RoadDrawTopologyError('JUNCTION_LIMIT', JUNCTION_LIMIT_MESSAGE)
+    if (affected.has(nodeId) && segmentIds.length > roadEditing.maxJunctionArms &&
+        segmentIds.length > (base.nodes.get(nodeId)?.connectedSegmentIds.length ?? 0)) {
+      throw new RoadDrawTopologyError('JUNCTION_LIMIT', junctionLimitMessage())
     }
     // 旧工程可能单独修改过节点或路段的高程，不能沿用失配的端点接路。
     if (affected.has(nodeId)) {
