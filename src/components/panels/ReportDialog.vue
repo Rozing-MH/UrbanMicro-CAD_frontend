@@ -14,7 +14,10 @@
       </div>
     </section>
     <p v-else>仿真满 {{ METRIC_WINDOW_SECONDS }} 秒后可导出本次结果。</p>
-    <p v-if="error" role="alert">{{ error }} <button :disabled="busy" @click="run(retry)">重试</button></p>
+    <p v-if="error" role="alert">
+      {{ error.message }}
+      <button v-if="!(error instanceof ArchiveSizeError)" :disabled="busy" @click="run(retry)">重试</button>
+    </p>
     <p v-else-if="busy" role="status">正在处理…</p>
     <p v-else-if="notice" role="status">{{ notice }}</p>
     <header>
@@ -41,8 +44,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { reportApi, type ReportSummary } from '@/api/reportApi'
+import { computed, ref, shallowRef } from 'vue'
+import { ArchiveSizeError, reportApi, type ReportSummary } from '@/api/reportApi'
 import { useProjectStore } from '@/stores/projectStore'
 import { useSimulationStore } from '@/stores/simulationStore'
 import { useEvaluationStore } from '@/stores/evaluationStore'
@@ -61,19 +64,21 @@ const rows = ref<ReportSummary[]>([])
 const total = ref(0)
 const page = ref(1)
 const busy = ref(false)
-const error = ref('')
+const error = shallowRef<Error>()
 const notice = ref('')
 let retry: () => Promise<void>
 
 async function run(action: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
-  error.value = notice.value = ''
+  error.value = undefined
+  notice.value = ''
   retry = action
   try {
     await action()
   } catch (e) {
-    error.value = '操作失败，' + (e instanceof Error ? e.message : '请检查网络连接')
+    error.value = e instanceof ArchiveSizeError ? e :
+      new Error('操作失败，' + (e instanceof Error ? e.message : '请检查网络连接'))
   } finally {
     busy.value = false
   }

@@ -1,13 +1,10 @@
 import { isAxiosError, type AxiosRequestConfig } from 'axios'
-import apiClient, { getApiError, isApiSuccess, type ApiResponse, type PageResponse } from './client'
+import apiClient, { exceedsBodyLimit, getApiError, isApiSuccess, type ApiResponse, type PageResponse } from './client'
 import type { ProjectDTO, ProjectMeta, ProjectSnapshot, SnapshotInfo } from '@/stores/projectStore'
 
-const MAX_BODY_BYTES = 2_100_000
-
-// 先按实际发送的 UTF-8 JSON 计数，避免超大上传被代理断开时只显示网络错误。
 function encodeScene(body: unknown): string {
   const json = JSON.stringify(body)
-  if (new TextEncoder().encode(json).byteLength > MAX_BODY_BYTES) {
+  if (exceedsBodyLimit(json)) {
     throw new Error('请求体过大，不能超过 2100000 字节。请精简工程后重试')
   }
   return json

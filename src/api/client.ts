@@ -2,6 +2,12 @@ import axios, { AxiosError, type AxiosInstance, type InternalAxiosRequestConfig 
 import { ref } from 'vue'
 
 const TOKEN_KEY = 'urbanmicro_jwt'
+const MAX_BODY_BYTES = 2_100_000
+
+// 与 RequestBodySizeFilter 一致。超过时避免代理在上传途中断开连接。
+export function exceedsBodyLimit(json: string): boolean {
+  return json.length > MAX_BODY_BYTES || new TextEncoder().encode(json).byteLength > MAX_BODY_BYTES
+}
 
 export interface ApiResponse<T> {
   success?: boolean
