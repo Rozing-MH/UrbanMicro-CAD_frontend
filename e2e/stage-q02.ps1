@@ -18,7 +18,7 @@ function Export-Q02Source([string]$Repo, [string]$Ref, [string]$Folder, [string[
 
 $web = @('package.json','package-lock.json','index.html','src','public','tsconfig.json','tsconfig.node.json','vite.config.ts')
 $api = @('pom.xml','src/main/java','src/main/resources/application.yml','src/main/resources/application-prod.yml',
-    'src/test','scripts','docker-compose.yml','docker-compose.fresh.yml','application-local.yml.example')
+    'src/test','scripts','Dockerfile','.dockerignore','docker-compose.yml','docker-compose.fresh.yml','application-local.yml.example')
 Export-Q02Source Frontend HEAD $stage ($web + @('e2e','vitest.config.ts','docs/第二轮开发/M1-A'))
 Export-Q02Source Backend HEAD $stage $api
 

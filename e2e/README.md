@@ -350,6 +350,23 @@ node Frontend/e2e/u77e.mjs
 
 真实模板存取另跑 P03 和 M1-A。性能验证运行 `node e2e/q01.mjs`，等待街区生成后采样。车身观察点使用 vehicleBody，排除轮组、背景与其他实例。
 
+## Q02 HTTPS 反代和跨实例注销
+
+按[双版本步骤](#q02-双版本部署与恢复)准备当前配套 JAR、前端发布目录、e2e 依赖和 PG_BIN。只需当前版本。另备支持 TLS 的 Nginx、可前台运行的 redis-server、OpenSSL 及 Chrome。以下从隔离导出根目录执行，替换三个工具路径，勿使用手测服务。Windows Redis 5 使用独立测试进程，目标容器 Redis 7 需另验。
+
+```powershell
+$env:P01_JAR = (Resolve-Path Backend/target/urbanmicro-cad-backend-0.1.0.jar).Path
+$env:Q02_CURRENT_DIST = (Resolve-Path Frontend/dist).Path
+$env:Q02_NGINX = (Resolve-Path 'D:/tools/nginx/nginx.exe').Path
+$env:Q02_REDIS = (Resolve-Path 'D:/tools/redis/redis-server.exe').Path
+$env:Q02_OPENSSL = (Resolve-Path 'D:/tools/openssl/bin/openssl.exe').Path
+node Frontend/e2e/q02-proxy.mjs
+```
+
+若 OpenSSL 需要配置文件，用 OPENSSL_CONF 指向配套 openssl.cnf。[用例](q02-proxy.mjs)仅监听回环随机端口。临时证书仅在本次 Chrome 进程按公钥放行，不装入系统。Nginx 提供静态资源和 SPA 回退，保留 /api/ 前缀、Host、协议、COOP 和 COEP，代理上限 3 MiB，应用上限 2,100,000 字节。X-Q02-Upstream 仅供测试判定两台实例均响应，勿在部署中返回。
+
+检查管理路径和缺失资源 404、桥墩模型、注册、十字保存、编辑器深链刷新、仿真 Worker 和 PDF 归档。注销前两台均接受同一会话，注销后两台均返回 401，同账号另一会话保留。停两台应用，恢复备份到新库，比对五表并用第三个应用进程复查令牌、工程及历史。Redis 在此期间保持运行。要求正常退出且两处临时目录清理成功。
+
 ## Q02 双版本部署与恢复
 
 U77-E 增补旧报告检查。旧版十字 v2 保存后启动仿真，到第 6 秒打开归档，导出首窗 PDF。旧版重下、升级保存 v3、备份恢复及上版库回退时均检查 v2、0–5 秒、指标 CSV 字节和 PDF 文件头。旧版只在本地导出轨迹，历史条目应无轨迹下载。升级及重存不得更改原报告行。

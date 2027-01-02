@@ -64,7 +64,7 @@ U71 更新赣州新世纪大桥立交。按后端说明升级样例库后，先�
 
 在双仓父目录用没有运行时凭据、VITE_* 覆盖或私有配置的会话执行。使用一个尚不存在的输出目录。[隔离导出](e2e/stage-q02.ps1)只读取两仓已提交的 HEAD 与指定回退版本，需要两仓本地历史。每组 revisions.txt 记录实际提交。未提交的修改不会进入副本。
 
-当前后端从 [scripts](../Backend/scripts) 独立生成 SQL，两版均需保留两份 Compose 文件与公开配置示例。仅 P04-B 回退包需要随包的旧版数据库设计文档。执行[双版本演练](e2e/README.md)时使用各版本自己的生成器和输入。
+当前后端从 [scripts](../Backend/scripts) 独立生成 SQL，两版均保留 Dockerfile、.dockerignore、两份 Compose 文件与公开配置示例。仅 P04-B 回退包需要随包的旧版数据库设计文档。执行[双版本演练](e2e/README.md)时使用各版本自己的生成器和输入。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -107,6 +107,7 @@ location /api/ {
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
+location ~ ^/(actuator|api-docs|swagger-ui) { return 404; }
 location /assets/ { try_files $uri =404; }
 location /models/ { try_files $uri =404; }
 location / { try_files $uri $uri/ /index.html; }
@@ -114,4 +115,4 @@ location / { try_files $uri $uri/ /index.html; }
 
 保留旧哈希资源供已打开页面加载，入口 HTML 避免长期缓存。确认登录、列表、新建、加载十字、保存、刷新 /editor/{id}、读历史和退出。检查跨源隔离、Worker 和模型请求。若切换失败，停写并先回切静态目录，再按后端说明回切兼容的 jar。确定历史和模板归属无误后恢复写入。
 
-Q02 在 Windows 本机以 Vite preview 提供生产构建并转发真实请求。该服务仅供验证。Linux 的 Nginx、证书、容器、共享 Redis 与内网访问仍需在目标环境检查。
+Q02 在 Windows 以 Vite preview 做[双版本回退](e2e/q02.mjs)，另以 [Nginx 和临时证书](e2e/q02-proxy.mjs)验证同源 HTTPS、双实例和共享 Redis。复跑见[步骤](e2e/README.md)。将 CORS_ALLOWED_ORIGINS 设为浏览器实际访问的来源。Linux 容器、Redis 7、目标证书链和内网访问需在隔离目标环境复验。
