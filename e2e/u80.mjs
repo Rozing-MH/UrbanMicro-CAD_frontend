@@ -118,6 +118,21 @@ async function seed(url,step) {
   return {...sample, personal}
 }
 
+async function checkCatalog(api,other,personalId) {
+  const ids = async (get,query='') => (await get('templates'+query)).map(t=>t.id).sort()
+  const shared = await ids(other)
+  assert.equal(shared.length,12)
+  assert.deepEqual(await ids(api),[...shared,personalId].sort())
+  const custom = await ids(other,'?category=CUSTOM')
+  assert.equal(custom.length,3)
+  assert.deepEqual(await ids(api,'?category=CUSTOM'),[...custom,personalId].sort())
+  for (const [category,count] of [['ROAD_SECTION',49],['SYSTEM_CONFIG',1]]) {
+    const rows = await api('templates?category='+category)
+    assert.equal(rows.length,count)
+    assert.ok(rows.every(t=>t.category===category && !shared.includes(t.id)))
+  }
+}
+
 async function verify(url,sql,sample,step) {
   step('target login')
   const auth = client(url)
@@ -126,10 +141,17 @@ async function verify(url,sql,sample,step) {
   const other = client(url,(await auth('auth/login',guest)).token)
   const fresh = account()
   await auth('auth/register',fresh)
-  assert.ok((await auth('auth/login',fresh)).token)
+  const newcomer = client(url,(await auth('auth/login',fresh)).token)
+  step('U81-B post-switch personal template')
+  const profile = await newcomer('templates/cross-sections/bridge-4')
+  const {id} = await newcomer('templates',{name:'U81',profile:{...profile,id:randomUUID()}})
+  const personal = await newcomer('templates/'+id)
+  await api('templates/'+id,undefined,404)
   const path = 'projects/'+sample.id
   const report = 'reports/'+sample.reportId
   const template = 'templates/'+sample.personal.id
+  step('D124 modern categories and ownership')
+  await checkCatalog(api,other,sample.personal.id)
   step('migrated content')
   assert.deepEqual(scene(await api(path)),scene(sample.saved))
   assert.deepEqual(scene(await api(path+'/snapshots/2')),scene(sample.saved))
@@ -159,11 +181,40 @@ async function verify(url,sql,sample,step) {
   await other('projects/'+original+'/snapshots/2',undefined,404)
   console.log('Original v2 current and history under temporary clone credentials OK')
   step('target browser')
+  const bridges = []
   await browserTest(url,token,async page => {
     for (const [name,label,n] of [['U80-bayi','南昌八一大桥',69],['U80-century','赣州新世纪大桥',39]]) {
-      await exercise(page,url,token,name,'BRIDGE_INTERCHANGE',label,n,step)
+      bridges.push(await exercise(page,url,token,name,'BRIDGE_INTERCHANGE',label,n,step))
     }
   })
+  return {fresh,personal,bridges}
 }
 
-await rehearse(process.argv[2],{seed,verify})
+async function recover(url,sample,{fresh,personal,bridges},step) {
+  step('U81-B recovered logins and catalog')
+  const auth = client(url)
+  const api = client(url,(await auth('auth/login',owner)).token)
+  const other = client(url,(await auth('auth/login',fresh)).token)
+  const shared = client(url,(await auth('auth/login',guest)).token)
+  await checkCatalog(api,shared,sample.personal.id)
+  await checkCatalog(other,shared,personal.id)
+  assert.deepEqual(await api('templates/'+sample.personal.id),sample.personal)
+  assert.deepEqual(await other('templates/'+personal.id),personal)
+  await api('templates/'+personal.id,undefined,404)
+  await other('templates/'+sample.personal.id,undefined,404)
+  step('U81-B pre- and post-switch projects and reports')
+  assert.equal(bridges.length,2)
+  for (const {id,saved,reportId,detail} of [sample,...bridges]) {
+    const path = 'projects/'+id
+    const report = 'reports/'+reportId
+    assert.deepEqual(scene(await api(path)),scene(saved))
+    assert.deepEqual(scene(await api(path+'/snapshots/2')),scene(saved))
+    assert.deepEqual(await api(report),detail)
+    await api(report+'/download-pdf')
+    for (const endpoint of [path,path+'/snapshots/2',report,report+'/download-pdf'])
+      await other(endpoint,undefined,404)
+  }
+  console.log('U81-B recovered new login, 2 personal templates, 3 projects with v2 and PDFs, 14 denials OK')
+}
+
+await rehearse(process.argv[2],{seed,verify,recover})
